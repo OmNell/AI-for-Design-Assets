@@ -1,4 +1,4 @@
-import { searchModeLabels } from '../api/search'
+import { changeIndex, searchModeLabels } from '../api/search'
 import { Button, Panel, Table as DataTable } from '../components/ui'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -203,16 +203,26 @@ function Errors() {
   const cache = useQueryClient()
   const errors = useQuery({ queryKey: ['maintenance', 'errors'], queryFn: getErrors })
   const retry = useMutation({ mutationFn: retrySystem, onSuccess: () => { void cache.invalidateQueries({ queryKey: ['maintenance'] }) } })
+  const retryVector = useMutation({
+    mutationFn: ({ generation, productId }: { generation: number; productId?: number }) => changeIndex(generation, 'retry', productId),
+    onSuccess: () => { void cache.invalidateQueries({ queryKey: ['maintenance', 'errors'] }); void cache.invalidateQueries({ queryKey: ['vector-indexes'] }) },
+  })
   return <Load loading={errors.isPending} error={errors.error}>
     <Table columns={['异常', '原因', '相关对象', '处理入口']}>{errors.data?.map((row, index) => <tr key={`${row.kind}-${row.object_id}-${index}`}>
       <td>{kindNames[row.kind] ?? row.kind}</td><td className="break-all">{row.reason}</td>
       <td>{row.batch_id ? <Link className={linkClass} to={`/batches/${row.batch_id}`}>批次 #{row.batch_id}</Link> : `#${row.object_id}`}</td>
       <td>{row.retry === 'system' && row.job_id && <Button primary={false} disabled={retry.isPending} onClick={() => retry.mutate(row.job_id!)}>重试后台任务</Button>}
+        {(row.retry === 'formal_vector' || row.retry === 'vector_index') && row.generation !== null &&
+          <Button primary={false} disabled={retryVector.isPending} onClick={() => retryVector.mutate({
+            generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,
+          })}>{row.retry === 'formal_vector' ? '重试此商品向量' : '重试此索引代次'}</Button>}
         {row.retry === 'candidate' && <Link className={linkClass} to="/settings">检查候选索引</Link>}
         {row.retry === 'actor' && row.batch_id && <Link className={linkClass} to={`/batches/${row.batch_id}`}>由原操作人继续</Link>}
         {row.kind === 'archive_broken' && <Link className={linkClass} to="/archive/repairs">修复申请列表</Link>}</td>
     </tr>)}</Table>{errors.data?.length === 0 && <Quiet>暂无待处理异常。</Quiet>}
     {retry.error && <p role="alert" className="text-red-800">{message(retry.error)}</p>}
+    {retryVector.error && <p role="alert" className="text-red-800">{message(retryVector.error)}</p>}
+    {retryVector.isSuccess && <p role="status">已提交向量重试。</p>}
   </Load>
 }
 

@@ -177,7 +177,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             jobs.register("ingest", ingest.handle, concurrency=1, retries=1, recoverable=False, state_callback=ingest.on_job_state)
             inspection = InspectionService(application.state.auth)
             backup = BackupService(application.state.auth, source)
-            admin = AdminService(application.state.auth, jobs, application.state.postops, application.state.catalog.media)
+            admin = AdminService(application.state.auth, jobs, application.state.postops, application.state.catalog.media, indexes)
             application.state.maintenance = admin
             application.state.cleanup = CleanupService(application.state.auth)
             jobs.register("inspection", inspection.handle, concurrency=1, retries=1, recoverable=True, state_callback=inspection.changed)

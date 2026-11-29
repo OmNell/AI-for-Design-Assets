@@ -36,7 +36,7 @@ export interface CleanupPreview {
 }
 export interface ErrorItem {
   kind: string; reason: string; object_id: number; batch_id: number | null; job_id: number | null
-  retry: 'system' | 'candidate' | 'actor' | null; generation: number | null
+  retry: 'system' | 'candidate' | 'actor' | 'formal_vector' | 'vector_index' | null; generation: number | null
 }
 export interface LogBase { id: number; ts: string; user_id: number | null; username: string | null }
 export interface OperationLog extends LogBase {

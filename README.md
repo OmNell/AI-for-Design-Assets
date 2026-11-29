@@ -1,8 +1,8 @@
 # NAS 设计资产工作台
 
-公司内网设计资产工作台。当前源码版本为 **V1.1.9**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
+公司内网设计资产工作台。当前源码版本为 **V1.1.10**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
 
-V1.1.9 允许具备审核权限的用户审核自己提交的批次，同轮初审与终审由不同账号完成。更新范围见[变更日志](docs/CHANGELOG.md)，部署和恢复步骤见[部署手册](deploy/README.md)，既有功能及现场验收范围见 [V1.1.7 专项交付报告](docs/V1.1.7-专项交付报告.md)。
+V1.1.10 补齐入库后向量续算、终审路径校验和待办跳转，更新企业引用、上传审计、异常处理和检索评测。更新范围见[变更日志](docs/CHANGELOG.md)，部署和恢复步骤见[部署手册](deploy/README.md)，既有功能及现场验收范围见 [V1.1.7 专项交付报告](docs/V1.1.7-专项交付报告.md)。
 
 ## 获取源码
 
@@ -13,7 +13,7 @@ git clone https://github.com/OmNell/AI-for-Design-Assets.git
 cd AI-for-Design-Assets
 ```
 
-已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
+已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。需要检出固定版本时使用标签 `v1.1.10`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
 
 ## 开发环境
 
@@ -120,7 +120,7 @@ python -m alembic -c backend/alembic.ini current
 curl http://localhost:8080/api/health
 ```
 
-成功示例：`{"version":"1.1.9","mode":"dev","database_available":true}`。数据库不可用时返回 503；所有 API 错误采用 `{code,message,detail}`，不返回内部异常、配置或请求体。非 `/api` 页面路由回退 `index.html`，未知 API 和缺失 `/assets/` 资源返回结构化 404，前端未构建时首页为 404，health 仍可用。
+成功示例：`{"version":"1.1.10","mode":"dev","database_available":true}`。数据库不可用时返回 503；所有 API 错误采用 `{code,message,detail}`，不返回内部异常、配置或请求体。非 `/api` 页面路由回退 `index.html`，未知 API 和缺失 `/assets/` 资源返回结构化 404，前端未构建时首页为 404，health 仍可用。
 
 重建验收：停止后端，将开发环境的 `data/` 移至临时备份位置或删除，再启动；应自动生成新数据库及新密钥，health 恢复正常。此操作仅针对可丢弃的开发数据。
 

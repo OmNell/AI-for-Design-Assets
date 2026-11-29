@@ -80,12 +80,14 @@ class DraftService:
                 continue
         return result
 
-    def precheck(self, project_id: int, body: PrecheckRequest, login: LoginContext) -> PrecheckResponse:
+    def precheck(self, project_id: int, body: PrecheckRequest, login: LoginContext, host: str) -> PrecheckResponse:
         with self.auth.database.session() as session:
             project, user = self._project(session, project_id, login)
             if "supplement" not in self._kinds(project, user):
                 raise AppError("forbidden", "当前不能为该项目发起补充", 403)
-            return self.upload.precheck(body, project=project)
+            result = self.upload.precheck(body, project=project)
+            self.upload.log_precheck(session, result, user, host)
+            return result
 
     @staticmethod
     def _parse(kind: str, params: dict, *, strict: bool = False) -> dict:

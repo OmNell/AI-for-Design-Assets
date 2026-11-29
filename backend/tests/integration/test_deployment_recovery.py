@@ -14,7 +14,7 @@ from sqlalchemy import select
 from app.db.database import Database
 from app.db.models import Batch, CatalogFile, InspectionFinding, Link, Product, ProductTag, Project, ProductRelation, User
 from app.main import create_app
-from app.services.archive import publication
+from app.services.archive import from_catalog, publication
 from app.services.jobs import JobFailure
 from app.services.nas import Region
 from app.services.nas.factory import create_paths
@@ -57,6 +57,8 @@ def test_archive_rebuild_preserves_links_history_and_single_latest_version(maint
         for kind, id_, link in before:
             assert (kind, id_, link) in session.execute(select(Link.kind, Link.target_id, Link.link_id)).all()
         assert restored.status == "ingesting"
+        assert restored.company_id is None and restored.archived_company_id == project.company_id
+        assert from_catalog(session, restored)["project"]["company_id"] == project.company_id
         assert not session.scalars(select(User)).all()
         assert sorted(tags) == sorted((r.product_id, r.field_key, r.value) for r in session.scalars(select(ProductTag)))
     old_link = next(link for kind, _, link in before if kind == "product")
@@ -263,6 +265,11 @@ def test_migrates_and_restores_p0_legacy_database(tmp_path):
         alembic.attributes["connection"] = connection
         command.upgrade(alembic, "0011_p0_device_sessions")
         connection.exec_driver_sql(
+            "INSERT INTO projects(id, project_code, code_source, company_name, company_id, won, project_name, "
+            "folder_name, current_path, status, created_at, updated_at) VALUES "
+            "(43, 'LEGACY', 'company', '旧企业', 98, 1, '旧项目', 'LEGACY_旧企业_旧项目', '', 'active', datetime('now'), datetime('now'))"
+        )
+        connection.exec_driver_sql(
             "INSERT INTO users(id, username, roles, enabled, created_at, updated_at) "
             "VALUES (42, 'legacy', ?, 1, datetime('now'), datetime('now'))", ('["first_reviewer"]',),
         )
@@ -273,10 +280,14 @@ def test_migrates_and_restores_p0_legacy_database(tmp_path):
     try:
         db.migrate()
         with db.engine.connect() as connection:
-            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0023_nas_access_audit"
+            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0024_project_company_fk"
             assert connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
+            assert any(row[2:5] == ("company_industry_map", "company_id", "id")
+                       for row in connection.exec_driver_sql("PRAGMA foreign_key_list(projects)"))
         with db.session() as session:
             assert session.get(User, 42).roles == ["first_reviewer"]
+            project = session.get(Project, 43)
+            assert project.company_id is None and project.archived_company_id == 98
     finally:
         db.close()
     rollback(tmp_path, package)

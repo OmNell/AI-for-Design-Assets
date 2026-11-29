@@ -16,10 +16,8 @@ function TodoLink({ item }: { item: Todo }) {
   const style = 'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm hover:border-blue-200 hover:bg-blue-50'
   if (item.link !== '/') return <Link to={item.link} className={style}>{item.label}{count}</Link>
   return <details><summary className={style}>{item.label}{count}</summary>
-    <ul className="space-y-1 px-2 py-2">{item.batches.map(batch => {
-      const path = (item.key === 'overdue' || item.key === 'ingest') ? `/review/${batch.id}` : `/batches/${batch.id}`
-      return <li key={batch.id}><Link to={path} className="ui-link break-words">{batch.label}</Link></li>
-    })}</ul></details>
+    <ul className="space-y-1 px-2 py-2">{item.batches.map(batch =>
+      <li key={batch.id}><Link to={batch.link} className="ui-link break-words">{batch.label}</Link></li>)}</ul></details>
 }
 
 function useTodos() {

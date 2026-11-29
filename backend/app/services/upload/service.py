@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import Batch, BatchFile, BatchProduct, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
 from app.errors import AppError
+from app.schemas.auth import Role
 from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, ResumeRequest, UploadFileResponse
 from app.services.admin.company_map import match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
@@ -175,6 +176,23 @@ class UploadService:
         return PrecheckResponse(won_path=won_path, lost_path=lost_path, project_code=parts[0], company_name=parts[1], project_name=parts[2],
                                 code_status="exists" if exists else "need_h_code" if parts[0] == "H" else "new",
                                 issues=issues, path_prefix_length=prefix, project_id=project_id)
+
+    def log_precheck(self, session: Session, result: PrecheckResponse, user: User, host: str, *,
+                     batch_id: int | None = None, acks: set[str] | None = None) -> None:
+        rules = {level: sorted({issue.rule_code for issue in result.issues if issue.level == level})
+                 for level in ("block", "warn", "ignore")}
+        details = {"code_status": result.code_status, "rules": rules, "acknowledged": sorted(acks or ())}
+        OplogService(session).write(user.id, ",".join(user.roles), "上传预检", "batch" if batch_id else "upload",
+            str(batch_id) if batch_id else None, None, details, "拦截" if rules["block"] else "成功", host)
+
+    def checked_preview(self, body: PrecheckRequest, actor: User, host: str,
+                        resume_id: int | None = None) -> PrecheckResponse:
+        with self.lock, self.database.session() as session:
+            if resume_id is not None:
+                self._batch(session, resume_id, actor)
+            result = self.precheck(body, resume_id)
+            self.log_precheck(session, result, actor, host, batch_id=resume_id)
+            return result
 
     def _validate(self, body: PrecheckRequest, acks: list[str], resume_id: int | None = None,
                   project: Project | None = None) -> PrecheckResponse:
@@ -457,8 +475,10 @@ class UploadService:
                 for item in body.files:
                     if not item.is_dir and not ignored(item):
                         session.add(BatchFile(batch_id=batch.id, rel_path=item.rel_path, size=item.size, mtime=item.mtime))
-                for code_ack in sorted({issue.rule_code for issue in result.issues if issue.level == "warn"}):
+                acks = {issue.rule_code for issue in result.issues if issue.level == "warn"}
+                for code_ack in sorted(acks):
                     session.add(PreflightAck(batch_id=batch.id, rule_code=code_ack))
+                self.log_precheck(session, result, user, host, batch_id=batch.id, acks=acks)
                 self._log(session, batch, "创建上传批次", ",".join(user.roles), host)
                 try:
                     self._activate(session, batch, host)
@@ -478,9 +498,27 @@ class UploadService:
                 self._activity[batch.id] = time.monotonic()
             return self._snapshot(session, batch)
 
-    def list(self, user: User) -> list[BatchResponse]:
+    def list(self, actor: User, role: Role | None = None, status: str | None = None) -> list[BatchResponse]:
         with self.lock, self.database.session() as session:
-            return [self._snapshot(session, batch) for batch in session.scalars(select(Batch).where(or_(Batch.uploader_id == user.id, Batch.owner_id == user.id)).order_by(Batch.id.desc()))]
+            user = session.get(User, actor.id)
+            if user is None or not user.enabled:
+                raise AppError("forbidden", "当前账号没有此操作权限", 403)
+            roles = set(user.roles)
+            if roles & UPLOAD_ROLES:
+                roles.add(Role.UPLOADER)
+            selected = role or Role.UPLOADER
+            if selected not in roles:
+                raise AppError("forbidden", "当前账号没有所选角色", 403)
+            scope = {
+                Role.UPLOADER: or_(Batch.uploader_id == user.id, Batch.owner_id == user.id),
+                Role.FIRST_REVIEWER: Batch.first_reviewer_id == user.id,
+                Role.FINAL_REVIEWER: Batch.final_reviewer_id == user.id,
+                Role.ADMIN: true(),
+            }[selected]
+            query = select(Batch).where(scope)
+            if status is not None:
+                query = query.where(Batch.status == status)
+            return [self._snapshot(session, batch) for batch in session.scalars(query.order_by(Batch.id.desc()))]
 
     def _receiving(self, session: Session, batch_id: int, login: LoginContext, file_id: int) -> tuple[Batch, BatchFile, NasFs]:
         batch = self._batch(session, batch_id, login.user)
@@ -765,7 +803,9 @@ class UploadService:
             if body.folder_name not in (batch.payload["folder_name"], batch.payload["original_folder_name"]):
                 raise AppError("folder_mismatch", "请重新拖入同一个项目文件夹", 422)
             project = project_for_supplement(session, batch.project_id) if batch.kind == "supplement" else None
-            self._validate(body, body.acks, batch.id, project)
+            preflight = self._validate(body, body.acks, batch.id, project)
+            acks = {issue.rule_code for issue in preflight.issues if issue.level == "warn"}
+            self.log_precheck(session, preflight, login.user, host, batch_id=batch.id, acks=acks)
             old = {file.rel_path: file for file in session.scalars(select(BatchFile).where(BatchFile.batch_id == batch.id))}
             new = {file.rel_path: file for file in body.files if not file.is_dir and not ignored(file)}
             differences = {"added": sorted(new.keys() - old.keys()), "missing": sorted(old.keys() - new.keys()),

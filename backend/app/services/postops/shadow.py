@@ -23,6 +23,14 @@ RESERVED = {archive.PROJECT_FILE, MARKER, *RECEIPT_FILES, *archive.PRODUCT_DIR.v
 CopyGuard = Callable[[], AbstractContextManager[None]]
 
 
+def destination_fits(root: str, unc_prefix_length: int, data: archive.Manifest, paths: set[str]) -> bool:
+    # 包括校验后落盘的正式档案及其原子写入的暂存名。
+    products = {row["archive_rel_path"] for row in data["products"]}
+    generated = {archive.PROJECT_FILE, f"{archive.HISTORY_DIR}/{archive.PROJECT_FILE}.tmp", MARKER, *RECEIPT_FILES,
+                 *archive.PRODUCT_DIR.values(), archive.HISTORY_DIR, *(path + ".tmp" for path in products)}
+    return all(unc_prefix_length + len(safe_join(root, path)) <= 200 for path in paths | products | generated)
+
+
 def physical(data: dict, row: dict) -> str:
     if row.get("physical_rel_path"):
         return row["physical_rel_path"]
@@ -122,14 +130,16 @@ class ShadowTree:
         for relative, row in self.plan.sources.items():
             verify_file(self.fs, safe_join(root, relative), row)
 
-    def prepare(self) -> None:
+    def prepare(self, unc_prefix_length: int) -> None:
         if self.fs.exists(self.target):
             self.verify(self.target)
             return
+        directories = self._empty_directories() | {*archive.PRODUCT_DIR.values(), archive.HISTORY_DIR}
+        if not destination_fits(self.target, unc_prefix_length, self.plan.manifest, directories | self.plan.sources.keys()):
+            raise JobFailure("正式目标路径超过 200 字符，请核对项目位置、名称及项目内路径", retryable=False)
         self._claim_stage()
-        directories = self._empty_directories()
         with self.guard():
-            for name in sorted(directories | {*archive.PRODUCT_DIR.values(), archive.HISTORY_DIR}):
+            for name in sorted(directories):
                 archive.mkdir(self.fs, safe_join(self.stage, name), recursive=True)
         for relative, row in self.plan.sources.items():
             self._copy(relative, row)

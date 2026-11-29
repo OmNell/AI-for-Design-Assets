@@ -24,6 +24,8 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
     elapsed, misses = [], []
     correct = covered = measured = top3 = top10 = empty_ok = empty_total = errors = degraded = 0
     calls = prompt = completion = keyword = vector = 0
+    lanes = dict.fromkeys(("keyword_only", "vector_only", "both", "neither", "direct_match"), 0)
+    lane_details = []
     for case in cases:
         query = case["query"]
         is_empty = bool(case.get("empty"))
@@ -45,6 +47,8 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
             projects = [row["project_code"] for row in result["projects"]]
             candidates = {*(("product", code) for code in result["candidate_codes"]),
                           *(("project", code) for code in result.get("project_candidate_codes", projects))}
+            keyword_codes = set(result["keyword_candidate_codes"]) if mode is not None else set()
+            vector_codes = set(result["vector_candidate_codes"]) if mode is not None else set()
             usage = result.get("usage", [])
             input_tokens = sum(item["input_tokens"] for item in usage)
             output_tokens = sum(item["output_tokens"] for item in usage)
@@ -66,6 +70,20 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
                 misses.append({"query": query, "reason": "预期无匹配，实际返回结果"})
             continue
         covered += len(truth & candidates)
+        if mode is not None and expected_products:
+            keyword_hits = expected_products & keyword_codes
+            vector_hits = expected_products & vector_codes
+            direct_hits = expected_products & {code for lane, code in candidates if lane == "product"} if result.get("exact") else set()
+            outcome = {
+                "keyword_only": keyword_hits - vector_hits,
+                "vector_only": vector_hits - keyword_hits,
+                "both": keyword_hits & vector_hits,
+                "neither": expected_products - keyword_hits - vector_hits - direct_hits,
+                "direct_match": direct_hits,
+            }
+            lane_details.append({"query": query, **{key: sorted(values) for key, values in outcome.items()}})
+            for key, values in outcome.items():
+                lanes[key] += len(values)
 
         def hit(limit: int) -> bool:
             return bool(expected_products & set(products[:limit]) or expected_projects & set(projects[:limit]))
@@ -86,6 +104,7 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
             "mean_ms": round(statistics.mean(timings), 2) if timings else None,
             "p95_ms": round(timings[math.ceil(len(timings) * 0.95) - 1], 2) if timings else None,
             "keyword_candidates": keyword, "vector_candidates": vector,
+            "product_recall_by_lane": {"totals": lanes, "cases": lane_details} if mode is not None else None,
             "ai_calls": calls, "input_tokens": prompt, "output_tokens": completion,
             "estimated_cost": ((prompt * input_price + completion * output_price) / 1_000_000
                                if input_price is not None and output_price is not None else None),

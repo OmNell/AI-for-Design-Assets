@@ -60,10 +60,21 @@ class NotifyService:
                 ["待核对", "已驳回", "待初审", "待终审", "AI 处理失败", "入库中", "入库异常"])).order_by(Batch.id)))
             items: list[TodoItem] = []
 
+            def batch_link(key: str, row: Batch) -> str:
+                if key in ("check", "rejected"):
+                    page = "review" if row.kind in ("ingest", "supplement") else "operation"
+                    return f"/batches/{row.id}/{page}"
+                if key in ("overdue", "ingest"):
+                    return f"/review/{row.id}"
+                return f"/batches/{row.id}"
+
             def add(key: str, label: str, rows: list[Batch], link: str) -> None:
                 if rows:
-                    items.append(TodoItem(key=key, label=label, count=len(rows), link=link,
-                        batches=[TodoBatch(id=row.id, label=str(row.payload.get("folder_name", row.batch_no))) for row in rows]))
+                    entries = [TodoBatch(id=row.id, label=str(row.payload.get("folder_name", row.batch_no)),
+                                         link=batch_link(key, row)) for row in rows]
+                    items.append(TodoItem(key=key, label=label, count=len(rows),
+                                          link=entries[0].link if link == "/" and len(entries) == 1 else link,
+                                          batches=entries))
 
             def single(rows: list[Batch], pattern: str) -> str:
                 return pattern.format(id=rows[0].id) if len(rows) == 1 else "/"
@@ -71,8 +82,8 @@ class NotifyService:
             mine = [row for row in batches if row.owner_id == user.id]
             checking = [row for row in mine if row.status == "待核对"]
             rejected = [row for row in mine if row.status == "已驳回"]
-            add("check", "待核对", checking, single(checking, "/batches/{id}/review") if checking else "/")
-            add("rejected", "已驳回", rejected, single(rejected, "/batches/{id}/review") if rejected else "/")
+            add("check", "待核对", checking, "/")
+            add("rejected", "已驳回", rejected, "/")
             if "first_reviewer" in roles:
                 add("first_review", "待初审", [row for row in batches if row.status == "待初审" and row.first_reviewer_id in (None, user.id) and not recused(row, user)], "/first-review")
             if "final_reviewer" in roles:

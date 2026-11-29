@@ -24,7 +24,7 @@ export interface AuditData { version: string; operation?: FrozenOperation | null
   note: string | null; folder_counts: { name: string; count: number }[]; history: RoundView[]; pins: PinView[]; checklist: Record<string, string>
 }
 export interface PinInput { batch_product_id: number; x: number; y: number; text: string }
-export interface Todo { key: string; label: string; count: number; link: string; batches: { id: number; label: string }[] }
+export interface Todo { key: string; label: string; count: number; link: string; batches: { id: number; label: string; link: string }[] }
 export type Stage = 'first' | 'final'
 
 const json = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })

@@ -184,6 +184,7 @@ class RejectRequest(BaseModel):
 class TodoBatch(BaseModel):
     id: int
     label: str
+    link: str
 
 
 class TodoItem(BaseModel):

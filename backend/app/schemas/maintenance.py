@@ -83,7 +83,7 @@ class ErrorItem(BaseModel):
     object_id: int
     batch_id: int | None = None
     job_id: int | None = None
-    retry: Literal["system", "candidate", "actor"] | None = None
+    retry: Literal["system", "candidate", "actor", "formal_vector", "vector_index"] | None = None
     generation: int | None = None
 
 

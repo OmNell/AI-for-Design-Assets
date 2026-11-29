@@ -517,3 +517,24 @@ def test_search_export_only_unclicked_and_retains_full_facts(maintained):
     assert result.status_code == 200 and "点击查询" not in result.text
     assert "'=HYPERLINK" in result.text
     assert flow.call("other", "GET", "/api/admin/search-logs").status_code == 403
+
+
+def test_error_list_retries_the_formal_product_and_hides_old_ai_alerts(maintained):
+    from app.db.models import AiAlert, ProductEmbedding
+
+    flow, _, _, _ = maintained
+    app = flow.client.app
+    with app.state.database.session() as session:
+        batch = session.get(Batch, flow.bid)
+        session.add(AiAlert(batch_id=batch.id, run_id="old-run", reason="已恢复的停滞"))
+        row = session.scalar(select(ProductEmbedding))
+        row.state = "failed"
+        product_id, generation = row.product_id, row.index_generation
+    result = flow.call("admin", "GET", "/api/admin/maintenance/errors").json()
+    assert all(item["kind"] != "ai_stalled" for item in result)
+    entry = next(item for item in result if item["kind"] == "embedding")
+    assert (entry["retry"], entry["object_id"], entry["generation"]) == ("formal_vector", product_id, generation)
+    retry = flow.call("admin", "POST", f"/api/admin/vector-indexes/{generation}/retry?product_id={product_id}")
+    assert retry.status_code == 200, retry.text
+    assert app.state.jobs.wait_idle(8)
+    assert all(item["kind"] != "embedding" for item in flow.call("admin", "GET", "/api/admin/maintenance/errors").json())

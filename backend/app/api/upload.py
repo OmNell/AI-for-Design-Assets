@@ -1,12 +1,11 @@
 """批次路由仅解析参数、调用服务；内容经有界分片直接传 NAS。"""
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
 from app.api.dependencies import client_host, require_role, require_login, require_login_context
 from app.db.models import User
-from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.upload import BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionView, ResumeRequest, TerminateBatchRequest
 from app.services.auth.service import COOKIE_NAME, UPLOAD_DEVICE_COOKIE, LoginContext
@@ -40,11 +39,7 @@ def file_upload_user(request: Request, id: int, x_upload_token: str | None = Hea
 
 @router.post("/precheck", response_model=PrecheckResponse)
 def precheck(body: PrecheckRequest, request: Request, user: User = Depends(require_role(Role.UPLOADER)), resume_id: int | None = None) -> PrecheckResponse:
-    if resume_id is not None:
-        batch = request.app.state.upload.view(resume_id, user)
-        if batch.uploader_id != user.id:
-            raise AppError("forbidden", "只能核对本人的续传清单", 403)
-    return request.app.state.upload.precheck(body, resume_id)
+    return request.app.state.upload.checked_preview(body, user, client_host(request), resume_id)
 
 
 @router.post("", response_model=BatchResponse)
@@ -53,8 +48,9 @@ def create(body: CreateBatchRequest, request: Request, login: LoginContext = Dep
 
 
 @router.get("", response_model=list[BatchResponse])
-def list_batches(request: Request, user: User = Depends(require_role(Role.UPLOADER))) -> list[BatchResponse]:
-    return request.app.state.upload.list(user)
+def list_batches(request: Request, role: Role | None = None, status: str | None = Query(default=None, min_length=1, max_length=30),
+                 user: User = Depends(require_login)) -> list[BatchResponse]:
+    return request.app.state.upload.list(user, role, status)
 
 
 @router.get("/{id}", response_model=BatchResponse)

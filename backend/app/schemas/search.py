@@ -97,6 +97,8 @@ class SearchResult(BaseModel):
     project_candidate_codes: list[str] = Field(default_factory=list)
     keyword_candidates: int
     vector_candidates: int
+    keyword_candidate_codes: list[str] | None = None
+    vector_candidate_codes: list[str] | None = None
     field_labels: dict[str, str]
     usage: list[CallUsage]
     elapsed_ms: int

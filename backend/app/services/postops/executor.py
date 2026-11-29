@@ -17,6 +17,7 @@ from app.services.archive import publication
 from app.services.archive import repair
 from app.services.ai.orchestrator import AiService
 from app.services.auth.service import AuthService, LoginContext
+from app.services.ingest.vectors import Model
 from app.services.jobs import JobContext, JobFailure, JobQueue
 from app.services.nas import NasFs, Region, safe_join
 from app.services.nas.factory import create_paths
@@ -27,7 +28,7 @@ from app.services.search.indexes import IndexService
 from app.services.upload.service import UploadService
 
 from . import embeddings, manifest
-from .shadow import VERSIONS, WORKSPACE, ShadowTree, verify_file
+from .shadow import VERSIONS, WORKSPACE, ShadowTree, destination_fits, verify_file
 
 RUNNING, ERROR, DONE = "入库中", "入库异常", "已入库"
 STEPS = ("校验审核和资产锁", "预备文件与档案", "准备正式及候选向量", "核验版本目录", "核对物理删除清单", "发布")
@@ -181,6 +182,27 @@ class PostopExecutor:
             return safe_join(version_dir, batch.batch_no, folder)
         return canonical
 
+    def check_destination(self, session: Session, fs: NasFs, batch: Batch, snapshot: ReviewSnapshot) -> None:
+        """在终审事务里校验最终路径，失败时批次仍可驳回或重新选址。"""
+        if batch.kind == "archive_repair":
+            return
+        project = session.get(Project, batch.project_id)
+        if project is None:
+            return
+        canonical = manifest.logical_path(session, batch, snapshot)
+        try:
+            target = self._target(session, fs, batch, project, canonical)
+        except JobFailure:
+            # 归属和目录冲突仍由执行器按现有恢复流程处理。
+            return
+        result = manifest.prevalidate(session, batch, snapshot, reviewed=True)
+        paths = {*result["sources"], *snapshot.content.get("directories", [])}
+        if not destination_fits(self.paths.join(Region.FORMAL, target), self._unc_prefix(), result["manifest"], paths):
+            raise AppError("operation_path_too_long", "正式目标路径超过 200 字符，请调整目录或驳回批次修改", 422)
+
+    def _unc_prefix(self) -> int:
+        return len(self.auth.config.nas.host) + len(self.auth.config.nas.share) + 4
+
     def _plan(self, context: JobContext, fs: NasFs) -> PostopPlan:
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -216,6 +238,17 @@ class PostopExecutor:
                 plan.progress = {**plan.progress, **progress}
             self._checkpoint(session, batch, step)
             return plan
+
+    def _save_vector(self, context: JobContext, model: Model, product_id: int, item: dict) -> None:
+        with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            batch = self._actor_batch(session, context)
+            plan = session.get(PostopPlan, batch.id)
+            checkpoints = {**plan.progress.get("vector_checkpoints", {})}
+            key = f"{model.generation}:{model.version}"
+            model_checkpoint = checkpoints.get(key, {})
+            checkpoints[key] = {"version": model.version, "items": {**model_checkpoint.get("items", {}), str(product_id): item}}
+            plan.progress = {**plan.progress, "vector_checkpoints": checkpoints}
 
     def _purge_scope(self, session: Session, batch: Batch, frozen: ReviewSnapshot, plan: PostopPlan) -> None:
         project = session.get(Project, batch.project_id)
@@ -384,10 +417,12 @@ class PostopExecutor:
             with self.auth.database.session() as session:
                 batch, _ = self._for_job(session, context)
             tree = ShadowTree(context.fs, self.paths, plan, batch.batch_no, lambda: self._guard(context))
-            tree.prepare()
+            tree.prepare(self._unc_prefix())
             self._advance(context, 2)
-            staged_vectors = embeddings.prepare(self.ai, plan.manifest, batch.id, plan.progress.get("vectors", {}))
-            plan = self._advance(context, 3, vectors=staged_vectors)
+            prepared = {**plan.progress.get("vectors", {}), **plan.progress.get("vector_checkpoints", {})}
+            staged_vectors = embeddings.prepare(self.ai, plan.manifest, batch.id, prepared,
+                checkpoint=lambda model, pid, item: self._save_vector(context, model, pid, item))
+            plan = self._advance(context, 3, vectors=staged_vectors, vector_checkpoints={})
             tree.install()
             self._advance(context, 4)
             self._purge(context, context.fs, plan)

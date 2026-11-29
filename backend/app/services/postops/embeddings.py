@@ -32,7 +32,11 @@ def prepare(ai: AiService, data: dict, batch_id: int | None, prepared: dict, *,
     result = {}
     for model in models:
         key = str(model.generation)
-        saved = prepared.get(f"{key}:{model.version}", prepared.get(key, {}))
+        saved = prepared.get(key, {})
+        checkpoint_data = prepared.get(f"{key}:{model.version}")
+        if checkpoint_data is not None:
+            prior_items = saved.get("items", {}) if saved.get("version") == model.version else {}
+            saved = {"version": model.version, "items": {**prior_items, **checkpoint_data["items"]}}
         fresh: dict[str, dict] = {}
         failed = []
         with ai.auth.database.session() as session:

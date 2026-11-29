@@ -464,6 +464,8 @@ class AuditService:
             result = {"status": batch.status, "round": batch.round, "final_path": batch.final_path, "checklist": dict(checklist)}
             self._log(session, user, "初审通过" if stage == "first" else "终审通过", batch, before, result, host)
             if stage == "final":
+                if batch.kind != "ingest":
+                    self.postop.check_destination(session, fs, batch, self.review.submitted_snapshot(session, batch))
                 self.dispatch_ingest(session, batch, user, login.session_id)
             self.notify.emit(session, "first_passed" if stage == "first" else "final_passed", batch)
             return self._response(session, batch, user)

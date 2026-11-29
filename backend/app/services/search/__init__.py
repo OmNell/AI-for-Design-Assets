@@ -374,7 +374,9 @@ class SearchService:
             warnings=[], degraded=False, exact=exact, permission_filtered=denied, index_generation=None,
             candidate_codes=product_codes, keyword_candidates=0 if exact else len(product_codes),
             project_candidate_codes=project_codes if project_codes is not None else [row.project_code for row in project_hits],
-            vector_candidates=0, field_labels=FIXED_FIELDS, usage=[], elapsed_ms=0), redactor
+            vector_candidates=0, keyword_candidate_codes=([] if exact else product_codes) if body.include_candidates else None,
+            vector_candidate_codes=[] if body.include_candidates else None,
+            field_labels=FIXED_FIELDS, usage=[], elapsed_ms=0), redactor
 
     def _semantic_search(self, body: SearchRequest, login: LoginContext, host: str) -> tuple[SearchResult, Redactor]:
         exact, projects, project_map, products, candidates, redactor, model, dimension, digests = self._semantic_snapshot(body, login)
@@ -443,7 +445,10 @@ class SearchService:
             warnings=warnings, degraded=bool(warnings), exact=exact, permission_filtered=denied or filtered, index_generation=generation,
             candidate_codes=[products[pid].product_code for pid in shortlist], keyword_candidates=len(keyword_ids),
             project_candidate_codes=project_codes if project_codes is not None else [row.project_code for row in projects],
-            vector_candidates=len(vector_ids), field_labels=FIXED_FIELDS, usage=usage, elapsed_ms=0), redactor
+            vector_candidates=len(vector_ids),
+            keyword_candidate_codes=[products[pid].product_code for pid in keyword_ids] if body.include_candidates else None,
+            vector_candidate_codes=[products[pid].product_code for pid in vector_ids] if body.include_candidates else None,
+            field_labels=FIXED_FIELDS, usage=usage, elapsed_ms=0), redactor
 
     def click(self, body: ClickRequest, login: LoginContext, host: str) -> None:
         with self.auth.database.session() as session:

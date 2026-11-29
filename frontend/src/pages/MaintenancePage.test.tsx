@@ -72,3 +72,20 @@ it('全部档案维修建立独立草稿并指向审核入口', async () => {
   await until(() => !!container.querySelector('a[href="/batches/12/operation"]'))
   expect(container.textContent).toContain('终审通过后由本轮终审本人执行')
 })
+
+
+it('从异常列表按商品和索引代次重试正式向量', async () => {
+  const posts: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (options?.method === 'POST') {
+      posts.push(url)
+      return response({ indexes: [] })
+    }
+    return response([{ kind: 'embedding', reason: '模型暂不可用', object_id: 17, generation: 3, retry: 'formal_vector' }])
+  }))
+  mount('/admin/maintenance?tab=errors')
+  await until(() => !!button('重试此商品向量'))
+  act(() => button('重试此商品向量')?.click())
+  await until(() => container.textContent?.includes('已提交向量重试。') === true)
+  expect(posts).toEqual(['/api/admin/vector-indexes/3/retry?product_id=17'])
+})

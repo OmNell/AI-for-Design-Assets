@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 
 from app.config import DevUser, Settings, PathsConfig
-from app.db.models import Batch, BatchFile, CompanyIndustryMap, PreflightAck, Project, UserSession, utcnow
+from app.db.models import Batch, BatchFile, CompanyIndustryMap, Oplog, PreflightAck, Project, UserSession, utcnow
 from app.main import create_app
 from app.services.auth.service import COOKIE_NAME, UPLOAD_DEVICE_COOKIE
 
@@ -94,6 +94,9 @@ def test_precheck_acks_existing_code_and_tampered_path(upload_client: TestClient
     client = upload_client
     invalid = body(folder="不是三段")
     assert any(issue["rule_code"] == "P01" for issue in client.post('/api/batches/precheck', json=invalid).json()["issues"])
+    with client.app.state.database.session() as session:
+        entry = session.scalar(select(Oplog).where(Oplog.action == "上传预检"))
+        assert entry.result == "拦截" and "P01" in entry.after["rules"]["block"]
     assert client.post('/api/batches', json=invalid).status_code == 422
     payload = body(); payload["acks"] = []
     assert client.post('/api/batches', json=payload).status_code == 422

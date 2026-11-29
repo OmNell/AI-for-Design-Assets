@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import CatalogFile, HistoryVersion, Link, Product, ProductRelation, ProductTag, Project
+from app.db.models import CatalogFile, CompanyIndustryMap, HistoryVersion, Link, Product, ProductRelation, ProductTag, Project
 from app.services.nas import NasAlreadyExists, NasFs, NasNotFound, NasPermissionDenied, safe_join
 from app.services.upload.fingerprint import fingerprint
 
@@ -67,6 +67,8 @@ def from_catalog(session: Session, project: Project) -> Manifest:
     for kind, targets in (("project", [project.id]), ("product", ids), ("file", [f.id for f in files])):
         links.extend(_row(row, LINK_FIELDS) for row in session.scalars(select(Link).where(Link.kind == kind, Link.target_id.in_(targets))))
     metadata = _row(project, PROJECT_FIELDS)
+    if project.archived_company_id is not None:
+        metadata["company_id"] = project.archived_company_id
     if project.asset_version:
         metadata.update(_optional(project, (*LIFECYCLE_FIELDS, "asset_version", "status", "canonical_path", "restore_path")))
     # 保持旧档案的序列化格式，发布新版本时才记录独立物理位置及生命周期。
@@ -263,12 +265,23 @@ def matches_catalog(session: Session, project: Project, data: Manifest) -> bool:
     return _canonical(from_catalog(session, project)) == _canonical(data)
 
 
+def restored_company_fields(session: Session, data: dict) -> dict:
+    original = data.get("company_id")
+    if original is None:
+        return {"company_id": None, "archived_company_id": None}
+    company = session.scalar(select(CompanyIndustryMap).where(CompanyIndustryMap.company_name == data["company_name"]))
+    local_id = company.id if company else None
+    return {"company_id": local_id, "archived_company_id": original if local_id != original else None}
+
+
 def register(session: Session, data: Manifest, batch_id: int | None = None, *, current_path: str | None = None) -> Project:
     """由调用方在一个事务内登记。恢复时暂不公开，待重新生成向量。"""
     validate(data)
     fields = _with_dates(data["project"], "ingested_at", "archive_updated_at", "voided_at", "deleted_at")
     if current_path is not None:
         fields["current_path"] = current_path
+    if batch_id is None:
+        fields.update(restored_company_fields(session, fields))
     status = fields.pop("status", "active")
     project = Project(**fields, status=status if status in {"voided", "deleted"} else "ingesting")
     session.add(project)

@@ -643,7 +643,7 @@ def _physical_baseline(session: Session, project_id: int, before: archive.Manife
 
 
 def _prepared(session: Session, batch: Batch, snapshot: ReviewSnapshot, target_path: str | None,
-              *, moment: datetime | None, reviewed: bool) -> Row:
+              *, moment: datetime | None, reviewed: bool, reserve: bool = False) -> Row:
     before, params = _frozen(session, batch, snapshot)
     base_hash = digest(before)
     baseline = _physical_baseline(session, batch.project_id, before)
@@ -699,23 +699,24 @@ def _prepared(session: Session, batch: Batch, snapshot: ReviewSnapshot, target_p
         archive.validate(result["manifest"])
     except archive.ArchiveError as exc:
         raise _error("operation_manifest_invalid", str(exc)) from None
-    if reviewed:
+    if reserve:
         change.reserve()
     return result
 
 
-def prevalidate(session: Session, batch: Batch, snapshot: ReviewSnapshot | Row, moment: datetime | None = None) -> Row:
+def prevalidate(session: Session, batch: Batch, snapshot: ReviewSnapshot | Row, moment: datetime | None = None,
+                *, reviewed: bool = False) -> Row:
     """以相同业务规则检查待提交快照，不修改数据库，不消耗正式编号。"""
     if isinstance(snapshot, dict):
         snapshot = ReviewSnapshot(batch_id=batch.id, round=batch.round, submitted_by=snapshot["submitted_by"],
                                   submitted_at=_utc(moment) or utcnow(), content=snapshot)
-    return _prepared(session, batch, snapshot, None, moment=moment, reviewed=False)
+    return _prepared(session, batch, snapshot, None, moment=moment, reviewed=reviewed)
 
 
 def plan(session: Session, batch: Batch, snapshot: ReviewSnapshot, target_path: str, *,
          canonical_path: str | None = None, moment: datetime | None = None) -> Row:
     """在准备事务中分配新身份并返回计划；调用方应在同一事务保存计划。"""
-    result = _prepared(session, batch, snapshot, target_path, moment=moment, reviewed=True)
+    result = _prepared(session, batch, snapshot, target_path, moment=moment, reviewed=True, reserve=True)
     if canonical_path is not None and result["canonical_path"] != canonical_path:
         raise _error("operation_destination_changed", "执行目录与核准的项目位置不一致")
     return result
@@ -743,7 +744,15 @@ def publish(session: Session, batch: Batch, prepared: Row) -> Project:
 def apply_catalog(session: Session, project: Project, target: archive.Manifest, *, batch_id: int | None) -> Project:
     """写入已经核验的资产版本。档案恢复不创建新的业务批次。"""
     archive.validate(target)
-    _assign(project, target["project"], ("ingested_at", "archive_updated_at", "voided_at", "deleted_at"))
+    fields = dict(target["project"])
+    if batch_id is None:
+        fields.update(archive.restored_company_fields(session, fields))
+    elif project.archived_company_id is not None:
+        if (fields["company_id"], fields["company_name"]) == (project.archived_company_id, project.company_name):
+            fields["company_id"] = project.company_id
+        else:
+            fields["archived_company_id"] = None
+    _assign(project, fields, ("ingested_at", "archive_updated_at", "voided_at", "deleted_at"))
     if batch_id is None:
         project.status = target["project"].get("status", "active")
     for model, rows, dates in ((CatalogFile, target["files"], ("voided_at", "deleted_at")),

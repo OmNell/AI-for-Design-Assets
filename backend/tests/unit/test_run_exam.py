@@ -32,6 +32,8 @@ def test_exam_compares_the_same_cases_and_keeps_errors_in_the_denominator(tmp_pa
             "mode": mode, "products": products, "projects": [],
             "candidate_codes": ["P001-002"] if query == "材质" else [],
             "project_candidate_codes": [], "degraded": mode == "semantic",
+            "keyword_candidate_codes": ["P001-002"] if mode == "quick" and query == "材质" else [],
+            "vector_candidate_codes": ["P001-002"] if mode == "semantic" and query == "材质" else [],
             "usage": [{"input_tokens": 100, "output_tokens": 50}] if mode == "semantic" else [],
         })
 
@@ -46,4 +48,6 @@ def test_exam_compares_the_same_cases_and_keeps_errors_in_the_denominator(tmp_pa
     assert quick["empty_accuracy"] == 1 and quick["ai_calls"] == 0
     assert semantic["top10_hit_rate"] == 1 and semantic["degraded_queries"] == semantic["errors"] == 1
     assert semantic["empty_accuracy"] == 0 and semantic["ai_calls"] == 1
+    assert quick["product_recall_by_lane"]["totals"]["keyword_only"] == 1
+    assert semantic["product_recall_by_lane"]["cases"][0]["vector_only"] == ["P001-002"]
     assert semantic["estimated_cost"] == pytest.approx(0.0004)

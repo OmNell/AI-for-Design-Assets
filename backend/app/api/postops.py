@@ -23,7 +23,7 @@ def voided(request: Request, login: LoginContext = Depends(require_login_context
 @router.post("/projects/{project_id}/ops/supplement/precheck", response_model=PrecheckResponse)
 def precheck(project_id: int, body: PrecheckRequest, request: Request,
              login: LoginContext = Depends(require_login_context)) -> PrecheckResponse:
-    return request.app.state.postops.precheck(project_id, body, login)
+    return request.app.state.postops.precheck(project_id, body, login, client_host(request))
 
 
 @router.post("/projects/{project_id}/ops/supplement", response_model=BatchResponse)

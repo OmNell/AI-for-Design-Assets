@@ -77,7 +77,7 @@ def test_retag_keeps_old_version_until_vector_is_ready_and_resumes(settings, tmp
         submit(flow, batch_id, params)
         went_in, release = Event(), Event()
 
-        def do_not_embed(*args):
+        def do_not_embed(*args, **kwargs):
             went_in.set()
             assert release.wait(8)
             raise JobFailure("测试向量失败", retryable=False)
@@ -293,10 +293,10 @@ def test_revoked_final_device_pauses_and_only_same_final_can_resume(settings, tm
         reached, continue_job = Event(), Event()
         prepare = ShadowTree.prepare
 
-        def wait_before_writes(tree):
+        def wait_before_writes(tree, unc_prefix_length):
             reached.set()
             assert continue_job.wait(8)
-            prepare(tree)
+            prepare(tree, unc_prefix_length)
 
         with monkeypatch.context() as patch:
             patch.setattr(ShadowTree, "prepare", wait_before_writes)
@@ -315,3 +315,52 @@ def test_revoked_final_device_pauses_and_only_same_final_can_resume(settings, tm
         assert flow.call("final", "POST", f"/api/operations/{batch_id}/execute", {}).status_code == 200
         assert app.state.jobs.wait_idle(8)
         assert state(flow, batch_id)["status"] == "已入库"
+
+
+def test_retry_keeps_each_successful_vector_before_the_step_finishes(settings, tmp_path, monkeypatch):
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        flow, project, _, _ = initialized(client, ["单品/杯.jpg", "单品/壶.jpg"])
+        with app.state.database.session() as session:
+            ids = list(session.scalars(select(Product.id).where(Product.project_id == project.id)))
+        params = {"products": [{"id": pid, "free_text": f"新描述 {pid}"} for pid in ids]}
+        batch_id = create(flow, project, "retag", params)
+        submit(flow, batch_id, params)
+        calls = []
+        embed = FakeAiClient.embed
+
+        def fail_second(client, text, *args, **kwargs):
+            calls.append(text)
+            if len(calls) == 2:
+                raise AiCallError("模拟第二件失败")
+            return embed(client, text, *args, **kwargs)
+
+        monkeypatch.setattr(FakeAiClient, "embed", fail_second)
+        approve(flow)
+        assert app.state.jobs.wait_idle(8)
+        assert state(flow, batch_id)["status"] == "入库异常"
+        assert flow.call("final", "POST", f"/api/operations/{batch_id}/execute", {}).status_code == 200
+        assert app.state.jobs.wait_idle(8)
+        assert state(flow, batch_id)["status"] == "已入库"
+        assert len(calls) == 3 and calls[2] == calls[1] and calls[0] != calls[1]
+
+
+def test_too_long_rename_keeps_final_review_open_and_rejection_links_to_operation(settings, tmp_path):
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        flow, project, _, _ = initialized(client)
+        params = {"project_name": "A" * 180}
+        batch_id = create(flow, project, "rename", params)
+        submit(flow, batch_id, params)
+        assert flow.audit("first", "claim").status_code == 200
+        assert flow.audit("first", "pass", ALL).status_code == 200
+        assert flow.audit("final", "claim").status_code == 200
+        blocked = flow.audit("final", "pass", ALL)
+        assert blocked.status_code == 422 and blocked.json()["code"] == "operation_path_too_long"
+        assert flow.audit("final", "reject", {"comment": "请缩短项目名称"}).status_code == 200
+        todos = flow.call("one", "GET", "/api/todos").json()
+        rejected = next(item for item in todos if item["key"] == "rejected")
+        expected = f"/batches/{batch_id}/operation"
+        assert rejected["link"] == rejected["batches"][0]["link"] == expected
+        assert [item["id"] for item in flow.call("first", "GET", "/api/batches?role=first_reviewer&status=已驳回").json()] == [batch_id]
+        assert flow.call("other", "GET", "/api/batches?role=first_reviewer").status_code == 403

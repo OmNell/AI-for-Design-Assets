@@ -5,18 +5,20 @@ from datetime import date, datetime, time, timezone
 import csv
 import json
 from io import StringIO
+from itertools import islice
 from typing import Iterator
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import (AiAlert, BackupRecord, Batch, CatalogFile, IngestPlan, InspectionFinding, InspectionRun,
+from app.db.models import (AiAlert, BackupRecord, Batch, CatalogFile, EmbeddingIndex, IngestPlan, InspectionFinding, InspectionRun,
                            Job, Oplog, Product, ProductEmbedding, Project, SearchClick, SearchLog, User, utcnow)
 from app.errors import AppError
 from app.schemas.jobs import JobResponse
 from app.schemas.maintenance import (BackupView, ErrorItem, FindingView, LogFilter, LogPage, LogView,
     RepairCandidate, RepairResult, RunView, SearchLogPage, SearchLogView, ThumbStatus)
 from app.schemas.postops import OperationBody
+from app.services.ai.orchestrator import PROCESSING, ai_run_stalled
 from app.services.auth.service import AuthService, LoginContext
 from app.services.backup.format import measure
 from app.services.catalog.media import MediaService
@@ -27,6 +29,7 @@ from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
 from app.services.postops.drafts import DraftService
 from app.services.postops.supplement import active_batch_id
+from app.services.search.indexes import IndexService, active_products
 from app.services.thumbs.images import ImageDecodeError, VARIANT_SIZES, render_variants
 from app.services.upload.service import UploadService
 
@@ -55,8 +58,10 @@ def inspection_dates(start_date: date | None, end_date: date | None) -> tuple[da
 
 
 class AdminService:
-    def __init__(self, auth: AuthService, queue: JobQueue, draft: DraftService, media: MediaService) -> None:
+    def __init__(self, auth: AuthService, queue: JobQueue, draft: DraftService, media: MediaService,
+                 indexes: IndexService) -> None:
         self.auth, self.queue, self.draft, self.media = auth, queue, draft, media
+        self.indexes = indexes
         self.paths = create_paths(auth.config)
 
     def runs(self, actor: User, page: int, start_date: date | None, end_date: date | None) -> list[RunView]:
@@ -203,14 +208,30 @@ class AdminService:
                     batch_id=payload.get("batch_id"), generation=payload.get("generation"),
                     retry="system" if job.kind in ("inspection", "backup") else
                     "candidate" if job.kind == "embed_index" else "actor"))
-            for alert in session.scalars(select(AiAlert).order_by(AiAlert.id.desc()).limit(100)):
+            alerts = session.execute(select(AiAlert, Batch).join(Batch, Batch.id == AiAlert.batch_id).where(
+                Batch.status == PROCESSING, Batch.payload["ai_run"].as_string() == AiAlert.run_id).order_by(AiAlert.id.desc()))
+            now = utcnow()
+            minutes = self.indexes.ai.settings._effective(session).stall_alert_min
+            current_alerts = (alert for alert, batch in alerts if ai_run_stalled(batch, now, minutes))
+            for alert in islice(current_alerts, 100):
                 errors.append(ErrorItem(kind="ai_stalled", reason=alert.reason, object_id=alert.id, batch_id=alert.batch_id))
             for batch in session.scalars(select(Batch).where(Batch.status.in_(("入库异常", "AI 处理失败"))).limit(100)):
                 errors.append(ErrorItem(kind=batch.kind, reason=batch.ingest_error or batch.status,
                                         object_id=batch.id, batch_id=batch.id, retry="actor"))
-            for row in session.scalars(select(ProductEmbedding).where(ProductEmbedding.state == "failed").limit(100)):
-                errors.append(ErrorItem(kind="embedding", reason=row.error or "向量生成失败", object_id=row.product_id,
-                                        generation=row.index_generation))
+            formal = self.indexes._formal_row(session)
+            generations = {row.generation: row for row in session.scalars(select(EmbeddingIndex).where(
+                EmbeddingIndex.status.in_(("candidate", "rollback"))))}
+            if formal is not None:
+                generations[formal.generation] = formal
+            failed_vectors = select(ProductEmbedding).where(
+                ProductEmbedding.state == "failed", ProductEmbedding.index_generation.in_(generations),
+                ProductEmbedding.product_id.in_(active_products().with_only_columns(Product.id))
+            ).order_by(ProductEmbedding.index_generation.desc(), ProductEmbedding.product_id).limit(100)
+            for row in session.scalars(failed_vectors):
+                index = generations[row.index_generation]
+                if (row.model_id, row.model_version) == (index.name, index.version):
+                    errors.append(ErrorItem(kind="embedding", reason=row.error or "向量生成失败", object_id=row.product_id,
+                        generation=row.index_generation, retry="formal_vector" if index.status == "formal" else "vector_index"))
             for row in session.scalars(select(InspectionFinding).where(InspectionFinding.resolved_at.is_(None),
                     InspectionFinding.acknowledged_at.is_(None)).order_by(InspectionFinding.id.desc()).limit(100)):
                 errors.append(ErrorItem(kind=row.kind, reason=row.detail, object_id=row.id))

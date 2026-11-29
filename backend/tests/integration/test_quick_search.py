@@ -152,6 +152,7 @@ def test_exam_candidates_include_matches_beyond_the_visible_limit(assets, monkey
     assert baseline["candidate_codes"] == [first]
     assert measured["candidate_codes"] == [first, second]
     assert measured["keyword_candidates"] == 2
+    assert measured["keyword_candidate_codes"] == [first, second] and measured["vector_candidate_codes"] == []
     assert quick(flow, project_code, include_candidates=True)["project_candidate_codes"] == [project_code]
 
     auth = flow.client.app.state.auth
@@ -166,7 +167,7 @@ def test_exam_candidates_include_matches_beyond_the_visible_limit(assets, monkey
     monkeypatch.setattr(fs, "_open_raw", restricted)
     measured = quick(flow, "陶瓷红杯", limit=1, include_candidates=True)
     assert measured["permission_filtered"]
-    assert measured["candidate_codes"] == [first]
+    assert measured["candidate_codes"] == measured["keyword_candidate_codes"] == [first]
 
 
 
