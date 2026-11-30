@@ -1,3 +1,6 @@
+import { useAuthStore } from '../stores/auth'
+import { operationFeatures } from '../lib/operationFeatures'
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { Button, Panel } from '../components/ui'
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
@@ -17,6 +20,9 @@ const summaries: Record<LightOperation, string> = {
 }
 
 export function ProjectOperationsPage() {
+  const available = useFeatureVisibility()
+  const final = useAuthStore(state => state.user?.roles.includes('final_reviewer'))
+  const replaceEnabled = available('postop.replace')
   const id = Number(useParams().id)
   const valid = Number.isSafeInteger(id) && id > 0
   const [params] = useSearchParams()
@@ -39,7 +45,8 @@ export function ProjectOperationsPage() {
   if (options.isPending) return <Panel><p role="status">正在读取资产操作…</p></Panel>
   if (options.isError) return <Panel><p role="alert">{options.error.message}</p><Link to="/projects" className={linkClass}>返回项目列表</Link></Panel>
   const value = options.data
-  const { before, kinds } = value
+  const { before } = value
+  const kinds = value.kinds.filter(kind => operationFeatures(kind, final).some(key => available(key)))
   const target = before.products.find(row => row.id === Number(params.get('product')))
   const historical = before.files.filter(row => ['voided', 'replaced', 'deleted'].includes(row.status))
   const voided = before.products.filter(row => ['voided', 'deleted'].includes(row.status))
@@ -49,11 +56,12 @@ export function ProjectOperationsPage() {
       <div><h1 className="text-2xl font-semibold">资产操作</h1><p className="mt-2 text-sm text-slate-600">{before.project.project_code} · {before.project.company_name} · {before.project.project_name}{target && ` · ${target.display_name}`}</p></div>
       {value.status === 'voided' && <p role="status" className="rounded-xl bg-amber-100 p-3 text-sm text-amber-900">项目已作废</p>}
       {value.active_batch_id ? <p className="text-sm">该项目已有未完成的操作批次。 <Link className={linkClass} to={`/batches/${value.active_batch_id}`}>查看批次与进度</Link></p>
-        : !kinds.length ? <p className="text-sm text-slate-500">当前账号没有可发起的操作。</p>
+        : !kinds.length ? value.kinds.length ? <UnderConstruction>仍可查看作废资产与历史文件</UnderConstruction>
+          : <p className="text-sm text-slate-500">当前账号没有可发起的操作。</p>
           : <div className="grid grid-cols-3 gap-3">{kinds.map(kind => <div key={kind} className="rounded-xl bg-slate-50 p-4">
-            {kind === 'supplement' ? <Link className={linkClass} to={`/upload?project=${id}${target?.status === 'active' ? `&replace=${target.id}` : ''}`}>{target?.status === 'active' ? '替换主图' : operationLabels[kind]}</Link>
+            {kind === 'supplement' ? <Link className={linkClass} to={`/upload?project=${id}${replaceEnabled && target?.status === 'active' ? `&replace=${target.id}` : ''}`}>{replaceEnabled && target?.status === 'active' ? '替换主图' : operationLabels[kind]}</Link>
               : <Button primary={false} disabled={busy} onClick={() => void start(kind)}>{kind === 'purge' ? '申请物理删除' : operationLabels[kind]}</Button>}
-            <p className="mt-2 text-sm text-slate-600">{kind === 'supplement' ? '可仅补资料，也可上传新商品或替换现有主图。' : summaries[kind]}</p>
+            <p className="mt-2 text-sm text-slate-600">{kind === 'supplement' ? replaceEnabled ? '可仅补资料，也可上传新商品或替换现有主图。' : '可补资料或上传新商品。' : summaries[kind]}</p>
           </div>)}</div>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     </div></Panel>

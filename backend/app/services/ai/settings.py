@@ -52,6 +52,7 @@ class AiSettingsService:
     def save(self, actor: User, body: AiSettingsWrite, host: str) -> AiSettingsResponse:
         with self.auth.lock, self.auth.database.session() as session:
             require_admin(session, actor)
+            self.auth.features.require(session, "ai.config_edit")
             if self.auth.config.mode == "prod":
                 try:
                     url = httpx.URL(body.base_url)

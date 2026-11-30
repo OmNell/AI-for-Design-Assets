@@ -22,7 +22,7 @@ from app.schemas.catalog import DownloadItem, DownloadProgress, FileCheck
 from app.services.auth.service import AuthService, LoginContext
 from app.services.nas import NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, Region
 from app.services.oplog import OplogService
-from app.services.thumbs.images import ImageDecodeError, VARIANT_SIZES, cached_variant, render_variants
+from app.services.thumbs.images import ImageDecodeError, VARIANT_SIZES, cached_variant, render_preview, render_variants
 from app.services.upload.service import UploadService
 from .locator import AssetLocator, CHUNK_SIZE, ReadAsset, reference
 
@@ -119,7 +119,7 @@ class MediaService:
             raise AppError("login_required", "账号已停用，请重新登录", 401)
 
     @contextmanager
-    def open(self, file_id: int, login: LoginContext, host: str) -> Iterator[ReadAsset]:
+    def open(self, file_id: int, login: LoginContext, host: str, *, feature: str | None = None) -> Iterator[ReadAsset]:
         with self.auth.lock, self.auth.database.session() as session:
             self._check_login(session, login)
             ref = reference(session, file_id)
@@ -132,6 +132,8 @@ class MediaService:
                 current = reference(session, file_id)
                 if current.file.fingerprint != ref.file.fingerprint or current.project.status != ref.project.status:
                     raise AppError("asset_changed", "文件状态已变化，请重试", 409)
+                if feature:
+                    self.auth.features.require(session, feature, business=True)
             yield asset
         finally:
             try:
@@ -209,7 +211,7 @@ class MediaService:
                                         str(file_id), None, None, "失败", host)
 
     def check(self, file_id: int, login: LoginContext, host: str) -> FileCheck:
-        with self.open(file_id, login, host) as asset:
+        with self.open(file_id, login, host, feature="catalog.download") as asset:
             params = {"transfer": secrets.token_urlsafe(16)}
             if asset.warning:
                 params["allow_changed"] = "true"
@@ -261,7 +263,7 @@ class MediaService:
         if size not in VARIANT_SIZES:
             raise AppError("invalid_thumbnail_size", "图片尺寸不支持", 422)
         try:
-            with self.open(file_id, login, host) as asset:
+            with self.open(file_id, login, host, feature="catalog.preview") as asset:
                 if not is_image(asset.name):
                     raise AppError("preview_unsupported", "该格式请下载后查看", 415)
                 if asset.warning and not allow_changed:
@@ -269,12 +271,19 @@ class MediaService:
                 directory = self.thumbnail_directory(file_id, asset.digest)
                 picture = cached_variant(directory, size) or self._official_thumb(asset, product_id, size)
                 if picture is None:
-                    missing = tuple(candidate for candidate in VARIANT_SIZES if cached_variant(directory, candidate) is None)
-                    if missing:
-                        render_variants(asset.stream, directory, missing)
-                    picture = cached_variant(directory, size)
-                    if picture is None:
-                        raise ImageDecodeError("图片缩略图无法读取")
+                    with self.auth.database.session() as session:
+                        paused = "ops.thumbnail_rebuild" in self.auth.features.unavailable(session)
+                    if paused and product_id is not None:
+                        return thumbnail_placeholder(size), {**NO_CACHE, "X-Asset-Thumbnail": "paused"}
+                    if paused:
+                        picture = render_preview(asset.stream, size)
+                    else:
+                        missing = tuple(candidate for candidate in VARIANT_SIZES if cached_variant(directory, candidate) is None)
+                        if missing:
+                            render_variants(asset.stream, directory, missing)
+                        picture = cached_variant(directory, size)
+                        if picture is None:
+                            raise ImageDecodeError("图片缩略图无法读取")
                 warning = bool(asset.warning)
         except ImageDecodeError:
             self.record(login, "preview", file_id, host, "decode_error", transfer)

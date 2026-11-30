@@ -21,6 +21,8 @@ from app.schemas.auth import Role
 from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, ResumeRequest, UploadFileResponse
 from app.services.admin.company_map import match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
+from app.services.features.jobs import paused_ai_feature
+from app.services.features.registry import FEATURES
 from app.services.nas import NasFs, NasNotFound, NasSessionExpired, NasUnavailable, Region
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
@@ -191,6 +193,10 @@ class UploadService:
             if resume_id is not None:
                 self._batch(session, resume_id, actor)
             result = self.precheck(body, resume_id)
+            if resume_id is None:
+                selected = ("postop.supplement" if result.code_status == "exists" else "upload.historical_project"
+                            if result.project_code == "H" or H_CODE.fullmatch(result.project_code) else "upload.new_project")
+                self.auth.features.require(session, selected, business=True)
             self.log_precheck(session, result, actor, host, batch_id=resume_id)
             return result
 
@@ -224,7 +230,10 @@ class UploadService:
         products = active_products(session, batch.id)
         proven = {product.id for product in products if product.batch_file_id in file_by_id
                   and has_visual_evidence(product, file_by_id[product.batch_file_id])}
+        paused = (paused_ai_feature(session, batch.id, self.auth.features.unavailable(session))
+                  if batch.status == AI else None)
         return BatchResponse(id=batch.id, batch_no=batch.batch_no, project_code=batch.project_code,
+            pause_reason=f"{FEATURES[paused].label}已暂停，批次进度已保留" if paused else None,
             folder_name=str(batch.payload["folder_name"]), original_folder_name=str(batch.payload["original_folder_name"]),
             status=batch.status, queued=bool(batch.payload.get("queued")), won=batch.won, updated_at=batch.updated_at,
             terminated_at=batch.terminated_at, termination_reason=batch.termination_reason,
@@ -289,6 +298,7 @@ class UploadService:
         with self._transfer(login, host) as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             batch, user = self._description_batch(session, batch_id, login)
+            self.auth.features.require(session, "ai.pre_description", business=True)
             if batch.status == AI or str(product_id) in batch.payload.get("ai_single", {}):
                 raise AppError("ai_in_progress", "这张主图正在识别，识别结束后才能修改预描述", 409)
             if not descriptions.editable(batch):
@@ -343,6 +353,7 @@ class UploadService:
             self._check_login(session, login)
             if batch.status == "待核对" and (user.id != batch.owner_id or not set(user.roles) & {"uploader", "first_reviewer", "final_reviewer"}):
                 raise AppError("forbidden", "只有当前责任人可以重新识别核对中的批次", 403)
+            self.auth.features.require(session, "ai.retry", business=True)
             self._verify_for_ai(session, batch, login, host)
             if batch.kind == "supplement" and not any(
                 is_main_image(file) and not file.removed and file.conflict != "duplicate"
@@ -443,6 +454,13 @@ class UploadService:
                     raise NasNotFound("正式项目目录不存在")
                 result = self._validate(body, body.acks, project=project)
                 code = result.project_code
+                if project is not None:
+                    feature = "postop.supplement"
+                elif code == "H" or H_CODE.fullmatch(code):
+                    feature = "upload.historical_project"
+                else:
+                    feature = "upload.new_project"
+                self.auth.features.require(session, feature, business=True)
                 if project is None and code == "H":
                     if body.historical_year is None:
                         raise AppError("historical_year_required", "请选择历史项目实际所属年份", 422)
@@ -783,9 +801,11 @@ class UploadService:
                 if unresolved:
                     raise AppError("conflict_choice_required", "请明确选择替换或另存冲突文件", 409, {"file_ids": unresolved})
                 if not any(is_main_image(file) and not file.removed and file.conflict != "duplicate" for file in files):
+                    self.auth.features.require(session, "review.edit", business=True)
                     batch.status = "待核对"
                     self._log(session, batch, "确认补充资料直接核对", "uploader", host)
                     return self._snapshot(session, batch)
+            self.auth.features.require(session, "ai.batch_tag", business=True)
             batch.status = AI
             if self.ai is not None:
                 self.ai.start_batch(session, batch, login.user, host, session_id=login.session_id)

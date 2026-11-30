@@ -8,7 +8,7 @@ from zipfile import BadZipFile
 from alembic.util.exc import CommandError
 from sqlalchemy.exc import DatabaseError
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, or_, func, select
 from sqlalchemy.orm import Session
 
 from app.db.database import Database
@@ -23,6 +23,7 @@ from app.services.maintenance.settings import ASSET_RECOVERY_CONFIRMED, SystemSe
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, Region
 from app.services.nas.errors import NasLoginError
 from app.services.nas.factory import create_paths, create_system_fs
+from app.services.features.jobs import runnable
 from app.services.oplog import OplogService
 from app.services.search.indexes import IndexService
 
@@ -78,7 +79,11 @@ class RecoveryAdmin:
         with self.auth.lock, self.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             self.queue._require_admin(session, actor)
-            if session.scalar(self.job_query().where(Job.status.in_(("queued", "running"))).limit(1)) is not None:
+            if action != "detect":
+                self.auth.features.require(session, f"recovery.{action}")
+            eligible = runnable(self.auth.features.unavailable(session))
+            if session.scalar(self.job_query().where(or_(Job.status == "running",
+                    and_(Job.status == "queued", eligible))).limit(1)) is not None:
                 raise AppError("recovery_busy", "已有恢复任务正在等待或执行", 409)
             payload = {"actor_id": actor.id, "actor": actor.username, "host": host, "action": action}
             if action == "apply":

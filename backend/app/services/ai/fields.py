@@ -36,6 +36,7 @@ class TagFieldService:
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             require_admin(session, actor)
+            self.auth.features.require(session, "ops.tag_fields_edit")
             before = self._read(session)
             if body.version != before.version:
                 raise AppError("tag_fields_version_conflict", "字段清单已更新，请刷新后重新保存", 409)

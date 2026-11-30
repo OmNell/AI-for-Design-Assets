@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
-from app.api.dependencies import client_host, require_login_context
+from app.api.dependencies import client_host, feature_access, require_login_context
 from app.errors import AppError, error_response
 from app.schemas.catalog import (AssetFinding, DownloadItem, DownloadManyRequest, DownloadProgress, FileCheck, FileRow, ProductDetail,
                                  ProjectDetail, ProjectFilters, ProjectPage)
@@ -26,6 +26,7 @@ Transfer = Annotated[str | None, Query(min_length=12, max_length=64, pattern=r"^
 
 @router.get("/api/projects", response_model=ProjectPage)
 def projects(request: Request, filters: Annotated[ProjectFilters, Query()], login: Login) -> ProjectPage:
+    feature_access(request, "catalog.browse", business=True)
     return request.app.state.catalog.list(filters, login, client_host(request))
 
 
@@ -51,6 +52,7 @@ def check(file_id: int, request: Request, login: Login) -> FileCheck:
 
 @router.post("/api/files/download-many", response_model=list[DownloadItem])
 def many(body: DownloadManyRequest, request: Request, login: Login) -> list[DownloadItem]:
+    feature_access(request, "catalog.download", business=True)
     return request.app.state.catalog.media.many(body.file_ids, login, client_host(request))
 
 
@@ -120,7 +122,7 @@ def _stream(file_id: int, request: Request, login: LoginContext, allow_changed: 
     requested = request.headers.get("range")
     is_head = request.method == "HEAD"
     try:
-        asset = lease.enter_context(media.open(file_id, login, host))
+        asset = lease.enter_context(media.open(file_id, login, host, feature=f"catalog.{kind}"))
         if asset.warning and not allow_changed:
             raise AppError("content_changed", asset.warning, 409)
         content_type = "application/octet-stream"
@@ -194,7 +196,8 @@ def delivery(file_id: int, transfer: str, request: Request, response: Response, 
 
 
 @router.get("/api/l/{link_id}", response_model=ResolvedLink)
-def resolve(link_id: str, request: Request, login: Login) -> ResolvedLink:
+def resolve(link_id: str, request: Request, login: Login, response: Response) -> ResolvedLink:
+    response.headers.update(NO_CACHE)
     return request.app.state.links.resolve(link_id, login, client_host(request))
 
 
@@ -206,6 +209,6 @@ def permanent(link_id: str, request: Request) -> Response:
             raise AppError("web_unavailable", "页面尚未构建", 404)
         return FileResponse(index, headers={"Cache-Control": "no-cache", "Vary": "Accept, Sec-Fetch-Mode"})
     login = require_login_context(request)
-    result = resolve(link_id, request, login)
+    result = request.app.state.links.resolve(link_id, login, client_host(request))
     return Response(result.model_dump_json(), media_type="application/json",
                     headers={**NO_CACHE, "Vary": "Accept, Sec-Fetch-Mode"})

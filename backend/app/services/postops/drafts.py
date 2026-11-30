@@ -18,6 +18,7 @@ from app.services.archive import repair
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.services.ai.orchestrator import REVIEWING, active_products
 from app.services.auth.service import LoginContext
+from app.services.features import operation_keys
 from app.services.nas import NasNotFound, NasPermissionDenied, Region, safe_join
 from app.services.review import REJECTED, SUBMITTED, UPLOAD_ROLES, ReviewService
 from app.services.thumbs import is_main_image
@@ -85,6 +86,7 @@ class DraftService:
             project, user = self._project(session, project_id, login)
             if "supplement" not in self._kinds(project, user):
                 raise AppError("forbidden", "当前不能为该项目发起补充", 403)
+            self.auth.features.require(session, "postop.supplement", business=True)
             result = self.upload.precheck(body, project=project)
             self.upload.log_precheck(session, result, user, host)
             return result
@@ -116,6 +118,8 @@ class DraftService:
 
     def _validate_light(self, session: Session, batch: Batch, project: Project, user: User, params: dict) -> None:
         self._review_permission(project, batch, user, params)
+        keys = operation_keys(batch.kind, params) if params or batch.kind == "archive_repair" else ()
+        self.auth.features.require(session, *keys, business=True)
         if not params:
             return
         members = {row.id: row for row in session.scalars(
@@ -249,6 +253,16 @@ class DraftService:
             if active_batch_id(session, project.id) is not None:
                 raise AppError("project_busy", "此项目已有未完成的操作批次", 409)
             params = self._parse(kind, body.params)
+            if not params:
+                choices = {
+                    "rename": ("postop.rename_project", "postop.rename_product"),
+                    "retag": ("postop.retag", "postop.update_relations", "postop.rename_product"),
+                    "void": ("postop.void_item", "postop.void_project") if "final_reviewer" in user.roles
+                            else ("postop.void_item",),
+                }.get(kind) or operation_keys(kind, {})
+                blocked = self.auth.features.unavailable(session)
+                if all(key in blocked for key in choices):
+                    raise self.auth.features.disabled_error(blocked[choices[0]])
             batch = Batch(batch_no=secrets.token_hex(16), project_code=project.project_code, kind=kind, status=DRAFT,
                 project_id=project.id, owner_id=user.id, uploader_id=user.id, upload_session_id=login.session_id,
                 temp_path="", won=project.won, recommended_path=project.current_path, note_to_reviewer=body.note or None,
@@ -275,6 +289,7 @@ class DraftService:
                     for key in ("relation_reviews", "relation_batch_items", "batch_set_items"):
                         if key not in body.params:
                             params[key] = {}
+                self.auth.features.require(session, *operation_keys("supplement", params), business=True)
                 self._apply_supplement(session, batch, project, user, params, host)
             else:
                 params = self._parse(batch.kind, body.params)
@@ -292,6 +307,7 @@ class DraftService:
             self._locked(batch, user)
             if batch.kind not in LIGHT_KINDS:
                 raise AppError("invalid_operation", "补充批次请从原核对页面提交", 422)
+            self.auth.features.require(session, "review.submit", business=True)
             params = self._parse(batch.kind, body.params or self._changes(batch), strict=True)
             self._validate_light(session, batch, project, user, params)
             operation = self._freeze(session, project, params)
@@ -404,6 +420,10 @@ class DraftService:
         params = self._parse("supplement", self._changes(batch))
         files = {row.id: row for row in session.scalars(select(BatchFile).where(
             BatchFile.batch_id == batch.id, BatchFile.removed.is_not(True)))}
+        self.auth.features.require(session, *operation_keys("supplement", params), business=True)
+        if (any(row.conflict_choice == "replace" for row in files.values())
+                or any(row.existing_product_id is not None for row in active_products(session, batch.id))):
+            self.auth.features.require(session, "postop.replace")
         current_files = catalog_files(session, project.id)
         unresolved = sorted(row.id for row in files.values() if row.conflict == "conflict" and row.conflict_choice is None)
         if unresolved:

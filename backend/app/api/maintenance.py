@@ -7,7 +7,7 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
-from app.api.dependencies import client_host, require_login_context, require_role
+from app.api.dependencies import client_host, feature_access, require_login_context, require_role
 from app.db.models import User
 from app.errors import AppError
 from app.schemas.auth import Role
@@ -73,6 +73,7 @@ def stream_file(stream: BinaryIO) -> Iterator[bytes]:
 
 @router.get("/admin/backups/{identifier}/download")
 def download_backup(identifier: int, request: Request, actor: User = Depends(admin)) -> StreamingResponse:
+    feature_access(request, "ops.backup_download")
     row, stream = request.app.state.maintenance.download_backup(actor, identifier, client_host(request))
     return StreamingResponse(stream_file(stream), media_type="application/zip", background=BackgroundTask(stream.close),
         headers={"Content-Disposition": f'attachment; filename="{row.name}"', "Content-Length": str(row.size),
@@ -102,6 +103,7 @@ def logs(filters: Annotated[LogFilter, Query()], request: Request, actor: User =
 
 @router.get("/admin/oplog/export")
 def export_logs(filters: Annotated[LogFilter, Query()], request: Request, actor: User = Depends(admin)) -> Response:
+    feature_access(request, "ops.oplog_export")
     return Response(request.app.state.maintenance.logs(actor, filters, export=True), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="operations.csv"', "Cache-Control": "no-store"})
 
@@ -113,6 +115,7 @@ def search_logs(filters: Annotated[LogFilter, Query()], request: Request, actor:
 
 @router.get("/admin/search-logs/export")
 def export_search_logs(filters: Annotated[LogFilter, Query()], request: Request, actor: User = Depends(admin)) -> Response:
+    feature_access(request, "ops.searchlog_export")
     return Response(request.app.state.maintenance.searches(actor, filters, export=True), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="unclicked-searches.csv"', "Cache-Control": "no-store"})
 
@@ -129,11 +132,13 @@ def repairs(request: Request, login: LoginContext = Depends(require_login_contex
 
 @router.post("/archive/repairs", response_model=list[RepairResult], status_code=201)
 def repair_many(body: RepairRequest, request: Request, login: LoginContext = Depends(require_login_context)) -> list[RepairResult]:
+    feature_access(request, "ops.archive_repair")
     return request.app.state.maintenance.request_repairs(body.project_ids, login, client_host(request))
 
 
 @router.post("/projects/{project_id}/archive/repair", response_model=RepairResult, status_code=201)
 def repair(project_id: int, request: Request, login: LoginContext = Depends(require_login_context)) -> RepairResult:
+    feature_access(request, "ops.archive_repair")
     result = request.app.state.maintenance.request_repairs([project_id], login, client_host(request))[0]
     if result.error:
         raise AppError("repair_unavailable", result.error, 409)

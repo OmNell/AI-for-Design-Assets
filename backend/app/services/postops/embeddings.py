@@ -45,13 +45,25 @@ def prepare(ai: AiService, data: dict, batch_id: int | None, prepared: dict, *,
                        if not vectors._valid(session.get(ProductEmbedding, model.key(pid)), vectors.text_hash(text), dimension)}
         if missing:
             try:
-                client = vectors.client_for(ai, model)
+                client = None
                 for pid, text in missing.items():
                     digest = vectors.text_hash(text)
                     prior = saved.get("items", {}).get(str(pid))
                     try:
                         reused = saved.get("version") == model.version and prior and prior["digest"] == digest
-                        value = prior["vector"] if reused else client.embed(text, batch_id)
+                        if reused:
+                            value = prior["vector"]
+                        else:
+                            feature = "embedding.required" if model == formal else "ops.vector_rebuild"
+                            with ai.auth.database.session() as session:
+                                paused = feature in ai.auth.features.unavailable(session)
+                                if paused and model != formal:
+                                    failed.append(pid)
+                                    continue
+                                ai.auth.features.checkpoint(session, feature)
+                            if client is None:
+                                client = vectors.client_for(ai, model)
+                            value = client.embed(text, batch_id)
                         vectors.validate_vector(value, dimension)
                     except AiCallError:
                         failed.append(pid)

@@ -48,6 +48,7 @@ class LinkService:
                 self.catalog.authorize_project(project, login, host, relocate=True)
         with self.auth.database.session() as session:
             self.catalog.media._check_login(session, login)
+            self.auth.features.require(session, "catalog.permanent_links", business=True)
             OplogService(session).write(login.user.id, ",".join(login.user.roles), "解析永久链接", link.kind,
                                         str(link.target_id), None, {"project_id": project.id}, "成功", host)
         return ResolvedLink(kind=link.kind, link_id=link_id, target_id=link.target_id, project_id=project.id,

@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { Button, Panel } from '../components/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router'
@@ -59,6 +60,11 @@ export function ReviewPage() {
 }
 
 function ReviewWorkspace({ id }: { id: number }) {
+  const available = useFeatureVisibility()
+  const submitEnabled = available('review.submit')
+  const bulkEnabled = available('review.bulk_edit')
+  const appendEnabled = available('review.append_image')
+  const ownerEnabled = available('ops.owner_change', false)
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const preferredProduct = Number(params.get('replace')) || null
@@ -188,37 +194,38 @@ function ReviewWorkspace({ id }: { id: number }) {
         <div className="min-w-0"><h1 className="truncate text-lg font-semibold">{batch.project_code} {batch.company_name} {batch.project_name}
           <span className="ml-3 text-sm font-normal text-slate-600">· 位置 {batch.recommended_path || '位置待定'}</span></h1>
           <p className="mt-1.5 text-xs text-slate-500">{batch.batch_no} · {batch.status} · 责任人 {batch.owner_name}
-            {['待核对', '已驳回'].includes(batch.status) && user?.roles.includes('admin') && <button type="button" className="ml-2 text-blue-700 underline underline-offset-4" onClick={() => setModal('owner')}>更换责任人</button>}
+            {ownerEnabled && ['待核对', '已驳回'].includes(batch.status) && user?.roles.includes('admin') && <button type="button" className="ml-2 text-blue-700 underline underline-offset-4" onClick={() => setModal('owner')}>更换责任人</button>}
             <Link to={`/batches/${batch.id}`} className="ml-3 text-blue-700 underline underline-offset-4">批次详情</Link></p>
           <p data-testid="pending" className={`mt-2 text-sm ${todo.length ? 'text-amber-900' : 'text-emerald-800'}`}>{todo.length ? `待处理：${todo.join(' · ')}` : editable ? '待处理项已清零，可以提交审核。' : `第 ${batch.round} 轮 · ${batch.status}`}</p>
+          {editable && (!submitEnabled || !available('review.edit')) && <UnderConstruction>仍可查看核对内容</UnderConstruction>}
           {!editable && batch.note_to_reviewer && <p className="mt-2 text-sm">给审核的备注：{batch.note_to_reviewer}</p>}
           {!editable && <p className="mt-1 text-xs text-slate-500">{['待核对', '已驳回'].includes(batch.status) ? '只有当前批次责任人可以修改，当前为只读。' : `批次状态为「${batch.status}」，当前为只读。`}</p>}
         </div>
         {editable && <div className="flex w-full max-w-80 flex-col items-end gap-2">
-          <textarea aria-label="给审核的备注" rows={2} maxLength={2000} className="field !rounded-xl !px-3 !py-2 text-sm" placeholder="给审核的备注（可不填；对存放位置有异议写在这里）" value={note} onChange={event => setNote(event.target.value)} />
+          {submitEnabled && <textarea aria-label="给审核的备注" rows={2} maxLength={2000} className="field !rounded-xl !px-3 !py-2 text-sm" placeholder="给审核的备注（可不填；对存放位置有异议写在这里）" value={note} onChange={event => setNote(event.target.value)} />}
           <div className="flex items-center gap-3">
             <span role="status" data-testid="save-status" className={`text-xs ${save.state === 'error' ? 'text-red-800' : 'text-slate-500'}`}>{saveLabels[save.state]}{save.state === 'error' && save.message ? `：${save.message}` : ''}
               {save.state === 'error' && <button type="button" className="ml-2 underline underline-offset-4" onClick={() => void saver.flush()}>重试</button>}</span>
-            <Button disabled={busy || !pending.can_submit || supplementaryTodo.length > 0 || unsavedRelations || save.state !== 'saved'} title={todo.length ? `提交前还需处理：${todo.join('、')}` : undefined}
-              onClick={() => void run(() => submitReview(id, note), () => { setNote(''); void client.invalidateQueries({ queryKey: ['batches'] }); void client.invalidateQueries({ queryKey: ['batch', id] }) })}>提交审核</Button></div>
+            {submitEnabled && <Button disabled={busy || !pending.can_submit || supplementaryTodo.length > 0 || unsavedRelations || save.state !== 'saved'} title={todo.length ? `提交前还需处理：${todo.join('、')}` : undefined}
+              onClick={() => void run(() => submitReview(id, note), () => { setNote(''); void client.invalidateQueries({ queryKey: ['batches'] }); void client.invalidateQueries({ queryKey: ['batch', id] }) })}>提交审核</Button>}</div>
         </div>}
       </div>
       {error && !modal && <p role="alert" className="mt-2 text-sm text-red-800">{error}</p>}
     </div>
 
     {isSupplement && supplement.isError && <Panel><p role="alert" className="text-red-800">{supplement.error.message}</p></Panel>}
-    {supplementData && <SupplementReviewPanel data={supplementData} products={products} editable={editable} busy={busy}
+    {supplementData && <SupplementReviewPanel data={supplementData} products={products} editable={editable && available('postop.supplement')} busy={busy}
       preferredProduct={preferredProduct} version={editable ? null : batch.review_snapshot_hash} save={saveSupplement} onDirty={setSupplementDirty} />}
 
     <div className="editor-layout review-layout">
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3"><div className="flex h-full flex-col">
-        <div data-testid="product-list" className="editor-list min-h-0 flex-1 overflow-y-auto pr-1"><ProductList batchId={batch.id} products={products} fields={fields} selectedId={selected?.id} onSelect={setCurrent} checked={editable ? checked : undefined} onToggle={toggle} pinCounts={pinCounts} /></div>
-        {editable && <div className="mt-2 border-t border-slate-400/20 pt-2">
-          <div className="mb-2 flex items-center justify-between text-xs text-slate-500"><span>已选 {selection.length} 张</span>
+        <div data-testid="product-list" className="editor-list min-h-0 flex-1 overflow-y-auto pr-1"><ProductList batchId={batch.id} products={products} fields={fields} selectedId={selected?.id} onSelect={setCurrent} checked={editable && bulkEnabled ? checked : undefined} onToggle={toggle} pinCounts={pinCounts} /></div>
+        {editable && (bulkEnabled || appendEnabled) && <div className="mt-2 border-t border-slate-400/20 pt-2">
+          {bulkEnabled && <div className="mb-2 flex items-center justify-between text-xs text-slate-500"><span>已选 {selection.length} 张</span>
             <span><button type="button" className="underline underline-offset-4" onClick={() => setChecked(new Set(items.map(item => item.id)))}>全选单品</button>
-              <button type="button" className="ml-3 underline underline-offset-4" onClick={() => setChecked(new Set())}>清空</button></span></div>
-          <div className="flex flex-wrap gap-2"><Button primary={false} disabled={busy || !selection.length} onClick={() => setModal('bulk')}>批量修改</Button>
-            <Button primary={false} disabled={busy} onClick={() => setModal('append')}>追加主图</Button></div></div>}
+              <button type="button" className="ml-3 underline underline-offset-4" onClick={() => setChecked(new Set())}>清空</button></span></div>}
+          <div className="flex flex-wrap gap-2">{bulkEnabled && <Button primary={false} disabled={busy || !selection.length} onClick={() => setModal('bulk')}>批量修改</Button>}
+            {appendEnabled && <Button primary={false} disabled={busy} onClick={() => setModal('append')}>追加主图</Button>}</div></div>}
       </div></div>
 
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3">{selected ? <div className="flex h-full flex-col">
@@ -251,13 +258,13 @@ function ReviewWorkspace({ id }: { id: number }) {
         <ul className="max-h-56 space-y-1 overflow-y-auto text-xs">{folder.files.map(file => <li key={file.name} className="flex justify-between gap-2"><span className="truncate" title={file.name}>{file.name}</span><span className="shrink-0 text-slate-500">{formatBytes(file.size)}</span></li>)}
           {!folder.files.length && <li className="text-slate-400">空</li>}</ul></section>)}</div></details></div>
 
-    {modal === 'bulk' && <BulkModal fields={fields} count={selection.length} busy={busy} error={error} onClose={close}
+    {bulkEnabled && modal === 'bulk' && <BulkModal fields={fields} count={selection.length} busy={busy} error={error} onClose={close}
       onApply={tags => void run(() => bulkUpdate(id, selection, tags), () => setModal(null))} />}
-    {modal === 'append' && <AppendModal busy={busy} error={error} onClose={close}
+    {appendEnabled && modal === 'append' && <AppendModal busy={busy} error={error} onClose={close}
       onAppend={(kind, file, name) => void run(() => appendProduct(id, kind, file, name), result => { setModal(null); setDrafts({}); const added = result.products.find(product => product.file_name === name && product.kind === kind); if (added) setCurrent(added.id) })} />}
-    {modal === 'remove' && selected && <RemoveModal name={selected.display_name} isItem={selected.kind === 'item'} busy={busy} error={error} onClose={close}
+    {available('review.remove_image') && modal === 'remove' && selected && <RemoveModal name={selected.display_name} isItem={selected.kind === 'item'} busy={busy} error={error} onClose={close}
       onConfirm={() => void run(() => removeProduct(id, selected.id), () => { setModal(null); setCurrent(null); setDrafts({}); toggle(selected.id, false) })} />}
-    {modal === 'owner' && <OwnerModal ownerId={batch.owner_id} busy={busy} error={error} onClose={close}
+    {ownerEnabled && modal === 'owner' && <OwnerModal ownerId={batch.owner_id} busy={busy} error={error} onClose={close}
       onSave={userId => { setBusy(true); setError(''); changeOwner(id, userId).then(() => { setModal(null); return client.invalidateQueries({ queryKey: key }) }).catch((reason: unknown) => setError(message(reason))).finally(() => setBusy(false)) }} />}
   </div>
 }

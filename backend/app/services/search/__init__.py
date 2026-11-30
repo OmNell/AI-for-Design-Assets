@@ -295,6 +295,9 @@ class SearchService:
         return results, denied
 
     def search(self, body: SearchRequest, login: LoginContext, host: str) -> SearchResult:
+        with self.auth.database.session() as session:
+            self.catalog.media._check_login(session, login)
+            self.auth.features.require(session, f"search.{body.mode}", business=True)
         start = time.perf_counter()
         result, redactor = (self._quick_search(body, login, host) if body.mode == "quick"
                             else self._semantic_search(body, login, host))

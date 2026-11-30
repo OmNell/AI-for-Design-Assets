@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../FeatureVisibility'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -29,13 +30,14 @@ export function ProjectDetails({ row }: { row: ProjectRow }) {
 }
 
 export function ProductDetails({ id }: { id: number }) {
+  const available = useFeatureVisibility()
   const operations = useAssetOperations()
   const query = useQuery({ queryKey: ['catalog-product', id], queryFn: () => getProduct(id) })
   if (query.isPending) return <LoadingState>正在读取商品…</LoadingState>
   if (query.isError) return <ErrorState retry={() => void query.refetch()}>{query.error.message}</ErrorState>
   const item = query.data
   return <div className="space-y-4">
-    <FileThumbnail src={thumbUrl(item.id)} name={item.display_name} />
+    <FileThumbnail src={available('catalog.preview') ? thumbUrl(item.id) : undefined} name={item.display_name} />
     <div><h3 className="break-words text-base font-semibold">{item.display_name}</h3><p className="mt-1 text-xs text-slate-500">{item.product_code} · {item.kind === 'set' ? '套装' : '单品'}</p></div>
     <div className="flex flex-wrap gap-2"><Link to={`/products/${item.id}`} className="ui-button ui-primary">打开商品</Link><CopyLink url={item.product_url} /></div>
     {operations && <Link to={`/projects/${item.project.id}/operations?product=${item.id}`} className="ui-link">商品操作</Link>}
@@ -50,9 +52,21 @@ export function ProductDetails({ id }: { id: number }) {
 }
 
 export function FileDetails({ id, row, history }: { id: number; row?: FileRow; history?: string }) {
-  const query = useQuery({ queryKey: ['catalog-file', id], queryFn: () => checkFile(id) })
+  const available = useFeatureVisibility()
+  const canDownload = available('catalog.download')
+  const canPreview = available('catalog.preview')
+  const query = useQuery({ queryKey: ['catalog-file', id], queryFn: () => checkFile(id), enabled: canDownload })
   const [preview, setPreview] = useState(false)
   const [error, setError] = useState('')
+  if (!canDownload) return <div className="space-y-3">
+    {row && <><h3 className="break-words font-semibold">{row.name}</h3><p className="text-xs text-slate-500">{row.rel_path} · {formatBytes(row.size)}</p></>}
+    {history && <p className="break-words text-xs text-slate-500">{history}</p>}
+    {canPreview && (row?.is_image || !row) && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
+    <UnderConstruction>下载功能</UnderConstruction>
+    <Dialog open={preview && canPreview} title="文件预览" onClose={() => setPreview(false)}>
+      {preview && canPreview && <AssetPreview fileId={id} name={row?.name ?? history ?? '历史文件'} />}
+    </Dialog>
+  </div>
   if (query.isPending) return <LoadingState>正在检查文件权限…</LoadingState>
   if (query.isError) return <ErrorState retry={() => void query.refetch()}>{query.error.message}</ErrorState>
   const file = query.data
@@ -70,10 +84,10 @@ export function FileDetails({ id, row, history }: { id: number; row?: FileRow; h
     {error && <ErrorState>{error}</ErrorState>}
     <div className="flex flex-wrap items-center gap-2">
       <Button onClick={load}><Icon name="download" />下载文件</Button>
-      {file.is_image && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
+      {file.is_image && canPreview && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
       <CopyLink url={row?.link_url ?? null} />
       <Link className="ui-link" to={`/files/${id}`}>打开文件详情</Link>
     </div>
-    <Dialog open={preview} title="文件预览" onClose={() => setPreview(false)}>{preview && <AssetPreview fileId={id} name={file.name} warning={file.warning} />}</Dialog>
+    <Dialog open={preview && canPreview} title="文件预览" onClose={() => setPreview(false)}>{preview && <AssetPreview fileId={id} name={file.name} warning={file.warning} />}</Dialog>
   </div>
 }

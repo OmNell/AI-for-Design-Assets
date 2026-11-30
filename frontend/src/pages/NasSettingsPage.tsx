@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { applyNas, browseNas, getNasConfig, getNasStatus, testNas, validateNas, type NasCandidate, type NasCheck, type NasPublic, type NasStatus, type NasValidation } from '../api/nasSettings'
@@ -28,6 +29,9 @@ function Addresses({ config }: { config: NasPublic }) {
 const describe = (error: unknown) => error instanceof Error ? error.message : '请求失败，请稍后重试'
 
 function Workspace({ initial }: { initial: NasStatus }) {
+  const available = useFeatureVisibility()
+  const canTest = available('nas.connection_test', false)
+  const canApply = available('nas.config_apply', false)
   const { active } = initial
   const account = useAuthStore(state => state.user?.username)
   const [status, setStatus] = useState(initial)
@@ -101,7 +105,7 @@ function Workspace({ initial }: { initial: NasStatus }) {
             <label>更新系统账号密码<Input className="mt-1" type="password" autoComplete="new-password" maxLength={512} placeholder={active.has_system_password ? '留空保留现有密码' : '请输入系统账号密码'} value={systemPassword} onChange={e => { setSystemPassword(e.target.value); clearChecks() }} /></label>
             <label className="md:col-span-2">当前管理员 NAS 密码（{account}）<Input className="mt-1" type="password" autoComplete="off" maxLength={512} value={actorPassword} onChange={e => { setActorPassword(e.target.value); clearChecks(true) }} /></label>
             <div className="flex flex-wrap gap-2 md:col-span-2">
-              <Button primary={false} loading={busy === 'smb'} disabled={!canConnect} onClick={runTest}>测试 SMB</Button>
+              {canTest && <Button primary={false} loading={busy === 'smb'} disabled={!canConnect} onClick={runTest}>测试 SMB</Button>}
             </div>
           </fieldset>
           {testChecks.length > 0 && <Checks rows={testChecks} />}
@@ -148,7 +152,7 @@ function Workspace({ initial }: { initial: NasStatus }) {
           </div>}
           <div className="mt-4 flex flex-wrap gap-2">
             <Button primary={false} loading={busy === 'validate'} disabled={!!busy || !canCheck} onClick={() => void perform('validate', async () => setResult(await validateNas(candidate)))}>检查配置</Button>
-            <Button disabled={!!busy || locked || !result?.eligible || !status.revision} onClick={() => setOpen(true)}>保存配置</Button>
+            {canApply ? <Button disabled={!!busy || locked || !result?.eligible || !status.revision} onClick={() => setOpen(true)}>保存配置</Button> : <UnderConstruction>仍可检查现有配置</UnderConstruction>}
           </div>
         </Panel>
       </div>
@@ -171,12 +175,12 @@ function Workspace({ initial }: { initial: NasStatus }) {
             <label>角色<Select className="mt-1" value={profile} onChange={e => setProfile(e.target.value as typeof profile)}><option value="employee">普通员工</option><option value="final">终审</option></Select></label>
             <label className="block">测试账号<Input className="mt-1" maxLength={128} value={testUser} onChange={e => setTestUser(e.target.value)} /></label>
             <label className="block">测试账号密码<Input className="mt-1" maxLength={512} type="password" autoComplete="off" value={testPassword} onChange={e => setTestPassword(e.target.value)} /></label>
-            <Button type="submit" primary={false} loading={busy === 'profile'} disabled={!!busy || !targetReady || !workRoot || !testUser.trim() || !testPassword || locked}>检查人员 ACL</Button>
+            {canTest && <Button type="submit" primary={false} loading={busy === 'profile'} disabled={!!busy || !targetReady || !workRoot || !testUser.trim() || !testPassword || locked}>检查人员 ACL</Button>}
           </form>
         </details></Panel>
       </div>
     </div>
-    <Dialog title="确认保存 NAS 配置" open={open} onClose={() => { if (!busy) setOpen(false) }}>
+    <Dialog title="确认保存 NAS 配置" open={open && canApply} onClose={() => { if (!busy) setOpen(false) }}>
       <p>保存后会暂停业务访问，直到运维重启并完成连接复检。复检失败会恢复原配置。</p>
       <p className="mt-2 break-all text-slate-600">{server.host} / {server.share} / {workRoot}</p>
       <Button className="mt-4" loading={busy === 'apply'} disabled={!!busy} onClick={confirm}>确认保存并待重启</Button>

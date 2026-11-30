@@ -20,6 +20,7 @@ from app.db.models import User, UserSession, utcnow
 from app.errors import AppError
 from app.services.nas import NasPermissionDenied, NasSessionExpired, NasUnavailable, SessionPool
 from app.services.nas.errors import NasLoginError
+from app.services.features import FeatureFlags
 from app.services.oplog import OplogService
 
 UPLOAD_DEVICE_COOKIE = "nas_upload_device"
@@ -49,6 +50,7 @@ class AuthService:
         self.database = database
         self.pool = pool
         self.config = config
+        self.features = FeatureFlags(config)
         self.lock = threading.RLock()
         self._device_key = secrets.token_bytes(32)
         self.on_login: Callable[[int, int], None] | None = None
@@ -99,6 +101,8 @@ class AuthService:
             try:
                 with self.database.session() as session:
                     user = self._local_user(session, username)
+                    if not self.features.owner(user):
+                        self.features.require(session, "auth.business_login")
                     if user is None:
                         roles = ["uploader"]
                         if username == self.config.bootstrap_admin:

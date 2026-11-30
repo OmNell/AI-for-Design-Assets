@@ -30,6 +30,9 @@ class RoleService:
                 user = session.get(User, change.user_id)
                 if user is None:
                     raise AppError("user_not_found", "用户不存在，请让该用户先登录一次", 404)
+                if self.auth.features.bound(user) and (not change.enabled or "admin" not in change.roles):
+                    raise AppError("feature_owner_protected", "功能开关负责人的管理员角色与启用状态受到保护", 409)
+                self.auth.features.require(session, "admin.roles_edit")
                 before = {"roles": user.roles, "enabled": user.enabled}
                 user.roles = [role.value for role in change.roles]
                 user.enabled = change.enabled

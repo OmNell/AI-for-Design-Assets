@@ -1,7 +1,7 @@
 """入库后操作草稿和差异预览。"""
 from fastapi import APIRouter, Depends, Request
 
-from app.api.dependencies import client_host, require_login_context
+from app.api.dependencies import client_host, feature_access, require_login_context
 from app.schemas.postops import LightKind, OperationBody, OperationResponse, ProjectOperations
 from app.schemas.review import ReviewResponse
 from app.schemas.upload import BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse
@@ -12,11 +12,13 @@ router = APIRouter(prefix="/api")
 
 @router.get("/projects/{project_id}/operations", response_model=ProjectOperations)
 def operations(project_id: int, request: Request, login: LoginContext = Depends(require_login_context)) -> ProjectOperations:
+    feature_access(request, "catalog.browse", business=True)
     return request.app.state.postops.options(project_id, login)
 
 
 @router.get("/operations/voided-projects", response_model=list[ProjectOperations])
 def voided(request: Request, login: LoginContext = Depends(require_login_context)) -> list[ProjectOperations]:
+    feature_access(request, "catalog.browse", business=True)
     return request.app.state.postops.voided(login)
 
 

@@ -37,6 +37,7 @@ from app.services.maintenance.admin import AdminService
 from app.services.maintenance.cleanup import CleanupService
 from app.services.maintenance.settings import SystemService
 from app.api.auth import router as auth_router
+from app.api.features import router as features_router
 from app.api.nas_browser import router as nas_browser_router
 from app.services.nas_browser import NasBrowser
 from app.api.nas_settings import router as nas_settings_router
@@ -127,7 +128,8 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             application.state.auth = AuthService(database, pool, config)
             application.state.nas_browser = NasBrowser(application.state.auth)
             application.state.roles = RoleService(application.state.auth)
-            jobs = JobQueue(database, pool, workers=config.jobs.workers, auth_lock=application.state.auth.lock)
+            jobs = JobQueue(database, pool, workers=config.jobs.workers, auth_lock=application.state.auth.lock,
+                            features=application.state.auth.features)
             application.state.jobs = jobs
             application.state.nas_settings = NasSettingsService(source, application.state.auth, application.state.cipher, jobs, nas_gate)
             system = SystemService(application.state.auth, jobs)
@@ -255,6 +257,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     application.include_router(nas_settings_router)
     application.include_router(nas_browser_router)
     application.include_router(auth_router)
+    application.include_router(features_router)
     application.include_router(admin_router)
     application.include_router(maintenance_router)
     application.include_router(recovery_router)

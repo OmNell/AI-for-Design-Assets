@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { changeIndex, searchModeLabels } from '../api/search'
 import { Button, Panel, Table as DataTable } from '../components/ui'
 import { useState, type FormEvent, type ReactNode } from 'react'
@@ -31,17 +32,19 @@ function Table({ columns, children }: { columns: string[]; children: ReactNode }
 function Quiet({ children }: { children: ReactNode }) { return <p className="text-sm text-slate-600">{children}</p> }
 
 function Trigger({ kind }: { kind: SystemJob }) {
+  const available = useFeatureVisibility()
   const cache = useQueryClient()
   const job = useMutation({ mutationFn: () => runMaintenance(kind),
     onSuccess: () => { void cache.invalidateQueries({ queryKey: ['maintenance'] }) } })
   return <div className="flex items-center gap-3">
-    <Button disabled={job.isPending} onClick={() => job.mutate()}>立即{kind === 'backup' ? '备份' : '巡检'}</Button>
+    {available(`ops.${kind}_manual`, false) && <Button disabled={job.isPending} onClick={() => job.mutate()}>立即{kind === 'backup' ? '备份' : '巡检'}</Button>}
     {job.isSuccess && <span role="status" className="text-sm">任务已进入队列</span>}
     {job.error && <span role="alert" className="text-sm text-red-800">{message(job.error)}</span>}
   </div>
 }
 
 function Inspection() {
+  const available = useFeatureVisibility()
   const [run, setRun] = useState('')
   const [kind, setKind] = useState('')
   const [project, setProject] = useState('')
@@ -104,7 +107,7 @@ function Inspection() {
         <td><details><summary className="cursor-pointer">{item.auto_fixed ? '已纠正实际路径' : item.resolved_at ? '已修复' : item.acknowledged_at ? '已知悉' : '查看详情'}</summary>
           <p className="break-all">{item.detail}</p>{item.acknowledged_at && <p>账号 #{item.acknowledged_by} · {time(item.acknowledged_at)}</p>}</details></td>
         <td>{item.project_id && <Link className={linkClass} to={`/projects/${item.project_id}`}>项目</Link>}
-          {!item.acknowledged_at && !item.resolved_at && <Button primary={false} disabled={ack.isPending} onClick={() => ack.mutate(item.id)}>标记已知悉</Button>}</td>
+          {available('ops.findings_ack', false) && !item.acknowledged_at && !item.resolved_at && <Button primary={false} disabled={ack.isPending} onClick={() => ack.mutate(item.id)}>标记已知悉</Button>}</td>
       </tr>)}</Table>
       {findings.data?.length === 0 && <Quiet>没有符合筛选条件的发现。</Quiet>}
       <Pager page={page} setPage={setPage} more={findings.data?.length === 100} />
@@ -114,18 +117,20 @@ function Inspection() {
 }
 
 function Backups() {
+  const available = useFeatureVisibility()
   const backups = useQuery({ queryKey: ['maintenance', 'backup'], queryFn: getBackups, refetchInterval: 5000 })
   return <div className="space-y-4"><Trigger kind="backup" />
     <Quiet>归档包含用于恢复的密钥。仅授权管理员可下载，请存放于受限位置。</Quiet>
     <Load loading={backups.isPending} error={backups.error}>
       <Table columns={['备份包', '大小', '状态', '验证时间', '下载']}>{backups.data?.map(row => <tr key={row.id}>
         <td>{row.name}</td><td>{row.size === null ? '—' : formatBytes(row.size)}</td><td>{row.error ?? row.status}</td><td>{time(row.verified_at)}</td>
-        <td>{row.verified_at && <a className={linkClass} href={backupDownload(row.id)}>下载已验证备份</a>}</td></tr>)}</Table>
+        <td>{available('ops.backup_download', false) && row.verified_at && <a className={linkClass} href={backupDownload(row.id)}>下载已验证备份</a>}</td></tr>)}</Table>
       {backups.data?.length === 0 && <Quiet>尚无备份记录。</Quiet>}
     </Load></div>
 }
 
 function Cleanup() {
+  const available = useFeatureVisibility()
   const cache = useQueryClient()
   const [code, setCode] = useState('')
   const [plan, setPlan] = useState<CleanupPreview | null>(null)
@@ -146,8 +151,8 @@ function Cleanup() {
     {plan && <section className="space-y-3 rounded-xl border border-red-200 bg-red-50 p-4">
       <h2 className="font-semibold">清理清单 · {plan.entries.length} 个文件 · {formatBytes(plan.entries.reduce((sum, row) => sum + row.size, 0))}</h2>
       <ul className="max-h-56 overflow-auto break-all text-sm">{plan.entries.map(row => <li key={row.path}>{row.path} · {formatBytes(row.size)}</li>)}</ul>
-      <label className="block text-sm">输入 <strong>{plan.target}</strong> 二次确认<input className="field mt-2" value={code} onChange={event => setCode(event.target.value)} /></label>
-      <Button disabled={code !== plan.target || execute.isPending} onClick={() => execute.mutate()}>确认清理</Button>
+      {available('ops.cleanup_execute', false) ? <><label className="block text-sm">输入 <strong>{plan.target}</strong> 二次确认<input className="field mt-2" value={code} onChange={event => setCode(event.target.value)} /></label>
+      <Button disabled={code !== plan.target || execute.isPending} onClick={() => execute.mutate()}>确认清理</Button></> : <UnderConstruction>仍可核对清单</UnderConstruction>}
       <button className={linkClass + ' ml-3'} onClick={() => setPlan(null)}>取消</button>
     </section>}
     {execute.isSuccess && <p role="status" className="text-sm">确认的临时文件已清理。</p>}
@@ -163,6 +168,7 @@ function Pager({ page, setPage, more }: { page: number; setPage: (page: number) 
 }
 
 function Logs({ search }: { search: boolean }) {
+  const available = useFeatureVisibility()
   const [values, setValues] = useState<Record<string, string>>({})
   const [filters, setFilters] = useState<Record<string, string>>({})
   const [page, setPage] = useState(1)
@@ -182,7 +188,7 @@ function Logs({ search }: { search: boolean }) {
     <form onSubmit={submit} className="grid grid-cols-2 items-end gap-3 2xl:grid-cols-4">{fields.map(([key, label, type]) =>
       <label className="text-sm" key={key}>{label}<input className="field mt-1" type={type} value={values[key] ?? ''} onChange={event => setValues({ ...values, [key]: event.target.value })} /></label>)}
       {search && <label className="text-sm"><input type="checkbox" checked={values.unclicked === 'true'} onChange={event => setValues({ ...values, unclicked: event.target.checked ? 'true' : '' })} /> 只看无点击记录</label>}
-      <div className="flex items-center gap-3"><Button type="submit">查询</Button><a className={linkClass} href={exportLogs(search, parameters.toString())}>{search ? '导出无点击查询' : '导出 CSV'}</a></div>
+      <div className="flex items-center gap-3"><Button type="submit">查询</Button>{available(search ? 'ops.searchlog_export' : 'ops.oplog_export', false) && <a className={linkClass} href={exportLogs(search, parameters.toString())}>{search ? '导出无点击查询' : '导出 CSV'}</a>}</div>
     </form>
     {search && <Quiet>无点击记录可用于整理检索题目，单凭这一项无法判断检索质量。</Quiet>}
     <Load loading={state.isPending} error={state.error}>
@@ -200,6 +206,7 @@ function Logs({ search }: { search: boolean }) {
 }
 
 function Errors() {
+  const available = useFeatureVisibility()
   const cache = useQueryClient()
   const errors = useQuery({ queryKey: ['maintenance', 'errors'], queryFn: getErrors })
   const retry = useMutation({ mutationFn: retrySystem, onSuccess: () => { void cache.invalidateQueries({ queryKey: ['maintenance'] }) } })
@@ -211,8 +218,8 @@ function Errors() {
     <Table columns={['异常', '原因', '相关对象', '处理入口']}>{errors.data?.map((row, index) => <tr key={`${row.kind}-${row.object_id}-${index}`}>
       <td>{kindNames[row.kind] ?? row.kind}</td><td className="break-all">{row.reason}</td>
       <td>{row.batch_id ? <Link className={linkClass} to={`/batches/${row.batch_id}`}>批次 #{row.batch_id}</Link> : `#${row.object_id}`}</td>
-      <td>{row.retry === 'system' && row.job_id && <Button primary={false} disabled={retry.isPending} onClick={() => retry.mutate(row.job_id!)}>重试后台任务</Button>}
-        {(row.retry === 'formal_vector' || row.retry === 'vector_index') && row.generation !== null &&
+      <td>{available('ops.job_retry', false) && row.retry === 'system' && row.job_id && <Button primary={false} disabled={retry.isPending} onClick={() => retry.mutate(row.job_id!)}>重试后台任务</Button>}
+        {available('ops.vector_rebuild', false) && (row.retry === 'formal_vector' || row.retry === 'vector_index') && row.generation !== null &&
           <Button primary={false} disabled={retryVector.isPending} onClick={() => retryVector.mutate({
             generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,
           })}>{row.retry === 'formal_vector' ? '重试此商品向量' : '重试此索引代次'}</Button>}
@@ -227,20 +234,22 @@ function Errors() {
 }
 
 function ParametersForm({ initial }: { initial: SystemParameters }) {
+  const available = useFeatureVisibility()
+  const canEdit = available('ops.system_settings_edit', false)
   const [value, setValue] = useState(initial)
   const cache = useQueryClient()
   const save = useMutation({ mutationFn: saveSystem, onSuccess: result => { setValue(result); cache.setQueryData(['maintenance', 'system'], result) } })
   const counters = { session_hours: '登录会话小时数', chunk_mb: '分片大小（MiB）', parallel_files: '上传并行文件数', overdue_days: '审核超期工作日', cooling_days: '物理删除冷静期（天）' } as const
   return <form className="grid grid-cols-3 gap-4" onSubmit={event => { event.preventDefault(); save.mutate(value) }}>
     {(Object.keys(counters) as Array<keyof typeof counters>).map(key => <label className="text-sm" key={key}>{counters[key]}
-      <input className="field mt-1" min={key === 'cooling_days' ? 30 : 1} required type="number" value={value[key]}
+      <input disabled={!canEdit} className="field mt-1" min={key === 'cooling_days' ? 30 : 1} required type="number" value={value[key]}
         onChange={event => setValue({ ...value, [key]: Number(event.target.value) })} /></label>)}
-    <label className="text-sm">每日巡检时间<input className="field mt-1" required type="time" value={value.inspection_time}
+    <label className="text-sm">每日巡检时间<input disabled={!canEdit} className="field mt-1" required type="time" value={value.inspection_time}
       onChange={event => setValue({ ...value, inspection_time: event.target.value })} /></label>
-    <label className="text-sm">每日备份时间<input className="field mt-1" required type="time" value={value.backup_time}
+    <label className="text-sm">每日备份时间<input disabled={!canEdit} className="field mt-1" required type="time" value={value.backup_time}
       onChange={event => setValue({ ...value, backup_time: event.target.value })} /></label>
     <div className="col-span-3 flex items-center gap-4"><span className="text-sm">中国标准时间（Asia/Shanghai，UTC+08:00）</span>
-      <Button disabled={save.isPending} type="submit">保存系统参数</Button>
+      {canEdit ? <Button disabled={save.isPending} type="submit">保存系统参数</Button> : <UnderConstruction>仍可查看系统参数</UnderConstruction>}
       {save.isSuccess && <span role="status">已保存</span>}</div>
     {save.error && <p role="alert" className="col-span-3 text-red-800">{message(save.error)}</p>}
   </form>
@@ -250,13 +259,14 @@ function Parameters() {
   return <Load loading={data.isPending} error={data.error}>{data.data && <ParametersForm initial={data.data} />}</Load>
 }
 function Tools() {
+  const available = useFeatureVisibility()
   const [ids, setIds] = useState('')
   const submit = useMutation({ mutationFn: () => rebuildThumbs(ids.split(/[、，,\s]+/).filter(Boolean).map(Number)) })
   return <div className="space-y-4">
-    <form className="flex items-end gap-3" onSubmit={event => { event.preventDefault(); submit.mutate() }}>
+    {available('ops.thumbnail_rebuild', false) && <form className="flex items-end gap-3" onSubmit={event => { event.preventDefault(); submit.mutate() }}>
       <label className="text-sm">商品 ID（可填写多个）<input className="field mt-1" required value={ids} onChange={event => setIds(event.target.value)} /></label>
       <Button type="submit" disabled={submit.isPending}>重建缩略图</Button>
-    </form>
+    </form>}
     {submit.isSuccess && <p role="status">正在使用本次登录的 NAS 权限重建缓存。</p>}
     {submit.error && <p role="alert" className="text-red-800">{message(submit.error)}</p>}
     <Link className={linkClass} to="/settings">模型与蓝绿向量索引管理</Link>
@@ -283,16 +293,17 @@ export function MaintenancePage() {
 }
 
 export function ArchiveRepairsPage() {
+  const available = useFeatureVisibility()
   const cache = useQueryClient()
   const list = useQuery({ queryKey: ['archive-repairs'], queryFn: getRepairs, retry: false })
   const create = useMutation({ mutationFn: createRepairs, onSuccess: () => { void cache.invalidateQueries({ queryKey: ['archive-repairs'] }) } })
   return <Panel><div className="space-y-4">
     <h1 className="text-2xl font-semibold">档案修复申请</h1>
     <Quiet>为项目创建独立草稿。确认修复清单后提交初审，终审通过后由本轮终审本人执行。</Quiet>
-    <Button disabled={create.isPending || !list.data?.some(row => row.ready)} onClick={() => create.mutate([])}>为全部可申请项目创建草稿</Button>
+    {available('ops.archive_repair') ? <Button disabled={create.isPending || !list.data?.some(row => row.ready)} onClick={() => create.mutate([])}>为全部可申请项目创建草稿</Button> : <UnderConstruction>仍可查看待修复记录</UnderConstruction>}
     <Load loading={list.isPending} error={list.error}>
       <Table columns={['项目', '原因', '操作']}>{list.data?.map(row => <tr key={row.project_id}><td>{row.project_code} · {row.project_name}</td><td>{row.detail}</td>
-        <td><Button disabled={!row.ready || create.isPending} onClick={() => create.mutate([row.project_id])}>{row.ready ? '创建修复草稿' : '项目已有活动批次'}</Button></td></tr>)}</Table>
+        <td>{available('ops.archive_repair') && <Button disabled={!row.ready || create.isPending} onClick={() => create.mutate([row.project_id])}>{row.ready ? '创建修复草稿' : '项目已有活动批次'}</Button>}</td></tr>)}</Table>
       {list.data?.length === 0 && <Quiet>暂无可访问的待修复项目。</Quiet>}
     </Load>
     {create.data?.map(row => <p className="text-sm" key={row.project_id}>{row.error ?? <Link className={linkClass} to={`/batches/${row.batch_id}/operation`}>打开修复草稿 #{row.batch_id}</Link>}</p>)}

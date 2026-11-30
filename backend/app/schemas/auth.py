@@ -24,6 +24,7 @@ class UserResponse(BaseModel):
     display_name: str | None
     roles: list[Role]
     enabled: bool
+    can_manage_features: bool = False
 
 
 class RoleUpdate(BaseModel):

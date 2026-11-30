@@ -1,3 +1,4 @@
+import { useFeatureVisibility } from '../components/FeatureVisibility'
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -9,6 +10,7 @@ import { Badge, Button, ContextPane, EmptyState, ErrorState, FileIcon, Input, Lo
 export const statusNames: Record<string, string> = { active: '有效', voided: '已作废', deleted: '已删除', ingesting: '入库中' }
 
 export function ProjectsPage({ embedded = false }: { embedded?: boolean }) {
+  const available = useFeatureVisibility()
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const won = params.get('won')
@@ -50,7 +52,7 @@ export function ProjectsPage({ embedded = false }: { embedded?: boolean }) {
                 </button></td><td className="min-w-0 break-words text-slate-600">{item.company_name}<p className="text-xs text-slate-500">{item.industry_name}</p></td>
                 <td><Badge tone={item.won ? 'success' : 'neutral'}>{item.won ? '已中标' : '未中标'}</Badge></td><td>{item.files}</td>
                 <td><Link className="ui-link whitespace-nowrap" to={`/projects/${item.id}`}>打开</Link>
-                  {item.link_url && <a href={item.link_url} className="ui-link mt-1 block whitespace-nowrap text-xs" aria-label={`打开 ${item.project_code} 的永久链接`}>永久链接</a>}</td>
+                  {available('catalog.permanent_links') && item.link_url && <a href={item.link_url} className="ui-link mt-1 block whitespace-nowrap text-xs" aria-label={`打开 ${item.project_code} 的永久链接`}>永久链接</a>}</td>
               </tr>)}</tbody></Table> :
             <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-3 p-3">{rows.map(item =>
               <div key={item.id} className={`min-w-0 rounded-lg border p-3 ${picked === item.id ? 'border-blue-300 bg-blue-50' : 'border-slate-200'}`}>

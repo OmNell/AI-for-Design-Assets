@@ -17,13 +17,17 @@ def login(body: LoginRequest, request: Request, response: Response) -> UserRespo
     response.set_cookie(UPLOAD_DEVICE_COOKIE, request.app.state.auth.upload_device(token_hash(token)),
                         path="/api", httponly=True, secure=request.url.scheme == "https", samesite="strict")
     response.headers["Cache-Control"] = "no-store"
-    return UserResponse.model_validate(user)
+    return UserResponse.model_validate(user).model_copy(update={
+        "can_manage_features": request.app.state.auth.features.owner(user),
+    })
 
 
 @router.get("/me", response_model=UserResponse)
-def me(response: Response, user: User = Depends(require_login)) -> UserResponse:
+def me(request: Request, response: Response, user: User = Depends(require_login)) -> UserResponse:
     response.headers["Cache-Control"] = "no-store"
-    return UserResponse.model_validate(user)
+    return UserResponse.model_validate(user).model_copy(update={
+        "can_manage_features": request.app.state.auth.features.owner(user),
+    })
 
 
 @router.post("/logout", response_model=MessageResponse)

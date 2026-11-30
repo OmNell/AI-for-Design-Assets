@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from './FeatureVisibility'
 import { Button } from './ui'
 import { useEffect, useState } from 'react'
 import { ApiError } from '../api/client'
@@ -8,12 +9,14 @@ import type { ThumbState } from './review/Thumb'
 export function AssetPreview({ fileId, name, warning, verifiedOnly = false, compact = false, stagedUrl }: {
   fileId: number; name: string; warning?: string | null; verifiedOnly?: boolean; compact?: boolean; stagedUrl?: string
 }) {
+  const available = useFeatureVisibility()
+  const previewEnabled = !!stagedUrl || available('catalog.preview')
   const [image, setImage] = useState<ThumbState>({ status: 'pending', message: '正在读取图片…' })
   const [allow, setAllow] = useState(false)
   const [changed, setChanged] = useState(false)
   const [transfer] = useState(() => Array.from(crypto.getRandomValues(new Uint8Array(12)), byte => byte.toString(16).padStart(2, '0')).join(''))
   useEffect(() => {
-    if (warning && !allow) return
+    if (!previewEnabled || warning && !allow) return
     const abort = new AbortController()
     let objectUrl = ''
     setImage({ status: 'pending', message: '正在读取图片…' })
@@ -31,7 +34,8 @@ export function AssetPreview({ fileId, name, warning, verifiedOnly = false, comp
         setImage({ status: 'failed', message: reason instanceof Error ? reason.message : '无法读取图片' })
       })
     return () => { abort.abort(); if (objectUrl) URL.revokeObjectURL(objectUrl) }
-  }, [fileId, allow, transfer, warning, stagedUrl])
+  }, [fileId, allow, transfer, warning, stagedUrl, previewEnabled])
+  if (!previewEnabled) return <UnderConstruction />
   const showWarning = warning || changed
   return <div className="space-y-3">
     {showWarning && <div role="alert" className="rounded-xl bg-amber-100 p-3 text-sm text-amber-900">

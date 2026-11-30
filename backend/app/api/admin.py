@@ -11,7 +11,11 @@ router = APIRouter(prefix="/api/admin")
 
 @router.get("/jobs", response_model=list[JobResponse])
 def list_jobs(request: Request, actor: User = Depends(require_role(Role.ADMIN))) -> list[JobResponse]:
-    return [JobResponse.model_validate(job) for job in request.app.state.jobs.list_jobs(actor)]
+    queue = request.app.state.jobs
+    jobs = queue.list_jobs(actor)
+    reasons = queue.pause_reasons(jobs)
+    return [JobResponse.model_validate(job).model_copy(update={"pause_reason": reasons.get(job.id)})
+            for job in jobs]
 
 
 @router.post("/jobs/{id}/retry", response_model=JobResponse)

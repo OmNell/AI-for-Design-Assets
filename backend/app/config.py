@@ -133,6 +133,17 @@ class DevUser(Section):
     permissions: dict[Literal["formal", "temp", "backup"], Literal["none", "read", "write"]] = Field(default_factory=dict)
 
 
+class FeatureControlConfig(Section):
+    user_id: int | None = Field(default=None, gt=0)
+    username: str = Field(default="", max_length=256)
+
+    @model_validator(mode="after")
+    def complete_binding(self) -> FeatureControlConfig:
+        if bool(self.user_id) != bool(self.username):
+            raise ValueError("功能开关负责人须同时配置账号 ID 和登录名")
+        return self
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="NASWB_", env_nested_delimiter="__", extra="forbid",
@@ -140,6 +151,7 @@ class Settings(BaseSettings):
     )
     mode: Literal["dev", "prod"] = "dev"
     bootstrap_admin: str = ""
+    feature_control: FeatureControlConfig = Field(default_factory=FeatureControlConfig)
     dev_users: list[DevUser] = Field(default_factory=list)
     server: ServerConfig = Field(default_factory=ServerConfig)
     nas: NasConfig = Field(default_factory=NasConfig)

@@ -3,7 +3,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
-from app.api.dependencies import client_host, require_role
+from app.api.dependencies import client_host, feature_access, require_role
 from app.db.models import User
 from app.schemas.auth import Role
 from app.schemas.nas_settings import NasApply, NasBrowse, NasCandidate, NasCheck, NasNodes, NasStatus, NasTest, NasValidation
@@ -24,6 +24,7 @@ def status(request: Request, actor: Admin) -> NasStatus:
 
 @router.post("/test", response_model=list[NasCheck])
 def connect(request: Request, actor: Admin, body: NasTest) -> list[NasCheck]:
+    feature_access(request, "nas.connection_test")
     return request.app.state.nas_settings.test(actor, body, client_host(request))
 
 
@@ -39,4 +40,5 @@ def validate(request: Request, actor: Admin, body: NasCandidate) -> NasValidatio
 
 @router.post("/apply", response_model=NasStatus)
 def apply(request: Request, actor: Admin, body: NasApply) -> NasStatus:
+    feature_access(request, "nas.config_apply")
     return request.app.state.nas_settings.apply(actor, body, client_host(request))

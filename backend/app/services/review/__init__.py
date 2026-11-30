@@ -261,6 +261,7 @@ class ReviewService:
         with self.auth.lock, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, actor)
             product, file = self._product(session, batch, product_id)
+            self.auth.features.require(session, "review.edit", business=True)
             keys = {field.key for field in self._fields(session)}
             before: dict[str, object] = {}
             after: dict[str, object] = {}
@@ -306,6 +307,7 @@ class ReviewService:
     def bulk(self, batch_id: int, body: BulkRequest, actor: User, host: str) -> ReviewResponse:
         with self.auth.lock, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, actor)
+            self.auth.features.require(session, "review.bulk_edit", business=True)
             keys = {field.key for field in self._fields(session)}
             for product_id in body.product_ids:
                 product, _ = self._product(session, batch, product_id)
@@ -338,6 +340,8 @@ class ReviewService:
             UploadService._check_login(session, login)
             if batch_id is not None:
                 self._readable(session, batch_id, login.user)
+            else:
+                self.auth.features.require(session, business=True)
             for project, terms in session.execute(query):
                 if matched := matches(terms):
                     if project.id not in candidates:
@@ -377,6 +381,7 @@ class ReviewService:
             batch, user = self._writable(session, batch_id, login.user)
             UploadService._check_login(session, login)
             product, file = self._product(session, batch, product_id)
+            self.auth.features.require(session, "ai.retry", business=True)
             if str(product.id) in batch.payload.get("ai_single", {}):
                 raise AppError("ai_in_progress", "这张图正在打标，请稍候", 409)
             if file.fingerprint_kind != "full" or not file.fingerprint:
@@ -395,6 +400,7 @@ class ReviewService:
         with self.auth.lock, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, actor)
             product, file = self._product(session, batch, product_id)
+            self.auth.features.require(session, "review.relations", business=True)
             if product.kind != "set":
                 raise AppError("not_a_set", "只有套装图可以设置包含的单品", 422)
             if product.ai_status != "done" or not has_visual_evidence(product, file):
@@ -427,6 +433,7 @@ class ReviewService:
     def append(self, batch_id: int, kind: str, filename: str, data: bytes, mtime: int | None, login: LoginContext, host: str) -> ReviewResponse:
         with self.auth.lock, undo_nas_on_error() as rollback, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, login.user)
+            self.auth.features.require(session, "review.append_image", business=True)
             if kind not in KIND_DIRS:
                 raise AppError("invalid_kind", "请选择放入套装或单品", 422)
             name = filename.strip()
@@ -523,6 +530,7 @@ class ReviewService:
         with self.auth.lock, undo_nas_on_error() as rollback, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, login.user)
             product, file = self._product(session, batch, product_id)
+            self.auth.features.require(session, "review.remove_image", business=True)
             fs = self.auth.pool.get(login.session_id)
             source = self.paths.join(Region.TEMP, batch.batch_no, self._folder(batch), file.rel_path)
             directory, name = file.rel_path.split("/", 1)
@@ -606,6 +614,7 @@ class ReviewService:
             raise AppError("value_too_long", f"备注最多 {NOTE_MAX} 字", 422)
         with self.auth.lock, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, login.user)
+            self.auth.features.require(session, "review.submit", business=True)
             content = self._submission(session, batch, user, note)
             digest = self._digest(content)
             root = self.paths.join(Region.TEMP, batch.batch_no, self._folder(batch))
@@ -644,6 +653,7 @@ class ReviewService:
             batch, user = self._writable(session, batch_id, login.user)
             UploadService._check_login(session, login)
             self.auth.pool.get(login.session_id)
+            self.auth.features.require(session, "review.submit", business=True)
             if self._digest(self._submission(session, batch, user, note)) != digest:
                 raise AppError("review_changed", "核对内容已发生变化，请刷新后重新提交", 409)
             before = {"status": batch.status, "round": batch.round}
@@ -669,6 +679,7 @@ class ReviewService:
             batch = session.get(Batch, batch_id)
             if batch is None:
                 raise AppError("batch_not_found", "批次不存在", 404)
+            self.auth.features.require(session, "ops.owner_change")
             if batch.status not in REVIEWING:
                 raise AppError("invalid_batch_state", "当前状态不能更换责任人", 409)
             target = session.get(User, user_id)

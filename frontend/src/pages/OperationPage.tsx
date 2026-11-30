@@ -1,3 +1,5 @@
+import { draftFeatures, operationFeatures } from '../lib/operationFeatures'
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { Button, Panel } from '../components/ui'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
@@ -20,12 +22,17 @@ const unaudited = ['已暂存', '待核对', '已驳回', '待初审', '待终�
 type RenamePlan = { id: number; name: string; rename_file: boolean }
 
 function NameForm({ manifest, plan, change }: { manifest: OperationManifest; plan: OperationInput; change: (value: OperationInput) => void }) {
+  const available = useFeatureVisibility()
+  const projectRename = available('postop.rename_project')
+  const productRename = available('postop.rename_product')
   const products = (plan.products ?? []) as RenamePlan[]
   return <div className="space-y-3">
-    <label className="block text-sm">项目名称
+    {projectRename && <label className="block text-sm">项目名称
       <input className="field mt-1" maxLength={200} value={plan.project_name ?? manifest.project.project_name}
-        onChange={event => change({ project_name: event.target.value })} /></label>
-    {manifest.products.filter(row => row.status === 'active').map(row => {
+        onChange={event => change({ project_name: event.target.value })} /></label>}
+    {!projectRename && !!plan.project_name && <Button primary={false} onClick={() => change({ project_name: undefined })}>移除项目改名</Button>}
+    {!productRename && products.length > 0 && <Button primary={false} onClick={() => change({ products: [] })}>移除商品改名</Button>}
+    {productRename && manifest.products.filter(row => row.status === 'active').map(row => {
       const proposal = products.find(choice => choice.id === row.id)
       const edit = (name: string, rename_file: boolean) => change({ products: [...products.filter(choice => choice.id !== row.id),
         ...(name === row.display_name && !rename_file ? [] : [{ id: row.id, name, rename_file }])] })
@@ -41,6 +48,10 @@ function NameForm({ manifest, plan, change }: { manifest: OperationManifest; pla
 
 function RetagForm({ batchId, manifest, fields, plan, initialProduct, change }: { batchId: number; manifest: OperationManifest; fields: ReviewField[]
   plan: OperationInput; initialProduct: number | null; change: (value: OperationInput) => void }) {
+  const available = useFeatureVisibility()
+  const canRetag = available('postop.retag')
+  const canRename = available('postop.rename_product')
+  const canRelate = available('postop.update_relations')
   const products = manifest.products.filter(row => row.status === 'active')
   const [current, setCurrent] = useState(initialProduct ?? products[0]?.id)
   const [pending, setPending] = useState<Record<number, Record<string, string>>>({})
@@ -70,16 +81,29 @@ function RetagForm({ batchId, manifest, fields, plan, initialProduct, change }: 
       change({})
     }
   }
+  const blocked = draftFeatures('retag', plan).some(key => !available(key))
+  const discardPausedChanges = () => {
+    setPending({})
+    change({ products: proposals.flatMap(row => {
+      const next: RetagPlan = { id: row.id }
+      if (canRename && row.name !== undefined) next.name = row.name
+      if (canRetag && row.free_text !== undefined) next.free_text = row.free_text
+      if (canRetag && row.tags) next.tags = row.tags
+      if (canRelate && row.item_ids !== undefined) next.item_ids = row.item_ids
+      return Object.keys(next).length > 1 ? [next] : []
+    }) })
+  }
   return <div className="space-y-4">
+    {blocked && <Button primary={false} onClick={discardPausedChanges}>从草稿移除已暂停的变更</Button>}
     <label className="block text-sm">修改商品<select className="field mt-1" value={product.id} onChange={event => setCurrent(Number(event.target.value))}>
       {products.map(row => <option key={row.id} value={row.id}>{row.product_code} {row.display_name}{proposals.some(item => item.id === row.id) ? '（已修改）' : ''}</option>)}
     </select></label>
     {Object.values(pending).some(row => Object.keys(row).length) && <p role="status" className="text-sm text-amber-900">请逐项确认刚修改的标签，预览只包含已确认的值。</p>}
-    <label className="block text-sm">商品展示名<input className="field mt-1" maxLength={200} value={proposal?.name ?? product.display_name}
-      onChange={event => apply({ name: event.target.value })} /></label>
-    <label className="block text-sm">自由描述<textarea className="field mt-1" rows={3} maxLength={5000} value={proposal?.free_text ?? product.free_text ?? ''}
-      onChange={event => apply({ free_text: event.target.value })} /></label>
-    <div className="grid grid-cols-2 gap-3">{fields.map(field => {
+    {canRename && <label className="block text-sm">商品展示名<input className="field mt-1" maxLength={200} value={proposal?.name ?? product.display_name}
+      onChange={event => apply({ name: event.target.value })} /></label>}
+    {canRetag && <label className="block text-sm">自由描述<textarea className="field mt-1" rows={3} maxLength={5000} value={proposal?.free_text ?? product.free_text ?? ''}
+      onChange={event => apply({ free_text: event.target.value })} /></label>}
+    {canRetag && <div className="grid grid-cols-2 gap-3">{fields.map(field => {
       const base = old[field.key]
       const update = proposal?.tags?.[field.key]
       const inProgress = pending[product.id]?.[field.key]
@@ -87,8 +111,8 @@ function RetagForm({ batchId, manifest, fields, plan, initialProduct, change }: 
       const tag: ProductTag = { value, terms: splitTerms(value), source: update || inProgress !== undefined ? 'manual' : base?.source ?? '', ai_value: '', flag: null,
         confirmation_status: inProgress !== undefined ? 'pending' : update?.confirmation_status ?? base?.confirmation_status ?? 'pending' }
       return <FieldEditor key={`${product.id}:${field.key}`} batchId={batchId} field={field} tag={tag} showAi={false} editable canConfirm onChange={patch => editTag(field.key, patch)} />
-    })}</div>
-    {product.kind === 'set' && <fieldset className="rounded-xl bg-slate-50 p-3"><legend className="text-sm font-medium">套装包含的单品</legend>
+    })}</div>}
+    {canRelate && product.kind === 'set' && <fieldset className="rounded-xl bg-slate-50 p-3"><legend className="text-sm font-medium">套装包含的单品</legend>
       {itemRows.map(row => <label key={row.id} className="flex items-center gap-2 py-1 text-sm"><input type="checkbox" checked={selected.includes(row.id)}
         onChange={event => apply({ item_ids: event.target.checked ? [...selected, row.id] : selected.filter(id => id !== row.id) })} />{row.product_code} {row.display_name}</label>)}
       {!selected.length && <p className="text-sm text-slate-600">无关联单品</p>}
@@ -99,7 +123,8 @@ function RetagForm({ batchId, manifest, fields, plan, initialProduct, change }: 
 function ScopeForm({ data, plan, change }: { data: OperationData; plan: OperationInput; change: (value: OperationInput) => void }) {
   const user = useAuthStore(state => state.user)
   const { before, kind } = data
-  const projectAllowed = kind === 'purge' ? before.project.status === 'voided' : !!user?.roles.includes('final_reviewer')
+  const available = useFeatureVisibility()
+  const projectAllowed = kind === 'purge' ? before.project.status === 'voided' : !!user?.roles.includes('final_reviewer') && (kind !== 'void' || available('postop.void_project'))
   const expected = kind === 'void' ? 'active' : 'voided'
   const wholeRequired = before.project.status === 'voided' && kind !== 'void'
   const mainIds = new Set(before.products.filter(row => row.status !== 'deleted').map(row => row.file_id))
@@ -108,7 +133,8 @@ function ScopeForm({ data, plan, change }: { data: OperationData; plan: Operatio
   return <div className="space-y-4">
     {projectAllowed && <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={wholeRequired} checked={!!plan.project}
       onChange={event => change({ project: event.target.checked, product_ids: [], file_ids: [] })} />整个项目</label>}
-    {!plan.project && <div className="grid grid-cols-2 gap-4">
+    {plan.project && !projectAllowed && kind === 'void' && <Button primary={false} onClick={() => change({ project: false })}>移除整项目作废</Button>}
+    {!plan.project && (kind !== 'void' || available('postop.void_item')) && <div className="grid grid-cols-2 gap-4">
       <fieldset className="space-y-2 rounded-xl bg-slate-50 p-3"><legend className="font-medium">商品</legend>
         {products.map(row => <label key={row.id} className="flex gap-2 text-sm"><input type="checkbox" checked={plan.product_ids?.includes(row.id) ?? false}
           onChange={event => change({ product_ids: event.target.checked ? [...(plan.product_ids ?? []), row.id] : plan.product_ids?.filter(id => id !== row.id) })} />{row.product_code} {row.display_name}</label>)}
@@ -140,6 +166,7 @@ function LightDraft({ data }: { data: OperationData }) {
   const { state } = useLocation()
   const entry = state as { productId?: number; fileId?: number } | null
   const user = useAuthStore(value => value.user)
+  const available = useFeatureVisibility()
   const navigate = useNavigate()
   const cache = useQueryClient()
   const review = useQuery({ queryKey: ['review', id], queryFn: () => getReview(id), retry: false })
@@ -154,6 +181,9 @@ function LightDraft({ data }: { data: OperationData }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [showPath, setShowPath] = useState(kind === 'move' && !plan.company_id)
+  const hasAction = operationFeatures(kind, user?.roles.includes('final_reviewer')).some(key => available(key))
+  const blockedDraft = draftFeatures(kind, plan).some(key => !available(key))
+  const submitEnabled = available('review.submit')
   const fields = review.data?.fields ?? Object.entries(fieldLabels).map(([key, label]) => ({ key, label, hint: '' }))
   const set = (patch: OperationInput) => { setPlan(current => ({ ...current, ...patch })); setPreview(null); setCode('') }
   const run = async (action: () => Promise<void>) => {
@@ -187,7 +217,8 @@ function LightDraft({ data }: { data: OperationData }) {
         }} />}
       </div>
       {!!review.data?.history?.length && <RoundHistory history={review.data.history} />}
-      {editable && <>
+      {editable && (!hasAction || blockedDraft || !submitEnabled) && <UnderConstruction>仍可查看草稿与历史记录</UnderConstruction>}
+      {editable && hasAction && <>
         {kind === 'rename' && <NameForm manifest={before} plan={plan} change={set} />}
         {kind === 'retag' && <RetagForm batchId={id} manifest={before} plan={plan} initialProduct={entry?.productId ?? null} change={set} fields={fields} />}
         {['void', 'restore', 'purge'].includes(kind) && <ScopeForm data={data} plan={plan} change={set} />}
@@ -199,12 +230,12 @@ function LightDraft({ data }: { data: OperationData }) {
         </>}
         {['void', 'restore', 'purge', 'move'].includes(kind) && <label className="block text-sm">操作原因
           <textarea className="field mt-1" rows={3} maxLength={500} value={plan.reason ?? ''} onChange={event => set({ reason: event.target.value })} /></label>}
-        <Button primary={false} disabled={!ready || busy} onClick={() => void run(save)}>保存草稿并预览</Button>
+        {!blockedDraft && <Button primary={false} disabled={!ready || busy} onClick={() => void run(save)}>保存草稿并预览</Button>}
       </>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     </div></Panel>
     {(preview || !editable && (data.after || data.purge)) && <OperationDiff operation={preview ?? data} />}
-    {editable && preview && <Panel><div className="space-y-3">
+    {editable && !blockedDraft && submitEnabled && preview && <Panel><div className="space-y-3">
       <label className="block text-sm">给审核的备注<textarea rows={2} className="field mt-1" maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} /></label>
       {kind === 'purge' && preview.purge && (preview.purge.eligible
         ? <label className="block text-sm">输入编号 <strong>{preview.purge.confirm_label}</strong> 确认提交

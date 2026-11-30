@@ -30,3 +30,9 @@ def require_role(*roles: Role) -> Callable[..., User]:
             raise AppError("forbidden", "当前账号没有此操作权限", 403)
         return user
     return dependency
+
+
+def feature_access(request: Request, *keys: str, business: bool = False) -> None:
+    auth = request.app.state.auth
+    with auth.database.session() as session:
+        auth.features.require(session, *keys, business=business)

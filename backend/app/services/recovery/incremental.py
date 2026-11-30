@@ -223,6 +223,8 @@ def apply_incremental(ai: AiService, fs: NasFs, root: str, plan: dict, *, actor_
             if candidate is None or candidate.sha != item["manifest_sha256"] or candidate.path != item["path"]:
                 raise archive.ArchiveError("当前正式发布版本与恢复计划不同，请重新扫描")
             with database.session() as session:
+                if actor_id is not None:
+                    ai.auth.features.checkpoint(session, "recovery.apply")
                 now = _classify(session, candidate, fs, root)
                 if now["kind"] == "same":
                     result["skipped"].append(pid)

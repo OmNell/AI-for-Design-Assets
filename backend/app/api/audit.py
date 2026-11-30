@@ -3,7 +3,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 
-from app.api.dependencies import client_host, require_login, require_role
+from app.api.dependencies import client_host, feature_access, require_login, require_role
 from app.api.dependencies import require_login_context
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import NO_CACHE
@@ -27,6 +27,7 @@ def save_company_map(body: CompanyMap, request: Request, actor: User = Depends(r
 
 @router.get("/catalog/tree", response_model=list[TreeRoot])
 def catalog_tree(request: Request, user: User = Depends(require_login)) -> list[TreeRoot]:
+    feature_access(request, business=True)
     return request.app.state.company_map.tree(user)
 
 

@@ -13,7 +13,10 @@ import { Uploader } from '../lib/uploader'
 let lastUploadSpeed = 0
 
 const formatSize = (value: number) => value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(2)} MB`
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
+
 export function UploadPage() {
+  const available = useFeatureVisibility()
   const [params] = useSearchParams()
   const resumeId = Number(params.get('resume')) || null
   const directProject = Number(params.get('project')) || null
@@ -157,6 +160,8 @@ export function UploadPage() {
   }
   const createOrResume = async (acceptChanges = false) => {
     if (!selection || won === null) return
+    if (!resumeId && !batch && (!available(projectId ? 'postop.supplement' : 'upload.new_project')
+      || checked?.code_status === 'need_h_code' && !available('upload.historical_project'))) return
     setBusy(true); setError('')
     try {
       const body = { folder_name: selection.folder_name, files: manifest(selection.entries), acks }
@@ -192,12 +197,17 @@ export function UploadPage() {
   const blocked = issues.some(issue => issue.level === 'block')
   const validYear = /^[0-9]{1,4}$/.test(year) && Number(year) >= 1
   const needsYear = !projectId && checked?.code_status === 'need_h_code' && !batch
-  const ready = !busy && checked && !(checked.code_status === 'exists' && !projectId && !resumeId) && !blocked && (!needsYear || validYear) && warnings.every(code => acks.includes(code))
+  const supplementPaused = !available('postop.supplement')
+  const historicalPaused = !resumeId && needsYear && !available('upload.historical_project')
+  const ready = !historicalPaused && !busy && checked && !(checked.code_status === 'exists' && !projectId && !resumeId) && !blocked && (!needsYear || validYear) && warnings.every(code => acks.includes(code))
   const choose = !batch || !!selection || batch.status === '上传中断' || batch.status === '上传中' && !running
   const selectionFiles = selection?.entries.filter(e => !e.is_dir && !isIgnored(e)) ?? []
   const selectionBytes = selectionFiles.reduce((sum, file) => sum + (file.file?.size ?? 0), 0)
   const estimatedSeconds = !resumeId && !batch && lastUploadSpeed > 0 ? Math.ceil(selectionBytes / lastUploadSpeed) : 0
   const step = batch ? batch.status === '已暂存' ? 3 : 2 : selection ? 1 : 0
+  if (!resumeId && !batch && !available(projectId ? 'postop.supplement' : 'upload.new_project')) {
+    return <Panel><UnderConstruction /></Panel>
+  }
   return <div className="upload-layout">
     <Panel className="!p-4"><h2 className="font-semibold">入库流程</h2>
       <ol className="mt-4 space-y-3">{['选择项目文件夹', '核对预检结果', '分片上传', '填写主图预描述'].map((title, index) =>
@@ -232,7 +242,7 @@ export function UploadPage() {
         }} />
     </div>}
     {selection && !selection.preservesEmptyDirectories && <p role="alert" className="mt-4 text-amber-800">该浏览器的普通文件夹选择无法列出空目录。包含空文件夹时，请改用拖入方式，或使用 Chrome / Edge 目录选择。</p>}
-    {selection && needsYear && <label className="mt-5 block text-sm">实际所属年份（必填）<input type="number" min={1} max={9999} required className="field ml-4 max-w-32" value={year} onChange={event => setYear(event.target.value)} /></label>}
+    {selection && needsYear && !historicalPaused && <label className="mt-5 block text-sm">实际所属年份（必填）<input type="number" min={1} max={9999} required className="field ml-4 max-w-32" value={year} onChange={event => setYear(event.target.value)} /></label>}
   </Panel>
   {selection && <Panel><h2 className="text-xl font-semibold">预检结果</h2><div className="mt-4 grid grid-cols-1 gap-4 2xl:grid-cols-2">
     <div className="max-h-96 overflow-auto rounded-xl bg-slate-50 p-4 font-mono text-xs"><p className={`mb-3 font-semibold ${blocked ? 'text-red-800' : warnings.length ? 'text-amber-700' : 'text-slate-600'}`}>{selection.folder_name}</p>{selection.entries.map(entry => {
@@ -243,12 +253,12 @@ export function UploadPage() {
     <div className="max-h-96 overflow-auto space-y-3">{issues.length ? issues.map((issue, index) => <p key={index} className={`text-sm ${issue.level === 'block' ? 'text-red-800' : issue.level === 'warn' ? 'text-amber-800' : 'text-slate-400'}`}>{issue.level === 'block' ? '拦截' : issue.level === 'warn' ? '提醒' : '忽略'} · {issue.message}<span className="mt-1 block text-xs">{issue.path}</span></p>) : checked && <p className="text-emerald-800">预检通过</p>}</div>
   </div><div className="mt-6 space-y-3">{warnings.map(code => <label key={code} className="block text-sm"><input type="checkbox" checked={acks.includes(code)} onChange={event => setAcks(event.target.checked ? [...acks, code] : acks.filter(v => v !== code))} className="mr-2" />我已知晓：{issues.find(issue => issue.rule_code === code)?.message}</label>)}</div>
     <div className="mt-7">{!projectId && !resumeId && checked?.code_status === 'exists' && checked.project_id && selection ?
-      <Button disabled={busy} onClick={() => {
+      supplementPaused ? <UnderConstruction /> : <Button disabled={busy} onClick={() => {
         const existingProject = checked.project_id!
         setTurnedIntoSupplement(existingProject)
         void getOperationOptions(existingProject).then(value => { setWon(value.before.project.won); return inspect(selection, existingProject) })
           .catch((reason: Error) => setError(reason.message))
-      }}>补充到这个项目</Button> : blocked ? <p className="text-red-800">有 {issues.filter(i => i.level === 'block').length} 个拦截项，请修改后重新拖入</p> : <Button disabled={!ready} onClick={() => setConfirm(true)}>{resumeId ? '核对清单并继续' : '开始上传'}</Button>}</div>
+      }}>补充到这个项目</Button> : historicalPaused ? <UnderConstruction /> : blocked ? <p className="text-red-800">有 {issues.filter(i => i.level === 'block').length} 个拦截项，请修改后重新拖入</p> : <Button disabled={!ready} onClick={() => setConfirm(true)}>{resumeId ? '核对清单并继续' : '开始上传'}</Button>}</div>
   </Panel>}
   {differences && <Panel><h2 className="text-xl">续传清单有差异</h2>{Object.entries(differences).map(([key, paths]) => <p key={key} className="mt-3 text-sm">{{ added: '新增', missing: '缺失', changed: '大小或修改时间变化', directories: '目录变化' }[key]}：{paths.join('、') || '无'}</p>)}
     <div className="mt-6"><Button disabled={busy} onClick={() => void createOrResume(true)}>确认差异，变化文件重新上传</Button></div></Panel>}
@@ -271,7 +281,7 @@ export function UploadPage() {
     {['AI 处理中', 'AI 处理失败', '待核对'].includes(batch.status) && <p className="mt-5 text-emerald-800"><a href={`/batches/${batch.id}`} className="underline underline-offset-4">查看 AI 进度与结果</a></p>}
   </Panel>}
     </div>
-  <Dialog open={confirm} title="确认上传" onClose={() => setConfirm(false)}>
+  <Dialog open={confirm && !historicalPaused} title="确认上传" onClose={() => setConfirm(false)}>
     <div className="space-y-3 text-sm">
       <p>编号：{batch?.project_code ?? (checked?.project_code === 'H' ? `系统将发放 H${year}-四位流水` : checked?.project_code)}</p>
       <p>企业：{checked?.company_name}</p>

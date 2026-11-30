@@ -68,6 +68,8 @@ class NasBrowser:
     def info(self, login: LoginContext, path: str) -> FileInfo:
         root = self.root(login)
         item = entry(path, (path or root.root).rsplit("/", 1)[-1], root.info(path))
+        with self.auth.database.session() as session:
+            self.auth.features.require(session, "nas.browse", business=True)
         result = FileInfo(**item.model_dump())
         if not item.is_dir:
             absolute = safe_join(root.root, path)
@@ -84,15 +86,17 @@ class NasBrowser:
         return result
 
     @contextmanager
-    def open(self, login: LoginContext, path: str) -> Iterator[tuple[FileEntry, BinaryIO]]:
+    def open(self, login: LoginContext, path: str, *, feature: str = "nas.download") -> Iterator[tuple[FileEntry, BinaryIO]]:
         with self.root(login).open(path) as (metadata, stream):
+            with self.auth.database.session() as session:
+                self.auth.features.require(session, feature, business=True)
             yield entry(path, path.rsplit("/", 1)[-1], metadata), stream
 
     def preview(self, login: LoginContext, path: str, size: int) -> tuple[FileEntry, bytes]:
         if not self.preview_slots.acquire(timeout=8):
             raise AppError("preview_busy", "预览繁忙，请稍后重试", 503)
         try:
-            with self.open(login, path) as (item, stream):
+            with self.open(login, path, feature="nas.preview") as (item, stream):
                 if item.kind != "image":
                     raise AppError("preview_unsupported", "此格式请下载后查看", 415)
                 if item.size > PREVIEW_MAX_BYTES:

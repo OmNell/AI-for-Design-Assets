@@ -144,6 +144,7 @@ class CleanupService:
                 row = session.get(CleanupPlan, plan_id)
                 if row is None or (row.user_id, row.session_id) != (login.user.id, login.session_id):
                     raise AppError("cleanup_not_found", "本设备没有该清理清单", 404)
+                self.auth.features.require(session, "ops.cleanup_execute")
                 if row.confirmed_at is not None or utcnow() - timedelta(minutes=15) > row.created_at.replace(tzinfo=utcnow().tzinfo):
                     raise AppError("cleanup_stale", "清理清单已使用或过期，请重新预览", 409)
                 if confirmation != row.target:

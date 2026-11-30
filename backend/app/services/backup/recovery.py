@@ -19,8 +19,10 @@ import yaml
 
 from app.config import AiConfig, Settings, load_settings
 from app.db.database import Database
-from app.db.models import Setting, UserSession, utcnow
+from app.db.models import Setting, User, UserSession, utcnow
 from app.services.crypto import CryptoError, SecretCipher, restrict_key_permissions
+from app.services.features import KEY, FeatureFlags
+from app.services.features.registry import FEATURES
 from app.services.maintenance.settings import ASSET_RECOVERY_CONFIRMED
 from app.services.nas import NasFs, NasNotFound, safe_join
 from app.services.nas.factory import create_paths
@@ -160,6 +162,16 @@ def _revision(db: Path) -> str:
         return row[0]
 
 
+def _feature_snapshot(path: Path) -> tuple[int | None, dict[str, bool], bool]:
+    try:
+        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            row = db.execute("SELECT value FROM settings WHERE key=?", (KEY,)).fetchone()
+        return FeatureFlags.decode(json.loads(row[0])) if row else (0, {}, False)
+    except (sqlite3.Error, TypeError, ValueError):
+        return None, {}, True
+
+
 def stage_backup(package: Path, target: Path, *, destination_config: Settings | Path | None = None) -> dict:
     """迁移隔离库并废止备份中的登录令牌，保留原文件和业务历史。"""
     destination = load_settings(destination_config) if isinstance(destination_config, Path) else destination_config
@@ -179,12 +191,17 @@ def stage_backup(package: Path, target: Path, *, destination_config: Settings | 
         raw = _runtime_config(source, destination, cipher)
         original_revision = _revision(data / "app.db")
         database = Database(data)
+        selected = destination or source
+        features = FeatureFlags(selected)
         try:
             try:
                 database.migrate()
             except (CommandError, sqlite3.DatabaseError, SQLAlchemyError):
                 raise BackupRecoveryError("备份数据库版本不兼容或无法迁移") from None
             with database.session() as session:
+                _, staged_revision, staged_values, staged_damaged = features.state(session)
+                owner_id = selected.feature_control.user_id
+                bound = features.owner(session.get(User, owner_id)) if owner_id is not None else False
                 revoked = session.execute(update(UserSession).where(UserSession.revoked_at.is_(None))
                                           .values(revoked_at=utcnow())).rowcount
                 confirmation = session.scalar(select(Setting).where(Setting.key == ASSET_RECOVERY_CONFIRMED))
@@ -200,7 +217,20 @@ def stage_backup(package: Path, target: Path, *, destination_config: Settings | 
         _private_file(config, yaml.safe_dump(raw, allow_unicode=True, sort_keys=False).encode())
         report = {"source_revision": original_revision, "revision": _revision(data / "app.db"),
                   "source_inventory": original_inventory, "inventory": staged_inventory, "sessions_revoked": revoked}
-        _private_file(target / "restore-report.json", json.dumps(report, ensure_ascii=False, indent=2).encode())
+        current_revision, current_values, current_damaged = (
+            _feature_snapshot(destination.paths.data_dir / "app.db") if destination else (None, {}, True))
+        compare = current_revision is not None
+        settings_diff = {
+            key: {"current": not current_damaged and current_values.get(key, True),
+                  "staged": not staged_damaged and staged_values.get(key, True)}
+            for key in FEATURES
+            if compare and (not current_damaged and current_values.get(key, True))
+            != (not staged_damaged and staged_values.get(key, True))
+        }
+        report["feature_controls"] = {"binding_verified": bound, "staged_revision": staged_revision,
+                                      "current_revision": current_revision, "different": len(settings_diff) if compare else None}
+        private_report = {**report, "feature_changes": settings_diff}
+        _private_file(target / "restore-report.json", json.dumps(private_report, ensure_ascii=False, indent=2).encode())
         return report
     except BaseException:
         shutil.rmtree(target)

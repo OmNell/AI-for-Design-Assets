@@ -1,13 +1,18 @@
 import type { Role } from '../api/types'
 
-export interface NavigationItem { path: string; label: string; roles?: Role[] }
+export interface NavigationItem { path: string; label: string; roles?: Role[]; features?: string[] }
+
+export function isVisible(item: NavigationItem, isAvailable: (key: string) => boolean) {
+  return !item.features || item.features.some(key => isAvailable(key))
+}
 export const navigation: NavigationItem[] = [
   { path: '/', label: '工作台首页' },
-  { path: '/upload', label: '资产入库', roles: ['uploader', 'first_reviewer', 'final_reviewer'] },
-  { path: '/first-review', label: '待初审', roles: ['first_reviewer'] },
-  { path: '/final-review', label: '待终审', roles: ['final_reviewer'] },
+  { path: '/upload', label: '资产入库', features: ['upload.new_project'], roles: ['uploader', 'first_reviewer', 'final_reviewer'] },
+  { path: '/first-review', label: '待初审', features: ['audit.first'], roles: ['first_reviewer'] },
+  { path: '/final-review', label: '待终审', features: ['audit.final'], roles: ['final_reviewer'] },
   { path: '/todos', label: '我的待办' },
-  { path: '/projects', label: '全部资产' }, { path: '/search', label: '智能检索' },
+  { path: '/projects', label: '全部资产', features: ['nas.browse', 'catalog.browse'] },
+  { path: '/search', label: '智能检索', features: ['search.quick', 'search.semantic'] },
   { path: '/admin/roles', label: '管理', roles: ['admin'] }, { path: '/settings', label: '设置', roles: ['admin'] },
   { path: '/admin/nas-settings', label: 'NAS 存储设置', roles: ['admin'] },
 ]

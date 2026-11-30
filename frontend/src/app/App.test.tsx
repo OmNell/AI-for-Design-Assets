@@ -10,6 +10,8 @@ let root: Root
 let host: HTMLDivElement
 let roles: Role[]
 let logged: boolean
+let canManage: boolean
+let paused: Record<string, string>
 let mode: 'dev' | 'prod'
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status })
 const settle = async () => { await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) }) }
@@ -19,7 +21,7 @@ async function until(condition: () => boolean) {
 }
 beforeEach(() => {
   localStorage.clear()
-  roles = ['uploader']; logged = false; mode = 'dev'
+  roles = ['uploader']; logged = false; canManage = false; paused = {}; mode = 'dev'
   useAuthStore.setState({ user: null, initialized: false, notice: '' })
   window.history.replaceState({}, '', '/admin/roles')
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -27,9 +29,11 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.open = false } })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.startsWith('/api/projects?')) return response({ items: [], total: 0, page: 1, page_size: 20 })
+    if (url === '/api/features') return response(paused)
+    if (url === '/api/batches/5') return response({ id: 5, batch_no: 'B5', folder_name: '在途资料', status: '上传中断', won: false, files: [], directories: [] })
     if (url === '/api/health') return response({ version: '0.1.0', mode, database_available: true })
     if (url === '/api/auth/logout') { logged = false; return response({ message: '已退出登录' }) }
-    if (url === '/api/auth/me') return logged ? response({ id: 1, username: 'demo', display_name: null, roles, enabled: true }) : response({ code: 'login_required', message: '请先登录' }, 401)
+    if (url === '/api/auth/me') return logged ? response({ id: 1, username: 'demo', display_name: null, roles, enabled: true, can_manage_features: canManage }) : response({ code: 'login_required', message: '请先登录' }, 401)
     return response([])
   }))
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
@@ -55,7 +59,8 @@ it.each<[Role[], string]>([
 
 it('上传人导航不显示管理、审核，退出后深层页面回到登录', async () => {
   logged = true; window.history.replaceState({}, '', '/')
-  act(() => root.render(<App />)); await settle()
+  act(() => root.render(<App />))
+  await until(() => !!host.querySelector('nav a[href="/upload"]'))
   const labels = [...host.querySelectorAll('nav a')].map(node => node.textContent)
   expect(labels).toContain('资产入库'); expect(labels).not.toContain('管理'); expect(labels).not.toContain('待初审')
   const exit = [...host.querySelectorAll('button')].find(node => node.textContent === '退出')!
@@ -129,4 +134,106 @@ it('本地数据库不可用时显示明确的离线恢复提示', async () => {
   act(() => root.render(<App />))
   await until(() => !!host.querySelector('[role="alert"]')?.textContent?.includes('离线验证并恢复备份'))
   expect(window.location.pathname).toBe('/login')
+})
+
+
+it('其他管理员直接访问功能开关页时，页面不读取管理接口', async () => {
+  logged = true; roles = ['admin']
+  window.history.replaceState({}, '', '/admin/feature-flags')
+  act(() => root.render(<App />))
+  await until(() => host.textContent!.includes('当前账号无权管理功能开关'))
+  expect(fetch).not.toHaveBeenCalledWith('/api/admin/feature-flags', expect.anything())
+  expect(host.querySelector('nav a[href="/admin/feature-flags"]')).toBeNull()
+})
+
+it('负责人先预览影响，再提交开关、修订号和原因', async () => {
+  logged = true; roles = ['admin']; canManage = true
+  window.history.replaceState({}, '', '/admin/feature-flags')
+  const baseFetch = fetch
+  const flag = { key: 'search.quick', label: '快速匹配', package: 11, impact: '暂停快速模式',
+    enabled: true, blocked_by: null, waiting: 1, running: 0, batches: 0 }
+  const changed = { ...flag, enabled: false, blocked_by: flag.key }
+  const data = { revision: 1, updated_at: null, version: 'v1.1.11', read_only_recovery: false, flags: [flag], history: [] }
+  const submissions: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/admin/feature-flags/preview') {
+      expect(JSON.parse(String(options.body))).toEqual({ revision: 1, changes: { 'search.quick': false } })
+      return response([changed])
+    }
+    if (url === '/api/admin/feature-flags') {
+      if (options.method !== 'PATCH') return response(data)
+      submissions.push(JSON.parse(String(options.body)))
+      paused = { 'search.quick': 'search.quick' }
+      return response({ ...data, revision: 2, flags: [changed] })
+    }
+    return baseFetch(url, options)
+  }))
+  act(() => root.render(<App />))
+  await until(() => Boolean(host.querySelector('input[role="switch"]')))
+  expect(host.querySelector('nav a[href="/admin/feature-flags"]')).not.toBeNull()
+  act(() => host.querySelector<HTMLInputElement>('input[role="switch"]')!.click())
+  const preview = [...host.querySelectorAll('button')].find(node => node.textContent?.startsWith('预览并保存'))!
+  act(() => preview.click())
+  await until(() => Boolean(document.querySelector('dialog[open]')))
+  expect(submissions).toEqual([])
+  expect(document.querySelector('dialog')?.textContent).toContain('排队或暂停任务 1')
+  const reason = document.querySelector<HTMLTextAreaElement>('dialog textarea')!
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reason, '临时停用')
+    reason.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const save = [...document.querySelectorAll<HTMLButtonElement>('dialog button')].find(node => node.textContent === '确认保存')!
+  expect(save.disabled).toBe(false)
+  act(() => save.click())
+  await until(() => host.textContent!.includes('当前修订号 2'))
+  expect(submissions).toEqual([{ revision: 1, changes: { 'search.quick': false }, reason: '临时停用' }])
+  expect(document.querySelector('dialog')).toBeNull()
+})
+
+
+it('暂停整组后隐藏主导航和快捷入口，旧地址显示正在建设中', async () => {
+  logged = true; roles = ['uploader', 'first_reviewer', 'admin']; canManage = true
+  paused = Object.fromEntries(['upload.new_project', 'audit.first', 'search.quick', 'search.semantic', 'nas.browse', 'catalog.browse']
+    .map(key => [key, key]))
+  window.history.replaceState({}, '', '/')
+  act(() => root.render(<App />))
+  await until(() => host.textContent!.includes('工作台首页'))
+  for (const path of ['/upload', '/first-review', '/search', '/projects']) expect(host.querySelector(`a[href="${path}"]`)).toBeNull()
+  expect(host.querySelector('[aria-label="全局搜索"]')).toBeNull()
+  expect(host.querySelector('a[href="/admin/feature-flags"]')).not.toBeNull()
+  expect(host.textContent).toContain('我的上传与操作批次')
+  act(() => { window.history.pushState({}, '', '/search'); window.dispatchEvent(new PopStateEvent('popstate')) })
+  await until(() => host.textContent!.includes('正在建设中'))
+  expect(host.querySelector('textarea[aria-label="搜索词"]')).toBeNull()
+  expect(host.querySelector('input[aria-label="搜索词"]')).toBeNull()
+  act(() => { window.history.pushState({}, '', '/upload?resume=5'); window.dispatchEvent(new PopStateEvent('popstate')) })
+  await until(() => host.textContent!.includes('选择文件夹'))
+})
+
+it('只暂停快速检索时，保留语义检索并避免自动调用模型', async () => {
+  logged = true
+  paused = { 'search.quick': 'search.quick' }
+  window.history.replaceState({}, '', '/search?q=茶具')
+  act(() => root.render(<App />))
+  await until(() => !!host.querySelector('textarea[aria-label="搜索词"]'))
+  expect(host.textContent).not.toContain('快速匹配')
+  expect(host.textContent).toContain('开始 AI 搜索')
+  expect(host.querySelector('a[href="/search"]')).not.toBeNull()
+  expect(fetch).not.toHaveBeenCalledWith('/api/search', expect.anything())
+})
+
+it('暂停初审时仍可读取旧地址中的队列和批次', async () => {
+  logged = true; roles = ['first_reviewer']
+  paused = { 'audit.first': 'audit.first' }
+  window.history.replaceState({}, '', '/first-review')
+  const baseFetch = fetch
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => url === '/api/review/queue?stage=first'
+    ? response([{ id: 5, folder_name: '已提交的测试项目', batch_no: 'B5', uploader_name: '用户甲', products: 0, files: 1,
+      total_size: 10, waiting_seconds: 60, round: 1, claimed_by: null, blocked: false }])
+    : baseFetch(url, options)))
+  act(() => root.render(<App />))
+  await until(() => host.textContent!.includes('已提交的测试项目'))
+  expect(host.textContent).toContain('正在建设中')
+  expect(host.querySelector('a[href="/review/5"]')?.textContent).toBe('查看')
+  expect(host.querySelector('nav a[href="/first-review"]')).toBeNull()
 })

@@ -17,6 +17,8 @@ from app.schemas.review import ReviewResponse
 from app.schemas.audit import (CHECKLIST, CHECKLIST_LABELS, AuditResponse, AuditStats, FolderCount, PathInfo, PersonView,
                                PinInput, QueueItem, RelationSummary)
 from app.services.admin.company_map import batch_company, company_path, match_company, recommend
+from app.services.features import BUSINESS
+from app.services.features.registry import FEATURES
 from app.services.auth.service import AuthService, LoginContext
 from app.services.upload.service import UploadService
 from app.services.notify import NotifyService, stage_since
@@ -83,6 +85,7 @@ class AuditService:
             raise AppError("reviewer_conflict", "本轮初审人不能担任终审", 403)
         if getattr(batch, field) != user.id:
             raise AppError("not_claimed", "请先领取该批次再审核", 403)
+        self.auth.features.require(session, f"audit.{stage}", business=True)
         return batch, user, stage
 
     def _draft(self, session: Session, batch: Batch, stage: str, reviewer: User) -> ReviewRound:
@@ -184,6 +187,7 @@ class AuditService:
                 raise AppError("forbidden", "当前账号没有这一级的审核权限", 403)
             if recused(batch, user):
                 raise AppError("reviewer_conflict", "本轮初审人不能担任终审", 403)
+            self.auth.features.require(session, f"audit.{stage}", business=True)
             current = getattr(batch, field)
             if current is not None and current != user.id:
                 raise AppError("already_claimed", f"该批次已由 {_name(session.get(User, current))} 领取", 409,
@@ -255,9 +259,25 @@ class AuditService:
             Oplog.ts <= snapshot.submitted_at)))
         draft = session.scalar(select(ReviewRound).where(ReviewRound.batch_id == batch.id, ReviewRound.round == batch.round,
             ReviewRound.stage == stage, ReviewRound.decision.is_(None))) if stage else None
-        return AuditResponse(version=self._version(session, batch), review=review, stage=stage,
+        pauses = {}
+        if stage:
+            unavailable = self.auth.features.unavailable(session)
+            gated_actions = {"review": (BUSINESS, f"audit.{stage}")}
+            if stage == "final":
+                gated_actions["path"] = ("audit.destination_edit", "postop.move") if batch.project_id else ("audit.destination_edit",)
+                if batch.kind == "ingest":
+                    gated_actions["pass"] = ("ingest.publish",)
+                elif batch.kind == "purge":
+                    gated_actions["pass"] = ("postop.purge",)
+            for action, keys in gated_actions.items():
+                cause = next((unavailable[key] for key in keys if key in unavailable), None)
+                if cause:
+                    pauses[action] = f"{FEATURES[cause].label}已暂停"
+        return AuditResponse(version=self._version(session, batch), review=review, stage=stage, pauses=pauses,
             claimed_by=PersonView(id=claimer.id, name=_name(claimer)) if claimer else None, claimed_by_me=mine,
-            can_claim=has_role and claimer is None and not blocked, blocked=blocked, can_edit_path=mine and stage == "final" and self._can_change_path(session, batch),
+            can_claim=has_role and claimer is None and not blocked and "review" not in pauses, blocked=blocked,
+            can_edit_path=(mine and stage == "final" and self._can_change_path(session, batch)
+                           and not {"path", "review"}.intersection(pauses)),
             path=self._path(session, batch), acks=acks,
             stats=AuditStats(manual_edits=sum(tag.source == "manual" for tag in tags),
                 ai_confirmed=sum(tag.source == "ai_confirmed" for tag in tags),
@@ -398,6 +418,8 @@ class AuditService:
             if batch.status != FINAL or "final_reviewer" not in user.roles:
                 raise AppError("forbidden", "只有终审在终审阶段可以修改存放位置", 403)
             batch, user, _ = self._claimed(session, batch_id, actor)
+            keys = ("audit.destination_edit", "postop.move") if batch.project_id else ("audit.destination_edit",)
+            self.auth.features.require(session, *keys)
             if not self._can_change_path(session, batch):
                 raise AppError("operation_path_locked", "此操作的审核不能调整项目位置", 409)
             self._check_version(session, batch, version)
@@ -431,6 +453,11 @@ class AuditService:
             before = {"status": batch.status, "round": batch.round}
             row = self._draft(session, batch, stage, user)
             if stage == "final":
+                gate = {"ingest": "ingest.publish", "purge": "postop.purge"}.get(batch.kind)
+                if gate:
+                    self.auth.features.require(session, gate)
+                if batch.project_id is not None and row.path_change:
+                    self.auth.features.require(session, "postop.move")
                 path = self._path(session, batch).effective
                 if not path:
                     info = self._path(session, batch)

@@ -1,3 +1,4 @@
+import { useFeatureVisibility } from '../components/FeatureVisibility'
 import { useId, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -20,6 +21,9 @@ function fileOrder(a: FileRow, b: FileRow, order: Sort) {
 }
 
 function ProjectBrowser({ data }: { data: ProjectDetail }) {
+  const available = useFeatureVisibility()
+  const canDownload = available('catalog.download')
+  const canPreview = available('catalog.preview')
   const id = data.project.id
   const navigate = useNavigate()
   const operations = useAssetOperations()
@@ -93,7 +97,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                 </Breadcrumb><div className="flex flex-wrap items-center gap-2">
                   <Select aria-label="文件排序" className="!w-auto" value={sort} onChange={event => setSort(event.target.value as Sort)}><option value="name">文件名</option><option value="recent">修改时间</option><option value="size">大小</option></Select>
                   <ViewSwitch view={views.files} onChange={value => setViews({ ...views, files: value })} />
-                  <Button disabled={busy || !visibleSelection.length} onClick={() => void download()}><Icon name="download" />下载所选文件{visibleSelection.length ? `（${visibleSelection.length}）` : ''}</Button>
+                  {canDownload && <Button disabled={busy || !visibleSelection.length} onClick={() => void download()}><Icon name="download" />下载所选文件{visibleSelection.length ? `（${visibleSelection.length}）` : ''}</Button>}
                 </div>
               </div>
               {error && <div className="px-3 py-2"><ErrorState>{error}</ErrorState></div>}
@@ -104,26 +108,26 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
               </div>}
               {files.isPending ? <LoadingState>正在读取文件…</LoadingState> : files.isError ? <ErrorState retry={() => void files.refetch()}>{files.error.message}</ErrorState> :
                 !listed.length && !directories.length ? <EmptyState title="此资料夹暂无文件" /> : <>
-                {views.files === 'grid' && listed.length > 0 && <label className="m-3 flex items-center gap-2 text-sm"><Checkbox checked={visibleSelection.length === listed.length} onChange={event => setSelected(event.target.checked ? listed.map(row => row.id) : [])} />选择全部文件</label>}
+                {canDownload && views.files === 'grid' && listed.length > 0 && <label className="m-3 flex items-center gap-2 text-sm"><Checkbox checked={visibleSelection.length === listed.length} onChange={event => setSelected(event.target.checked ? listed.map(row => row.id) : [])} />选择全部文件</label>}
                 {views.files === 'list' ? <div className="asset-file-table"><Table label="项目文件"><thead><tr>
-                  <th className="w-10">{listed.length > 0 && <Checkbox aria-label="选择全部文件" checked={visibleSelection.length === listed.length} onChange={event => setSelected(event.target.checked ? listed.map(row => row.id) : [])} />}</th>
+                  <th className="w-10">{canDownload && listed.length > 0 && <Checkbox aria-label="选择全部文件" checked={visibleSelection.length === listed.length} onChange={event => setSelected(event.target.checked ? listed.map(row => row.id) : [])} />}</th>
                   <th>名称</th><th>大小</th><th data-file-time>修改时间</th><th>操作</th></tr></thead><tbody>
                   {directories.map(name => <tr key={name}><td /><td><button type="button" className="flex w-full min-w-0 items-center gap-2 text-left font-medium" onClick={() => enter(prefix + name)}><FileIcon folder /><span className="min-w-0 break-all">{name}</span></button></td><td>—</td><td data-file-time>—</td><td /></tr>)}
                   {listed.map(row => <tr key={row.id} className={pick?.kind === 'file' && pick.row.id === row.id ? 'bg-blue-50' : ''}
-                    onClick={() => setPick({ kind: 'file', row })} onDoubleClick={() => navigate(`/files/${row.id}`)}>
-                    <td onClick={event => event.stopPropagation()}><Checkbox aria-label={`选择 ${row.name}`} checked={selected.includes(row.id)} onChange={event => toggle(row.id, event.target.checked)} /></td>
+                    onClick={() => setPick({ kind: 'file', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.id}`) : undefined}>
+                    <td onClick={event => event.stopPropagation()}>{canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.includes(row.id)} onChange={event => toggle(row.id, event.target.checked)} />}</td>
                     <td className="max-w-[25rem]"><button type="button" onClick={() => setPick({ kind: 'file', row })} className="flex w-full min-w-0 items-center gap-2 text-left"><FileIcon name={row.name} /><span title={row.name} className="line-clamp-2 min-w-0 break-all font-medium">{row.name}</span></button></td>
                     <td className="whitespace-nowrap text-xs">{formatBytes(row.size)}</td><td data-file-time className="whitespace-nowrap text-xs text-slate-500">{new Date(row.mtime).toLocaleString('zh-CN')}</td>
-                    <td className="whitespace-nowrap"><Link to={`/files/${row.id}`} className="ui-link mr-2">打开</Link><button type="button" disabled={busy} className="ui-link" onClick={event => { event.stopPropagation(); void download(row.id) }}>下载</button></td>
+                    <td className="whitespace-nowrap">{canDownload && <><Link to={`/files/${row.id}`} className="ui-link mr-2">打开</Link><button type="button" disabled={busy} className="ui-link" onClick={event => { event.stopPropagation(); void download(row.id) }}>下载</button></>}</td>
                   </tr>)}
                 </tbody></Table></div> : <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9.5rem),1fr))] gap-3 p-3">
                   {directories.map(name => <button type="button" key={name} className="min-w-0 rounded-lg border border-slate-200 p-3 text-left hover:bg-blue-50" onClick={() => enter(prefix + name)}>
                     <FileIcon folder /><span className="mt-2 block break-all">{name}</span></button>)}
                   {listed.map(row => <div key={row.id} className={`relative min-w-0 rounded-lg border p-2 ${pick?.kind === 'file' && pick.row.id === row.id ? 'border-blue-300 bg-blue-50' : 'border-slate-200'}`}>
-                    <Checkbox aria-label={`选择 ${row.name}`} checked={selected.includes(row.id)} onChange={event => toggle(row.id, event.target.checked)} className="absolute left-4 top-4" />
-                    <button type="button" className="w-full text-left" onClick={() => setPick({ kind: 'file', row })} onDoubleClick={() => navigate(`/files/${row.id}`)}>
+                    {canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.includes(row.id)} onChange={event => toggle(row.id, event.target.checked)} className="absolute left-4 top-4" />}
+                    <button type="button" className="w-full text-left" onClick={() => setPick({ kind: 'file', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.id}`) : undefined}>
                       <FileThumbnail name={row.name} /><span className="mt-2 block break-all font-medium">{row.name}</span><span className="text-xs text-slate-500">{formatBytes(row.size)}</span></button>
-                    <Link to={`/files/${row.id}`} className="ui-link mt-1 block text-xs">打开详情</Link>
+                    {canDownload && <Link to={`/files/${row.id}`} className="ui-link mt-1 block text-xs">打开详情</Link>}
                   </div>)}
                 </div>}
                 </>}
@@ -140,7 +144,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                     }) : []
                     return <li key={item.id} className={`min-w-0 p-3 ${views.products === 'grid' ? 'rounded-lg border border-slate-200' : ''} ${pick?.kind === 'product' && pick.id === item.id ? 'bg-blue-50' : ''}`}>
                       <button type="button" onClick={() => setPick({ kind: 'product', id: item.id })} onDoubleClick={() => navigate(`/products/${item.id}`)} className={`w-full min-w-0 text-left ${views.products === 'list' ? 'flex items-center gap-3' : ''}`}>
-                        <div className={views.products === 'list' ? 'w-14 shrink-0' : 'mb-2'}><FileThumbnail src={thumbUrl(item.id)} name={item.display_name} /></div>
+                        <div className={views.products === 'list' ? 'w-14 shrink-0' : 'mb-2'}><FileThumbnail src={canPreview ? thumbUrl(item.id) : undefined} name={item.display_name} /></div>
                         <span className="min-w-0"><span className="block break-words font-medium">{item.display_name}</span><span className="text-xs text-slate-500">{item.product_code} · {item.kind === 'set' ? '套装' : '单品'}</span></span>
                       </button>
                       <div className="mt-2 flex flex-wrap gap-1">{item.tags.slice(0, 3).map((tag, index) => <Badge key={index}>{tag}</Badge>)}</div>
@@ -161,9 +165,9 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
             {mode === 'history' && (data.history.length ? <Table label="历史版本">
               <thead><tr><th>历史文件</th><th>变更原因</th><th>时间</th><th>操作</th></tr></thead><tbody>
                 {data.history.map(row => <tr key={row.id} className={pick?.kind === 'history' && pick.row.id === row.id ? 'bg-blue-50' : ''}>
-                  <td className="break-all"><button type="button" className="text-left font-medium" onClick={() => setPick({ kind: 'history', row })} onDoubleClick={() => navigate(`/files/${row.file_id}`)}>{row.old_rel_path}</button></td>
+                  <td className="break-all"><button type="button" className="text-left font-medium" onClick={() => setPick({ kind: 'history', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.file_id}`) : undefined}>{row.old_rel_path}</button></td>
                   <td className="break-words">{row.reason}</td><td className="whitespace-nowrap">{new Date(row.created_at).toLocaleDateString('zh-CN')}</td>
-                  <td><Link to={`/files/${row.file_id}`} className="ui-link whitespace-nowrap">打开</Link>
+                  <td>{canDownload && <Link to={`/files/${row.file_id}`} className="ui-link whitespace-nowrap">打开</Link>}
                     {operations && <Link to={`/projects/${id}/operations?file=${row.file_id}`} className="ui-link mt-1 block whitespace-nowrap text-xs">版本操作</Link>}</td>
                 </tr>)}
               </tbody></Table> : <EmptyState title="暂无历史版本" />)}

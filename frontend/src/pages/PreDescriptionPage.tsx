@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,6 +13,7 @@ const labels: Record<DescriptionState, string> = { missing: '待描述', ready: 
 const link = 'text-sm text-blue-700 underline underline-offset-4'
 
 export function PreDescriptionPage() {
+  const available = useFeatureVisibility()
   const id = Number(useParams().id)
   const [params] = useSearchParams()
   const [current, setCurrent] = useState(Number(params.get('product')) || null)
@@ -31,6 +33,8 @@ export function PreDescriptionPage() {
   const { products, status, editable, folder_name: folder, kind } = query.data
   const staged = status === '已暂存'
   const failed = status === 'AI 处理失败'
+  const canEdit = editable && available('ai.pre_description')
+  const canStart = available(staged ? products.length ? 'ai.batch_tag' : 'review.edit' : 'ai.retry')
   const single = status === '待核对' || status === '已驳回'
   const replace = Number(params.get('replace'))
   const suffix = kind === 'supplement' && replace > 0 ? '?replace=' + replace : ''
@@ -76,11 +80,12 @@ export function PreDescriptionPage() {
   })
 
   return <div className="space-y-4">
+    {editable && (!canEdit || (staged || failed) && !canStart) && <UnderConstruction>仍可查看已有主图和描述</UnderConstruction>}
     <Panel><div className="flex flex-wrap items-start justify-between gap-3">
       <div><Link to={back} className={link}>{single ? '返回人工核对' : '返回批次详情'}</Link>
         <h1 className="mt-2 text-2xl font-semibold">商品主图预描述</h1><p className="mt-1 break-all text-sm text-slate-600">{folder}</p></div>
       <div className="text-right"><p role="status" className="mb-2 text-sm font-medium text-slate-700">已完成 {products.length - remaining.length} / {products.length} 张主图</p>
-        {(staged || failed) && editable && <Button disabled={busy || remaining.length > 0 || unsaved}
+        {(staged || failed) && editable && canStart && <Button disabled={busy || remaining.length > 0 || unsaved}
           onClick={() => void start()}>{staged ? products.length ? '确认全部描述并开始 AI' : '确认资料并继续核对' : '重试整批 AI'}</Button>}</div>
     </div>
     {remaining.length > 0 && <p className="mt-3 break-words text-sm text-amber-800">还需填写或确认：{remaining.map(product => product.display_name).join('、')}</p>}
@@ -113,7 +118,7 @@ export function PreDescriptionPage() {
         <label htmlFor="product-description" className="block text-lg font-semibold">这张图是什么产品？</label>
         <p id="description-help" className="text-sm text-slate-600">请用一句话描述产品的真实品类、用途或组成。即使产品采用特殊造型，也请说明它实际上是什么。</p>
         <Textarea id="product-description" aria-describedby="description-help" rows={5} value={text}
-          disabled={!editable || selected.ai_in_progress || busy}
+          disabled={!canEdit || selected.ai_in_progress || busy}
           placeholder={selected.kind === 'set' ? '这是一套由茶壶、茶杯和茶盘组成的茶具礼盒。' : '这是一款磁带造型的蓝牙音箱。'}
           onChange={event => {
             const description = event.target.value
@@ -133,9 +138,9 @@ export function PreDescriptionPage() {
         {selected.visual_ai_succeeded && editable && <p className="text-sm text-slate-600">改写并保存后，需要重新识别并逐项确认标签。</p>}
         {selected.ai_error && <p className="text-sm text-red-800">{selected.ai_error}</p>}
         {editable && <div className="flex flex-wrap gap-2">
-          <Button disabled={busy || selected.ai_in_progress || !canSave} onClick={() => void save(selected)}>
-            {selected.state === 'reconfirm' ? '确认此图的描述' : '保存描述'}</Button>
-          {single && selected.state === 'ready' && <Button primary={false}
+          {canEdit && <Button disabled={busy || selected.ai_in_progress || !canSave} onClick={() => void save(selected)}>
+            {selected.state === 'reconfirm' ? '确认此图的描述' : '保存描述'}</Button>}
+          {single && available('ai.retry') && selected.state === 'ready' && <Button primary={false}
             disabled={busy || !!draft || selected.ai_in_progress} onClick={() => void identify(selected)}>
             {selected.ai_status === 'failed' || selected.visual_ai_succeeded ? '重新识别这张图' : '识别这张图'}</Button>}
         </div>}

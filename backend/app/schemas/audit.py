@@ -151,6 +151,7 @@ class AuditResponse(BaseModel):
     can_claim: bool
     blocked: bool
     can_edit_path: bool
+    pauses: dict[str, str] = Field(default_factory=dict)
     path: PathInfo
     acks: list[str]
     stats: AuditStats

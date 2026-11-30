@@ -7,7 +7,7 @@ from anyio import from_thread
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.catalog import AssetResponse, Transfer
-from app.api.dependencies import client_host, require_login_context
+from app.api.dependencies import client_host, feature_access, require_login_context
 from app.errors import AppError, error_response
 from app.schemas.nas_browser import BrowseQuery, DirectoryPage, FileInfo
 from app.services.auth.service import LoginContext
@@ -22,6 +22,7 @@ PathQuery = Annotated[str, Query(max_length=768)]
 
 @router.get("/list", response_model=DirectoryPage)
 def list_directory(request: Request, response: Response, login: Login, query: Annotated[BrowseQuery, Query()]) -> DirectoryPage:
+    feature_access(request, "nas.browse", business=True)
     response.headers.update(NO_CACHE)
     try:
         return request.app.state.nas_browser.list(login, query, lambda: from_thread.run(request.is_disconnected))

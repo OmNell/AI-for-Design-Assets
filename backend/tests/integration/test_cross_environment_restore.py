@@ -7,7 +7,7 @@ import struct
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.config import load_settings
+from app.config import FeatureControlConfig, load_settings
 from app.db.models import Batch, ProductEmbedding, Project
 from app.main import create_app
 from app.services import archive
@@ -121,6 +121,7 @@ def object_ids(catalog):
 def test_same_nas_recovers_from_backup_then_from_published_archives(settings, tmp_path, monkeypatch):
     configure(settings, tmp_path)
     settings.paths.data_dir = tmp_path / "a" / "data"
+    settings.feature_control = FeatureControlConfig(user_id=4, username="admin")
     for user in settings.dev_users:
         user.permissions["formal"] = "write" if user.username == "final" else "none" if user.username == "other" else "read"
     source_config = tmp_path / "source.yaml"
@@ -139,6 +140,9 @@ def test_same_nas_recovers_from_backup_then_from_published_archives(settings, tm
         assert len(expected["tags"]) == 22 and len(expected["relations"]) == 1 and len(expected["links"]) == 6
         assert_access(source, expected, embeddings, monkeypatch)
 
+        switches = "/api/admin/feature-flags"
+        decision = {"revision": 0, "changes": {"ops.oplog_export": False}, "reason": "备份恢复验收"}
+        assert flow.call("admin", "PATCH", switches, decision).status_code == 200
         assert flow.call("admin", "POST", "/api/admin/maintenance/backup/run").status_code == 202
         assert source.app.state.jobs.wait_idle(8)
         backup, = flow.call("admin", "GET", "/api/admin/backups").json()
@@ -157,6 +161,11 @@ def test_same_nas_recovers_from_backup_then_from_published_archives(settings, tm
         _, staged = finish(destination, "stage", {"backup_name": backup["name"], "confirmed": True})
         assert staged["source_inventory"] == staged["inventory"] and staged["sessions_revoked"] > 0
         assert [row["kind"] for row in staged["difference"]["items"]] == ["same"]
+        assert staged["feature_controls"] == {"binding_verified": True, "staged_revision": 1,
+                                               "current_revision": 0, "different": 1}
+        local_report = json.loads((Path(staged["stage_dir"]) / "restore-report.json").read_text())
+        assert local_report["feature_changes"] == {"ops.oplog_export": {"current": True, "staged": False}}
+        assert "feature_changes" not in staged
 
     staged_config = Path(staged["stage_dir"]) / "config.yaml"
     recovered = load_settings(staged_config)
@@ -164,6 +173,10 @@ def test_same_nas_recovers_from_backup_then_from_published_archives(settings, tm
     with TestClient(create_app(recovered, config_file=staged_config)) as destination:
         old = destination.get("/api/auth/me", headers={"Cookie": f"{COOKIE_NAME}={source_token}"})
         assert old.status_code == 401
+        login(destination, "admin")
+        flags = destination.get(switches).json()
+        assert flags["revision"] == 1
+        assert destination.get("/api/admin/oplog/export").json()["code"] == "feature_disabled"
         catalog, vectors = snapshot(destination, project_id)
         assert publication.digest(catalog) == publication.digest(expected)
         assert vectors == embeddings

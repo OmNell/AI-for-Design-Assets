@@ -1,0 +1,89 @@
+"""任务可以按来源和业务对象独立暂停。"""
+from sqlalchemy import and_, func, not_, or_, select, true
+from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql.elements import ColumnElement
+
+from app.db.models import Batch, Job
+
+SIMPLE = {
+    "thumb": "thumbnail.batch_generate",
+    "ai_tag_batch": "ai.batch_tag",
+    "catalog_thumb": "ops.thumbnail_rebuild",
+    "embed_index": "ops.vector_rebuild",
+    "asset_recovery_apply": "recovery.apply",
+}
+
+
+def maintenance_feature(kind: str, *, scheduled: bool, source: str | None = None) -> str:
+    suffix = "on_publication" if source == "publication" else "schedule" if scheduled else "manual"
+    return f"ops.{kind}_{suffix}"
+
+
+def job_rules() -> dict[str, ColumnElement[bool]]:
+    payload = Job.payload
+    parent = aliased(Job)
+    admitted = select(parent.id).where(parent.kind == "ai_tag_batch", parent.status.in_(("running", "done")),
+        parent.payload["batch_id"].as_integer() == payload["batch_id"].as_integer(),
+        parent.payload["run_id"].as_string() == payload["run_id"].as_string()).correlate(Job).exists()
+    single = payload["single"].as_string().is_not(None)
+    scheduled = payload["slot"].as_string().is_not(None)
+    publication = func.coalesce(payload["source"].as_string(), "") == "publication"
+    purge = select(Batch.id).where(Batch.id == payload["batch_id"].as_integer(),
+                                 Batch.kind == "purge").correlate(Job).exists()
+    return {
+        **{key: Job.kind == kind for kind, key in SIMPLE.items() if kind != "ai_tag_batch"},
+        "ai.batch_tag": or_(Job.kind == "ai_tag_batch", and_(Job.kind == "ai_tag_product", or_(single, not_(admitted)))),
+        "ai.retry": and_(Job.kind == "ai_tag_product", single),
+        "postop.purge": and_(Job.kind == "postop", purge),
+        "ops.inspection_schedule": and_(Job.kind == "inspection", scheduled),
+        "ops.inspection_manual": and_(Job.kind == "inspection", not_(scheduled)),
+        "ops.backup_schedule": and_(Job.kind == "backup", not_(publication), scheduled),
+        "ops.backup_manual": and_(Job.kind == "backup", not_(publication), not_(scheduled)),
+        "ops.backup_on_publication": and_(Job.kind == "backup", publication),
+        "recovery.scan": and_(Job.kind == "asset_recovery", func.coalesce(payload["action"].as_string(), "") == "scan"),
+        "recovery.stage": and_(Job.kind == "asset_recovery", func.coalesce(payload["action"].as_string(), "") == "stage"),
+    }
+
+
+def runnable(blocked: dict[str, str]) -> ColumnElement[bool]:
+    if not blocked:
+        return true()
+    rules = job_rules()
+    checkpoint = func.coalesce(Job.payload["waiting_feature"].as_string(), "")
+    return and_(checkpoint.not_in(blocked), *(not_(rules[key]) for key in blocked.keys() & rules.keys()))
+
+
+def job_features(session: Session, job: Job) -> tuple[str, ...]:
+    payload = job.payload if isinstance(job.payload, dict) else {}
+    if job.kind in SIMPLE:
+        keys = [SIMPLE[job.kind]]
+    elif job.kind == "ai_tag_product":
+        if payload.get("single"):
+            keys = ["ai.batch_tag", "ai.retry"]
+        else:
+            blocked_by_parent = session.scalar(select(job_rules()["ai.batch_tag"]).where(Job.id == job.id))
+            keys = ["ai.batch_tag"] if blocked_by_parent else []
+    elif job.kind == "postop":
+        batch = session.get(Batch, payload["batch_id"]) if payload.get("batch_id") else None
+        keys = ["postop.purge"] if batch is not None and batch.kind == "purge" else []
+    elif job.kind in ("backup", "inspection"):
+        keys = [maintenance_feature(job.kind, scheduled=bool(payload.get("slot")), source=payload.get("source"))]
+    elif job.kind == "asset_recovery" and payload.get("action") in ("stage", "scan"):
+        keys = [f'recovery.{payload["action"]}']
+    else:
+        keys = []
+    if payload.get("waiting_feature"):
+        keys.append(payload["waiting_feature"])
+    return tuple(keys)
+
+
+def paused_ai_feature(session: Session, batch_id: int, blocked: dict[str, str]) -> str | None:
+    affected = blocked.keys() & {"thumbnail.batch_generate", "ai.batch_tag", "ai.retry"}
+    if not affected:
+        return None
+    rules = job_rules()
+    paused = session.execute(select(*(rules[key].label(key) for key in affected)).where(
+        Job.status == "queued", Job.kind.in_(("thumb", "ai_tag_batch", "ai_tag_product")),
+        Job.payload["batch_id"].as_integer() == batch_id, or_(*(rules[key] for key in affected)),
+    ).limit(1)).mappings().first()
+    return next((blocked[key] for key in sorted(affected) if paused and paused[key]), None)

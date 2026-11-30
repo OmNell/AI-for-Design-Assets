@@ -158,6 +158,7 @@ class CatalogService:
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
             project = self._current_project(session, authorized, login, host)
+            self.auth.features.require(session, "catalog.browse", business=True)
             products = list(session.scalars(select(Product).where(Product.project_id == project.id,
                 Product.status == "active").order_by(Product.product_code)))
             ids = {row.id for row in products}
@@ -188,6 +189,7 @@ class CatalogService:
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
             self._current_project(session, authorized, login, host)
+            self.auth.features.require(session, "catalog.browse", business=True)
             query = select(CatalogFile).where(CatalogFile.project_id == project_id, CatalogFile.status == "active")
             if category is not None:
                 query = query.where(CatalogFile.category == category)
@@ -207,6 +209,7 @@ class CatalogService:
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
             project = self._current_project(session, authorized, login, host)
+            self.auth.features.require(session, "catalog.browse", business=True)
             product = session.get(Product, product_id)
             if product is None or product.status != "active" or product.file_id != file_id:
                 raise AppError("product_not_found", "商品不存在或已作废", 404)

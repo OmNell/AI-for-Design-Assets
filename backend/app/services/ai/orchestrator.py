@@ -17,6 +17,7 @@ from app.errors import AppError
 from app.services.auth.service import AuthService
 from app.services.crypto import SecretCipher
 from app.services.jobs import JobContext, JobFailure, JobQueue
+from app.services.features.jobs import paused_ai_feature
 from app.services.oplog import OplogService
 from app.services.thumbs import ThumbService, source_version
 from .client import AiCallError, AiClient, FakeAiClient
@@ -98,6 +99,7 @@ class AiService:
                                    {"status": batch.status}, "成功", "AI 后台任务")
 
     def start_batch(self, session: Session, batch: Batch, actor: User, host: str, *, session_id: int | None = None) -> None:
+        self.auth.features.require(session, "ai.batch_tag", business=True)
         products = descriptions.products_for_batch(session, batch, initialize=True)
         descriptions.require_descriptions(products)
         self.cancel_jobs(session, batch, "整批重新打标", actor.id, host)
@@ -193,6 +195,7 @@ class AiService:
 
     def start_single(self, session: Session, batch: Batch, product: BatchProduct, actor: User, host: str, session_id: int) -> None:
         """核对阶段单张打标；调用方持有认证锁并已完成权限与状态检查。"""
+        self.auth.features.require(session, "ai.batch_tag", business=True)
         file = session.get(BatchFile, product.batch_file_id)
         if file is None or not descriptions.is_completed_main(file):
             raise AppError("product_not_found", "找不到已上传的主图", 404)
@@ -395,11 +398,14 @@ class AiService:
 
     def check_stalls(self) -> None:
         with self.auth.lock, self.auth.database.session() as session:
+            blocked = self.auth.features.unavailable(session)
             minutes = self.settings._effective(session).stall_alert_min
             now = utcnow()
             for batch in session.scalars(select(Batch).where(Batch.status == PROCESSING)):
                 run = batch.payload.get("ai_run")
                 if not run:
+                    continue
+                if paused_ai_feature(session, batch.id, blocked):
                     continue
                 if ai_run_stalled(batch, now, minutes) and session.scalar(
                         select(AiAlert.id).where(AiAlert.batch_id == batch.id, AiAlert.run_id == run)) is None:

@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../FeatureVisibility'
 import { Button, Panel } from '../ui'
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
@@ -21,6 +22,8 @@ function ConflictFiles({ data, choices, onChoice, replacedMains = new Set<number
   data: OperationData; choices: Record<number, ConflictChoice>; replacedMains?: Set<number>; version?: string | null
   onChoice?: (id: number, choice: ConflictChoice | '') => void
 }) {
+  const available = useFeatureVisibility()
+  const canReplace = available('postop.replace')
   const oldFiles = new Map(data.before.files.map(file => [file.id, file]))
   const replaced = data.conflicts.filter(row => row.conflict !== 'duplicate' &&
     (choices[row.id] === 'replace' || replacedMains.has(row.id))).length
@@ -49,7 +52,7 @@ function ConflictFiles({ data, choices, onChoice, replacedMains = new Set<number
           <SupplementPictures key={version ?? 'draft'} batchId={data.batch_id} version={version} original={old} uploaded={row} />}
         {row.conflict === 'conflict' && (onChoice ? <label className="mt-3 block text-sm">冲突处理
           <select className="field mt-1" value={choices[row.id] ?? ''} onChange={event => onChoice(row.id, event.target.value as ConflictChoice | '')}>
-            <option value="">请选择</option>{Object.entries(choiceNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+            <option value="">请选择</option>{Object.entries(choiceNames).filter(([value]) => canReplace || value !== 'replace').map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
         </label> : <p className="mt-2 text-sm text-slate-600">{choiceNames[choices[row.id]] ?? '未选择处理方式'}</p>)}
       </section>
     })}
@@ -57,6 +60,8 @@ function ConflictFiles({ data, choices, onChoice, replacedMains = new Set<number
 }
 
 export function SupplementWorkspace({ data }: { data: OperationData }) {
+  const available = useFeatureVisibility()
+  const editable = data.editable && available('postop.supplement')
   const id = data.batch_id
   const [params] = useSearchParams()
   const navigate = useNavigate()
@@ -65,7 +70,7 @@ export function SupplementWorkspace({ data }: { data: OperationData }) {
   const [choices, setChoices] = useState<Record<number, ConflictChoice>>(() => Object.fromEntries(data.conflicts.flatMap(row => row.choice ? [[row.id, row.choice]] : [])))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const ready = !!data.conflicts.length && data.conflicts.every(row => row.conflict && (row.conflict !== 'conflict' || choices[row.id]))
+  const ready = (available('postop.replace') || !Object.values(choices).includes('replace')) && !!data.conflicts.length && data.conflicts.every(row => row.conflict && (row.conflict !== 'conflict' || choices[row.id]))
   const replace = Number(params.get('replace'))
   const action = async () => {
     if (busy || !ready) return
@@ -93,7 +98,7 @@ export function SupplementWorkspace({ data }: { data: OperationData }) {
     <div className="flex items-center justify-between gap-3"><h1 className="text-2xl font-semibold">核对补充文件</h1>
       <Link className={linkClass} to={`/batches/${id}`}>返回批次详情</Link></div>
     <p className="text-sm text-slate-600">{data.before.project.project_code} · {data.before.project.project_name}</p>
-    <ConflictFiles data={data} choices={choices} onChoice={data.editable ? (id, choice) => setChoices(current => {
+    <ConflictFiles data={data} choices={choices} onChoice={editable ? (id, choice) => setChoices(current => {
       const values = { ...current }
       if (choice) values[id] = choice
       else delete values[id]
@@ -101,7 +106,7 @@ export function SupplementWorkspace({ data }: { data: OperationData }) {
     }) : undefined} />
     {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     {data.editable && <div className="flex gap-2">
-      <Button disabled={!ready || busy} onClick={() => void action()}>确认文件并继续核对</Button>
+      {editable ? <Button disabled={!ready || busy} onClick={() => void action()}>确认文件并继续核对</Button> : <UnderConstruction />}
       {!!batch.data && <TerminateBatchButton id={id} disabled={busy} onTerminated={() => navigate(`/batches/${id}`)} />}
     </div>}
   </div></Panel>
@@ -111,6 +116,8 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
   data: OperationData; products: ReviewProduct[]; editable: boolean; busy: boolean; preferredProduct: number | null; version: string | null
   save: (input: OperationInput) => Promise<void>; onDirty: (dirty: boolean) => void
 }) {
+  const available = useFeatureVisibility()
+  const canReplace = available('postop.replace')
   const [choices, setChoices] = useState<OperationInput>(data.params)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
@@ -149,8 +156,8 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
               choose({ products: [...assignments.filter(row => row.id !== product.id), ...(value ? [{ id: product.id, existing_product_id: value === 'new' ? null : Number(value) }] : [])] })
             }}>
               <option value="">请选择</option><option value="new">作为新增商品</option>
-              {oldProducts.filter(row => row.status === 'active' && row.kind === product.kind).map(row =>
-                <option key={row.id} value={row.id} disabled={assignments.some(choice => choice.id !== product.id && choice.existing_product_id === row.id)}>{row.id === preferredProduct ? '入口商品 · ' : ''}替换 {row.product_code} {row.display_name}</option>)}
+              {oldProducts.filter(row => row.status === 'active' && row.kind === product.kind && (canReplace || row.id === assignment?.existing_product_id)).map(row =>
+                <option key={row.id} value={row.id} disabled={!canReplace || assignments.some(choice => choice.id !== product.id && choice.existing_product_id === row.id)}>{row.id === preferredProduct ? '入口商品 · ' : ''}替换 {row.product_code} {row.display_name}</option>)}
             </select>
           </label>
         })}

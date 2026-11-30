@@ -72,6 +72,7 @@ export interface RecoveryReport extends RecoveryDifference {
   blocked?: { project_id: number; reason: string }[]
   stage_dir?: string
   inventory?: Record<string, { count: number }>
+  feature_controls?: { binding_verified: boolean; staged_revision: number; current_revision: number | null; different: number | null }
   source_revision?: string
   revision?: string
   difference?: RecoveryDifference | null

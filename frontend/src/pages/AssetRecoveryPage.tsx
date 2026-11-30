@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { useState } from 'react'
 import { Link } from 'react-router'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -40,7 +41,7 @@ const linkClass = 'text-sm font-medium text-blue-700 underline underline-offset-
 const active = (run: RecoveryRun) => run.status === 'queued' || run.status === 'running'
 const runLabel = (run: RecoveryRun) => run.progress?.phase === 'partial' ? taskStates.partial : taskStates[run.status] ?? run.status
 const hasReport = (run?: RecoveryRun) => run?.status === 'done' || run?.status === 'partial'
-const canApply = (item: RecoveryItem) => item.kind === 'missing' || item.kind === 'incomplete' || item.kind === 'newer'
+const isRecoverable = (item: RecoveryItem) => item.kind === 'missing' || item.kind === 'incomplete' || item.kind === 'newer'
 const message = (error: Error) => error.message || '操作失败，请稍后重试'
 const time = (value?: string | null) => value ? new Date(/Z|[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z')
   .toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '未检测'
@@ -91,6 +92,7 @@ function Differences({ report }: { report: RecoveryDifference }) {
 function BackupList({ backups, state, busy, onStage }: {
   backups?: RecoveryBackup[]; state?: string; busy: boolean; onStage: (backup: RecoveryBackup) => void
 }) {
+  const available = useFeatureVisibility()
   if (!backups?.length) return <p className="text-sm text-slate-600">{state === 'checked'
     ? '本轮没有发现备份归档。' : '备份状态暂时无法确认，请检查系统账号对 NAS 备份区的读取权限。'}</p>
   const preferred = backups.find(row => row.validation === 'manifest_checked')
@@ -101,8 +103,8 @@ function BackupList({ backups, state, busy, onStage }: {
       <td className="whitespace-nowrap">{formatBytes(row.size)}</td>
       <td>{row.app_version ? `工作台 ${row.app_version} · ` : row.format ? `格式 ${row.format} · ` : ''}
         {backupStates[row.validation] ?? row.validation}</td>
-      <td><Button primary={false} disabled={busy || row.validation === 'invalid' || row.validation === 'empty'}
-        onClick={() => onStage(row)}>选择备份</Button></td>
+      <td>{available('recovery.stage', false) && <Button primary={false} disabled={busy || row.validation === 'invalid' || row.validation === 'empty'}
+        onClick={() => onStage(row)}>选择备份</Button>}</td>
     </tr>)}</tbody>
   </Table>
 }
@@ -113,6 +115,11 @@ function Outcome({ report }: { report: RecoveryReport }) {
       <p className="text-sm">已暂存到 <code className="break-all">{report.stage_dir}</code></p>
       <p className="text-sm text-slate-600">数据库迁移 {report.source_revision} → {report.revision}。
         校验下方差异后，按部署恢复手册停止目标工作台并切换数据目录，保留切换前的配置和数据库用于回滚。</p>
+      {report.feature_controls && <p className="text-sm text-slate-600">
+        功能开关修订 {report.feature_controls.current_revision ?? '当前库未核验'} → {report.feature_controls.staged_revision}
+        {report.feature_controls.different !== null && ` · ${report.feature_controls.different} 项设置差异`}
+        {report.feature_controls.binding_verified ? ' · 负责人绑定已核验' : ' · 接管前需核对负责人绑定'}
+      </p>}
       {report.inventory && <Metrics values={[
         ['项目', report.inventory.projects?.count], ['商品', report.inventory.products?.count],
         ['文件', report.inventory.files?.count], ['短链接', report.inventory.links?.count],
@@ -128,6 +135,8 @@ function Outcome({ report }: { report: RecoveryReport }) {
 }
 
 function DerivedData({ busy }: { busy: boolean }) {
+  const available = useFeatureVisibility()
+  const rebuild = available('ops.vector_rebuild', false)
   const cache = useQueryClient()
   const [price, setPrice] = useState('')
   const indexes = useQuery({ queryKey: ['vector-indexes'], queryFn: getIndexes, refetchInterval: query =>
@@ -166,13 +175,13 @@ function DerivedData({ busy }: { busy: boolean }) {
       <p className="text-slate-600">预计输入词元 {tokens?.toLocaleString('zh-CN') ?? '暂无用量样本'} · 预估费用 {estimate}</p>
     </div>}
     <div className="flex flex-wrap items-center gap-3">
-      <Button primary={false} loading={vector.isPending} disabled={busy || !formal || formal.running || !!formal.model_issue || formal.verified}
-        onClick={() => vector.mutate(undefined)}>补齐正式检索索引</Button>
-      <Button primary={false} loading={images.isPending} disabled={busy || !thumbnails.data?.missing || !!thumbnails.data.running}
-        onClick={() => images.mutate()}>重建缺失缩略图</Button>
+      {rebuild && <Button primary={false} loading={vector.isPending} disabled={busy || !formal || formal.running || !!formal.model_issue || formal.verified}
+        onClick={() => vector.mutate(undefined)}>补齐正式检索索引</Button>}
+      {available('ops.thumbnail_rebuild', false) && <Button primary={false} loading={images.isPending} disabled={busy || !thumbnails.data?.missing || !!thumbnails.data.running}
+        onClick={() => images.mutate()}>重建缺失缩略图</Button>}
       <Link className={linkClass} to="/settings">向量模型与候选索引</Link>
     </div>
-    {!!formal?.retry_product_ids?.length && <details>
+    {rebuild && !!formal?.retry_product_ids?.length && <details>
       <summary className="cursor-pointer text-sm">单独重试失败商品</summary>
       <div className="mt-2 flex max-h-32 flex-wrap gap-2 overflow-auto">{formal.retry_product_ids.map(id =>
         <Button key={id} primary={false} disabled={busy || vector.isPending || formal.running || !!formal.model_issue}
@@ -185,6 +194,10 @@ function DerivedData({ busy }: { busy: boolean }) {
 }
 
 export function AssetRecoveryPage() {
+  const available = useFeatureVisibility()
+  const canScan = available('recovery.scan', false)
+  const canApply = available('recovery.apply', false)
+  const canStage = available('recovery.stage', false)
   const cache = useQueryClient()
   const [selection, select] = useState<number>()
   const [confirmation, confirm] = useState<{ action: 'apply'; id: number; count: number } | { action: 'stage'; name: string }>()
@@ -208,7 +221,7 @@ export function AssetRecoveryPage() {
     },
   })
   const busy = work.isPending || !!status.data?.runs.some(active)
-  const recoverable = detail.data?.items?.filter(canApply).length ?? 0
+  const recoverable = detail.data?.items?.filter(isRecoverable).length ?? 0
   const lastApply = status.data?.runs.find(run => run.action === 'apply' && run.finished_at)
   const lastScan = status.data?.runs.find(run => run.action === 'scan' && run.finished_at)
   const state = status.data
@@ -232,9 +245,10 @@ export function AssetRecoveryPage() {
         </p>
         {(state.catalog_state === 'empty_unconfirmed' || state.catalog_state === 'needs_scan') &&
           <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">新环境可先检测 NAS 备份，优先核验最近有效的备份。备份较早或无法使用时，再扫描正式档案补齐历史资产。</p>}
+        {!canScan && !canApply && !canStage && <UnderConstruction>仍可检测资产状态和查看恢复记录</UnderConstruction>}
         <div className="flex flex-wrap gap-3">
           <Button disabled={busy} onClick={() => work.mutate({ action: 'detect' })}>{actions.detect}</Button>
-          <Button primary={false} disabled={busy} onClick={() => work.mutate({ action: 'scan' })}>{actions.scan}</Button>
+          {canScan && <Button primary={false} disabled={busy} onClick={() => work.mutate({ action: 'scan' })}>{actions.scan}</Button>}
           <Link className={linkClass + ' self-center'} to="/admin/nas-settings">设置 NAS 恢复账号</Link>
         </div>
         {detected.isError && <ErrorState retry={() => void detected.refetch()}>{message(detected.error)}</ErrorState>}
@@ -265,11 +279,11 @@ export function AssetRecoveryPage() {
         {hasReport(current) && detail.error && <ErrorState retry={() => void detail.refetch()}>{message(detail.error)}</ErrorState>}
         {detail.data && current.action !== 'detect' && <Outcome key={current.id} report={detail.data} />}
         {detail.data && current.action === 'detect' && <p className="text-sm">备份候选 {detail.data.backups?.length ?? '未检测'} 个。</p>}
-        {current.action === 'scan' && recoverable > 0 && <Button disabled={busy}
+        {current.action === 'scan' && recoverable > 0 && canApply && <Button disabled={busy}
           onClick={() => confirm({ action: 'apply', id: current.id, count: recoverable })}>执行 {recoverable} 个项目的恢复计划</Button>}
       </section>}
     </Panel>}
-    {confirmation && <Panel className="space-y-3 border-amber-200 bg-amber-50">
+    {confirmation && (confirmation.action === 'apply' ? canApply : canStage) && <Panel className="space-y-3 border-amber-200 bg-amber-50">
       <h2 className="text-lg font-semibold">{confirmation.action === 'apply' ? '确认恢复项目' : '确认核验并暂存备份'}</h2>
       <p className="break-words text-sm">{confirmation.action === 'apply'
         ? `核验正式发布凭据、档案、文件和必要向量后，按项目更新本地卡片柜。计划包含 ${confirmation.count} 个项目。替代原环境时，请先停止旧工作台对同一 NAS 的业务写入。`

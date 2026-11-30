@@ -1,4 +1,5 @@
 import { Button, Panel } from '../ui'
+import { UnderConstruction, useFeatureVisibility } from '../FeatureVisibility'
 import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
@@ -21,6 +22,8 @@ export function PurgeList({ preview }: { preview: Omit<PurgePreview, 'confirmati
 }
 
 export function OperationExecution({ batchId, kind, projectId }: { batchId: number; kind: OperationKind; projectId?: number | null }) {
+  const available = useFeatureVisibility()
+  const purgePaused = kind === 'purge' && !available('postop.purge', false)
   const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -29,6 +32,7 @@ export function OperationExecution({ batchId, kind, projectId }: { batchId: numb
   const execution = useQuery({ queryKey: key, queryFn: () => getExecution(batchId), retry: false,
     refetchInterval: result => {
       const value = result.state.data
+      if (kind === 'purge' && value?.status === '入库中' && !value.can_resume) return 5000
       return value && !value.can_resume && !value.error && !['已入库', '已完成', 'done', 'published'].includes(value.status) ? 1600 : false
     } })
   const run = async () => {
@@ -48,10 +52,11 @@ export function OperationExecution({ batchId, kind, projectId }: { batchId: numb
     <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-xl font-semibold">操作执行进度</h2>
       {projectId && <Link to={`/projects/${projectId}/operations`} className="text-sm text-blue-700 underline">返回资产操作</Link>}</div>
     <p role="status">{value.status} · {value.step_name || `第 ${value.step} 步`}</p>
-    {value.error && <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">{value.error}</p>}
+    {purgePaused && ['入库中', '入库异常'].includes(value.status) && <UnderConstruction>仍可查看物理删除清单和进度</UnderConstruction>}
+    {value.error && !purgePaused && <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">{value.error}</p>}
     {kind === 'purge' && !!value.purge_files?.length && <PurgeList preview={value} />}
     {error && <p role="alert" className="text-sm text-red-900">{error}</p>}
-    {value.can_resume && (kind === 'purge' ? <div className="space-y-3">
+    {value.can_resume && !purgePaused && (kind === 'purge' ? <div className="space-y-3">
       <label className="block text-sm">再次输入编号 <strong>{value.confirmation_code}</strong> 确认执行
         <input className="field mt-2 max-w-sm" value={code} onChange={event => setCode(event.target.value)} autoComplete="off" /></label>
       <Button disabled={busy || !value.confirmation_code || code.trim() !== value.confirmation_code} onClick={() => void run()}>确认执行物理删除</Button>

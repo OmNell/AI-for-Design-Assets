@@ -1,6 +1,6 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码为 V1.1.10，Windows 候选包的默认构建标识为 `v1.1.10-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1110--2026-11-29)
+当前源码为 V1.1.11，Windows 候选包的默认构建标识为 `v1.1.11-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1111--2026-11-30)
 
 ## 部署前准备
 
@@ -29,7 +29,7 @@
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.10-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.11-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -70,7 +70,9 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.10 会升级 SQLite 到 `0024_project_company_fk`。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
+V1.1.11 沿用 Alembic 头版本 `0024_project_company_fk`，使用既有 SQLite 设置表存储功能开关。从 V1.1.10 升级时，按下文备份数据并绑定开关负责人。
+
+从 V1.1.9 等更早版本升级时，迁移会将 SQLite 更新到 `0024_project_company_fk`。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
 
 1. 使用新的已验证解压目录运行 `deploy/upgrade.ps1 -Package <路径> -PackageSha256 <批准值>`。确认管理的安装状态和当前版本。
 2. 在维护窗口通知业务暂停访问，确认没有额外放行 8080 的防火墙规则、GPO 或代理。脚本准备新虚拟环境，停止旧服务、核验进程退出并暂停托管防火墙规则，生成与恢复工具兼容的升级前快照，再迁移数据库和切换 NSSM 路径。回环检查成功后恢复原来的托管规则状态。旧版本保存在 `releases/`。核对 `logs/upgrades.log`、原数据和链接。
@@ -78,6 +80,14 @@ V1.1.10 会升级 SQLite 到 `0024_project_company_fk`。在停止旧服务并�
 4. `0011–0020` 的老库迁移先在隔离副本执行。由开发环境或手工服务迁入时，先按照下节备份恢复步骤放入受管安装，核对配置、状态和 ACL，由 IT 决定切换窗口。
 
 默认卸载只处理托管服务、应用和自己的防火墙规则。运行 `deploy/uninstall.ps1` 时会要求确认。保留数据、配置、密钥、日志、备份和 NAS 文件。若需要彻底清理本机数据，由 IT 另行确认及保留可恢复备份。
+
+## 功能开关上线与恢复
+
+在受保护的运行配置 `config.yaml` 中填写 `feature_control.user_id` 和 `feature_control.username`。数值 ID 与登录名取自现有工作台中的王成源账号记录。账号须已登记、启用并具有管理员角色。重启后，由王成源登录「管理 → 功能开关」，核验其他账号的访问结果。通用角色表的权限变更无法转交功能开关管理权。
+
+首次接入旧数据库时，开关按开启状态运行。涉及登录、终审、备份或删除的现场验收应使用隔离环境和已授权的测试批次。退回早于功能开关的版本前，逐项核对依然暂停的业务，避免回退引起业务重新开放。
+
+暂存备份时，`restore-report.json` 记录当时能够读取的当前修订、暂存修订与逐项差异。接管前核对暂存库中的绑定账号以及暂停项，由王成源在隔离工作台复核并保存所选状态，再按数据恢复流程切换。如果原库不可读，以暂存库状态和已确认的运维记录逐项核对。绑定缺失或账号无法登录时，先在受保护的部署配置中按用户表修正账号绑定，再重启核验。
 
 ## 数据恢复
 

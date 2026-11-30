@@ -1,3 +1,4 @@
+import { useFeatureVisibility } from '../FeatureVisibility'
 import { nasPreviewUrl, type NasEntry } from '../../api/nasBrowser'
 import { formatBytes } from '../../lib/terms'
 import { FileIcon, FileThumbnail, Table } from '../ui'
@@ -14,6 +15,7 @@ interface Props {
 }
 
 export function NasFileList({ entries, selected, view, onSelect, onOpen }: Props) {
+  const available = useFeatureVisibility()
   const choose = (item: NasEntry) => onSelect(item.path)
   const open = (item: NasEntry) => { if (item.is_dir) onOpen(item.path) }
   if (view === 'grid') return <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9rem),1fr))] gap-3 p-3">
@@ -21,7 +23,7 @@ export function NasFileList({ entries, selected, view, onSelect, onOpen }: Props
       className={'min-w-0 rounded-lg border p-2 text-left ' + (selected === item.path ? 'border-blue-300 bg-blue-50' : 'border-slate-200')}
       aria-pressed={selected === item.path} onClick={() => choose(item)} onDoubleClick={() => open(item)}>
       {item.is_dir ? <div className="grid aspect-[4/3] place-items-center rounded-md bg-blue-50"><FileIcon folder /></div> :
-        <FileThumbnail name={item.name} src={item.kind === 'image' ? nasPreviewUrl(item.path, 300) : undefined} />}
+        <FileThumbnail name={item.name} src={item.kind === 'image' && available('nas.preview') ? nasPreviewUrl(item.path, 300) : undefined} />}
       <span className="mt-2 block break-all font-medium">{item.name}</span>
       <span className="text-xs text-slate-500">{item.is_dir ? '文件夹' : formatBytes(item.size)}</span>
     </button>)}

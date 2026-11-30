@@ -99,6 +99,7 @@ class BatchResponse(BaseModel):
     owner_id: int | None = None
     uploader_id: int | None = None
     recommended_path: str | None = None
+    pause_reason: str | None = None
     tag_labels: dict[str, str] = Field(default_factory=dict)
     ai_progress: AiProgress = Field(default_factory=lambda: AiProgress())
     products: list[BatchProductResponse] = Field(default_factory=list)

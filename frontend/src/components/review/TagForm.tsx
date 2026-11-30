@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../FeatureVisibility'
 import { Button } from '../ui'
 import { Link } from 'react-router'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -117,19 +118,23 @@ export interface TagFormProps {
 }
 
 export function TagForm({ batchId, product, fields, items, editable, busy, onChange, onRetry, onRemove, descriptionHref, relationDraft, onRelationDraft, onConfirmRelations }: TagFormProps) {
+  const available = useFeatureVisibility()
+  const tagEditable = editable && available('review.edit')
+  const relationsEditable = editable && available('review.relations')
+  const descriptionEditable = editable && available('ai.pre_description')
   const recommended = new Map(product.relation_items.map(item => [item.batch_product_id, item.source]))
   const saved = product.relation_items.map(item => item.batch_product_id)
   const descriptionNeeded = product.pre_description_state === 'missing' || product.pre_description_state === 'reconfirm'
-  const canRetry = editable && !descriptionNeeded && !busy
+  const canRetry = editable && available('ai.retry') && !descriptionNeeded && !busy
   const changed = saved.length !== relationDraft.length || saved.some(value => !relationDraft.includes(value))
   return <div className="space-y-3">
     <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="truncate text-lg font-semibold" title={product.file_name}>{product.display_name}</h2>
       <p className="mt-1 text-xs text-slate-500">{product.kind === 'set' ? '套装' : '单品'} · {product.file_name}</p></div>
-      {editable && <button type="button" disabled={busy} className="shrink-0 text-xs text-red-800 underline underline-offset-4 disabled:opacity-50" onClick={onRemove}>移除这张图</button>}</div>
-    {(product.pre_description || editable && descriptionHref) && <div className="rounded-xl bg-slate-50 p-3 text-sm">
+      {editable && available('review.remove_image') && <button type="button" disabled={busy} className="shrink-0 text-xs text-red-800 underline underline-offset-4 disabled:opacity-50" onClick={onRemove}>移除这张图</button>}</div>
+    {(product.pre_description || descriptionEditable && descriptionHref) && <div className="rounded-xl bg-slate-50 p-3 text-sm">
       <h3 className="font-medium">上传人对商品的原始描述</h3>
       <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{product.pre_description || '未填写'}</p>
-      {editable && descriptionHref && product.ai_status !== 'pending' && <Link to={descriptionHref} className="mt-2 inline-block text-blue-700 underline">
+      {descriptionEditable && descriptionHref && product.ai_status !== 'pending' && <Link to={descriptionHref} className="mt-2 inline-block text-blue-700 underline">
         {product.pre_description_state === 'reconfirm' ? '重新确认主图描述' : product.pre_description ? '编辑主图预描述' : '填写主图预描述'}
       </Link>}
     </div>}
@@ -142,10 +147,10 @@ export function TagForm({ batchId, product, fields, items, editable, busy, onCha
       {canRetry && <div className="mt-2"><Button onClick={onRetry}>重新打标</Button></div>}</div>}
     {product.flags.includes('multi_object') && <div className="flex items-center justify-between gap-3 rounded-xl bg-amber-100/75 p-3 text-xs text-amber-900 ring-1 ring-amber-500/50">
       <p>这张单品图里识别出多个商品，请核对标签是否对应同一件商品。</p>
-      {editable && <button type="button" className="shrink-0 rounded-full bg-amber-700 px-3 py-1 text-white hover:bg-amber-800" onClick={() => onChange({ resolve_flags: ['multi_object'] }, true)}>已核对，无需修改</button>}</div>}
+      {tagEditable && <button type="button" className="shrink-0 rounded-full bg-amber-700 px-3 py-1 text-white hover:bg-amber-800" onClick={() => onChange({ resolve_flags: ['multi_object'] }, true)}>已核对，无需修改</button>}</div>}
     {product.flags.includes('description_conflict') && <div className="rounded-xl bg-amber-100/75 p-3 text-sm text-amber-900">
       <p>人工描述与视觉识别存在差异，建议核对。</p>
-      {editable && <Button primary={false} className="mt-2" disabled={busy || !product.visual_ai_succeeded}
+      {tagEditable && <Button primary={false} className="mt-2" disabled={busy || !product.visual_ai_succeeded}
         onClick={() => onChange({ resolve_flags: ['description_conflict'] }, true)}>确认已核对差异</Button>}</div>}
     {product.ai_raw_result && <details className="rounded-xl bg-slate-50 p-3 text-sm">
       <summary className="cursor-pointer">{product.visual_ai_succeeded ? 'AI 原始识别结果' : '上一版 AI 原始识别结果'}</summary>
@@ -153,20 +158,21 @@ export function TagForm({ batchId, product, fields, items, editable, busy, onCha
     </details>}
     {canRetry && product.ai_status === 'awaiting_description' && <Button onClick={onRetry}>识别这张图</Button>}
     {canRetry && product.ai_status === 'done' && product.visual_ai_succeeded && <button type="button" disabled={busy} className="text-xs text-blue-700 underline underline-offset-4 disabled:opacity-50" onClick={onRetry}>重新打标（不覆盖人工改过的字段）</button>}
-    {fields.map(field => <FieldEditor key={`${product.id}:${field.key}`} batchId={batchId} field={field} tag={product.tags[field.key]} canConfirm={product.visual_ai_succeeded && product.ai_status === 'done'} editable={editable} onChange={onChange} />)}
-    <FreeText key={product.id} product={product} editable={editable} onChange={onChange} />
+    {fields.map(field => <FieldEditor key={`${product.id}:${field.key}`} batchId={batchId} field={field} tag={product.tags[field.key]} canConfirm={product.visual_ai_succeeded && product.ai_status === 'done'} editable={tagEditable} onChange={onChange} />)}
+    <FreeText key={product.id} product={product} editable={tagEditable} onChange={onChange} />
     {product.kind === 'set' && <fieldset data-testid="relations" className={`rounded-xl p-3 ${product.relation_confirmed && !changed ? 'bg-slate-50' : 'bg-amber-100/75 ring-1 ring-amber-500/50'}`}>
       <legend className="float-left mb-2 text-sm font-medium">包含的单品</legend>
       <p className="clear-both text-xs text-slate-600">{product.flags.includes('relation_recheck') ? '批次里追加了新的单品，请复核后重新确认。' :
         product.flags.includes('empty_relation') ? 'AI 没有推荐任何单品，请勾选后确认；确实不包含也要点确认。' :
         product.relation_confirmed ? changed ? '勾选有改动，尚未确认。' : product.relation_confirm_kind === 'confirmed_empty' ? '已确认无关联单品。' : '关系已确认。' : 'AI 推荐的已勾选，请核对后确认。'}</p>
       <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">{items.map(item => <label key={item.id} className="flex min-w-0 items-center gap-2 text-sm">
-        <input type="checkbox" disabled={!editable} checked={relationDraft.includes(item.id)}
+        <input type="checkbox" disabled={!relationsEditable} checked={relationDraft.includes(item.id)}
           onChange={event => onRelationDraft(event.target.checked ? [...relationDraft, item.id] : relationDraft.filter(value => value !== item.id))} />
         <span className="truncate" title={item.display_name}>{item.display_name}</span>
         {recommended.get(item.id) === 'ai' && <span className="shrink-0 text-[10px] text-slate-400">AI</span>}</label>)}
         {!items.length && <p className="col-span-2 text-xs text-slate-500">本批次没有单品主图。</p>}</div>
-      {editable && <div className="mt-3"><Button disabled={busy || !product.visual_ai_succeeded || product.ai_status !== 'done' || (product.relation_confirmed && !changed)} onClick={onConfirmRelations}>{relationDraft.length ? '确认关系' : '确认无关联单品'}</Button></div>}
+      {editable && !relationsEditable && <UnderConstruction>仍可查看套装关系</UnderConstruction>}
+      {relationsEditable && <div className="mt-3"><Button disabled={busy || !product.visual_ai_succeeded || product.ai_status !== 'done' || (product.relation_confirmed && !changed)} onClick={onConfirmRelations}>{relationDraft.length ? '确认关系' : '确认无关联单品'}</Button></div>}
     </fieldset>}
   </div>
 }

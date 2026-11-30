@@ -1,10 +1,12 @@
+import { useFeatureVisibility } from './FeatureVisibility'
 import { Button } from './ui'
 import { useRef, useState } from 'react'
 
 export function CopyLink({ url, label = '复制永久链接' }: { url: string | null; label?: string }) {
+  const available = useFeatureVisibility()
   const [status, setStatus] = useState('')
   const field = useRef<HTMLInputElement>(null)
-  if (!url) return null
+  if (!url || !available('catalog.permanent_links')) return null
   const copy = async () => {
     try {
       if (navigator.clipboard) await navigator.clipboard.writeText(url)

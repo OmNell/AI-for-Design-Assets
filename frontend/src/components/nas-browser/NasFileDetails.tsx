@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../FeatureVisibility'
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getNasInfo, getNasPreview, nasDownloadUrl } from '../../api/nasBrowser'
@@ -36,6 +37,7 @@ function DownloadLink({ path }: { path: string }) {
 }
 
 export function NasFileDetails({ root, path, onClose, onOpen }: { root: string; path: string; onClose: () => void; onOpen: (path: string) => void }) {
+  const available = useFeatureVisibility()
   const info = useQuery({ queryKey: ['nas-browser', path, 'info'], queryFn: ({ signal }) => getNasInfo(path, signal) })
   const [copyStatus, setCopyStatus] = useState('')
   const item = info.data
@@ -48,8 +50,8 @@ export function NasFileDetails({ root, path, onClose, onOpen }: { root: string; 
     {info.isPending ? <LoadingState /> : info.isError ? <ErrorState retry={() => void info.refetch()}>{info.error.message}</ErrorState> : item && <div className="space-y-3">
       <h3 className="break-all font-semibold">{item.name}</h3>
       {!item.is_dir && <Badge>{item.catalog_status === 'unverified' ? '入库身份未核验' : '未纳入资产库'}</Badge>}
-      {item.kind === 'image' ? <ImagePreview key={path + item.modified_at} path={path} name={item.name} /> :
-        !item.is_dir && <p className="text-sm text-slate-500">此格式可下载后查看</p>}
+      {item.kind === 'image' ? available('nas.preview') ? <ImagePreview key={path + item.modified_at} path={path} name={item.name} /> : <UnderConstruction>预览功能</UnderConstruction> :
+        !item.is_dir && available('nas.download') && <p className="text-sm text-slate-500">此格式可下载后查看</p>}
       <dl className="space-y-1 text-sm">
         <div><dt className="font-medium">类型</dt><dd>{nasType(item)}</dd></div>
         {!item.is_dir && <div><dt className="font-medium">大小</dt><dd>{formatBytes(item.size)}</dd></div>}
@@ -58,7 +60,7 @@ export function NasFileDetails({ root, path, onClose, onOpen }: { root: string; 
       </dl>
       <div className="flex flex-wrap gap-2">
         {item.is_dir ? <Button onClick={() => onOpen(item.path)}>打开目录</Button> :
-          <DownloadLink key={item.path} path={item.path} />}
+          available('nas.download') && <DownloadLink key={item.path} path={item.path} />}
         <Button primary={false} onClick={() => void copy()}>复制路径</Button>
       </div>
       {copyStatus && <p role="status" className="text-sm text-slate-600">{copyStatus}</p>}

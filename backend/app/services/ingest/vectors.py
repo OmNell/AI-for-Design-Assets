@@ -162,7 +162,8 @@ def store_vector(session: Session, model: Model, product_id: int, vector: list[f
 
 
 def generate(ai: AiService, batch_id: int | None, model: Model, inputs: dict[int, str],
-             fence: Callable[[Session, int, str], bool] | None = None, *, allow_partial: bool = False) -> int:
+             fence: Callable[[Session, int, str], bool] | None = None, *, allow_partial: bool = False,
+             feature: str = "embedding.required") -> int:
     client = None
     failures = 0
     for product_id, text in inputs.items():
@@ -176,6 +177,7 @@ def generate(ai: AiService, batch_id: int | None, model: Model, inputs: dict[int
             row = session.get(ProductEmbedding, key)
             if _valid(row, digest, dimension_for(session, model)):
                 continue
+            ai.auth.features.checkpoint(session, feature)
             if row is None:
                 row = ProductEmbedding(product_id=product_id, model_id=model.name, model_version=model.version,
                                        index_generation=model.generation, text_hash=digest, state="building")

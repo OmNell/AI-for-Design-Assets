@@ -18,7 +18,7 @@ export async function requestResponse(path: string, options: RequestInit = {}): 
     const message = code === 'nas_session_expired' ? 'NAS 连接已超时，请重新登录' :
       'message' in body && typeof body.message === 'string' ? body.message : '请求未能完成，请稍后重试'
     if (response.status === 401) useAuthStore.getState().clear(path === '/api/auth/login' ? '' : message)
-    throw new ApiError(response.status, code, message, 'detail' in body ? body.detail : null)
+    throw new ApiError(response.status, code, code === 'feature_disabled' ? `正在建设中 · ${message}` : message, 'detail' in body ? body.detail : null)
   }
   return response
 }

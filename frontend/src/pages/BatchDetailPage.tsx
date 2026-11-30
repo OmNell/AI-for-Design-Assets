@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { Button, Card, Panel } from '../components/ui'
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
@@ -28,6 +29,7 @@ function Product({ product, batch }: { product: BatchProduct; batch: Batch }) {
 }
 
 export function BatchDetailPage() {
+  const available = useFeatureVisibility()
   const id = Number(useParams().id)
   const [params] = useSearchParams()
   const replace = Number(params.get('replace')) || null
@@ -65,13 +67,14 @@ export function BatchDetailPage() {
     <p className="text-sm text-emerald-800">{kind ? `${operationLabels[kind]} · ` : ''}{value.status}</p>
     {kind && value.project_id && <Link to={`/projects/${value.project_id}/operations`} className="mt-3 inline-block text-sm text-blue-700 underline">查看正式资产与操作</Link>}
     {!light && <p className="mt-4 break-all text-sm">推荐位置：{value.recommended_path || '位置待定'}</p>}
-    {value.status === 'AI 处理中' && <p role="status" className="mt-4 text-sm text-slate-500">正在按单品、套装的顺序处理，请稍候…</p>}
+    {value.status === 'AI 处理中' && value.pause_reason && <UnderConstruction>{value.pause_reason}</UnderConstruction>}
+    {value.status === 'AI 处理中' && !value.pause_reason && <p role="status" className="mt-4 text-sm text-slate-500">{value.pause_reason ?? '正在按单品、套装的顺序处理，请稍候…'}</p>}
     {error && <p role="alert" className="mt-4 text-red-800">{error}</p>}
     <div className="mt-6 flex flex-wrap gap-4">{value.status === '已暂存' && canOperate && (kind ? <Link to={`/batches/${id}/operation${suffix}`} className="self-center text-blue-700 underline">{kind === 'supplement' ? '核对补充文件' : '编辑操作草稿'}</Link>
       : <Link to={'/batches/' + id + '/pre-descriptions'} className="ui-button ui-primary">填写主图预描述</Link>)}
       {!light && canOperate && (pending || value.status === 'AI 处理失败') && <Link to={'/batches/' + id + '/pre-descriptions' + suffix}
         className="self-center text-blue-700 underline">查看或修改主图预描述</Link>}
-      {!light && ['AI 处理中', 'AI 处理失败', '待核对'].includes(value.status) && (value.status === '待核对' ? user?.id === value.owner_id : canRetry) && <Button disabled={busy} onClick={() => void act(() => retryAi(id))}>重试整批 AI</Button>}
+      {available('ai.retry') && !light && ['AI 处理中', 'AI 处理失败', '待核对'].includes(value.status) && (value.status === '待核对' ? user?.id === value.owner_id : canRetry) && <Button disabled={busy} onClick={() => void act(() => retryAi(id))}>重试整批 AI</Button>}
       {['上传中', '上传中断', '已暂存', 'AI 处理中', 'AI 处理失败', '待核对', '已驳回', '待初审', '待终审'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <TerminateBatchButton id={id} disabled={busy} onTerminated={result => {
         query.setQueryData(['batch', id], result)
         void query.invalidateQueries({ queryKey: ['batches'] })

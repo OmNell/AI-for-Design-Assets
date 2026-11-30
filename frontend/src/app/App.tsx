@@ -6,6 +6,8 @@ import { ApiError } from '../api/client'
 import { getHealth } from '../api/health'
 import { useAuthStore } from '../stores/auth'
 import { Shell } from './Shell'
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
+import { Panel } from '../components/ui'
 import { LoginPage } from '../pages/LoginPage'
 import { HomePage, TodosPage } from '../pages/HomePage'
 import { UploadPage } from '../pages/UploadPage'
@@ -30,6 +32,7 @@ import { OperationPage } from '../pages/OperationPage'
 import { safeLoginReturn, canAccess, navigation, type NavigationItem } from './navigation'
 
 
+const FeatureFlagsPage = lazy(() => import('../pages/FeatureFlagsPage').then(module => ({ default: module.FeatureFlagsPage })))
 const NasSettingsPage = lazy(() => import('../pages/NasSettingsPage').then(module => ({ default: module.NasSettingsPage })))
 const MaintenancePage = lazy(() => import('../pages/MaintenancePage').then(module => ({ default: module.MaintenancePage })))
 const AssetRecoveryPage = lazy(() => import('../pages/AssetRecoveryPage').then(module => ({ default: module.AssetRecoveryPage })))
@@ -45,6 +48,17 @@ function Guard() {
 function RoleGuard({ item, children }: { item: NavigationItem; children: React.ReactNode }) {
   const user = useAuthStore(state => state.user)!
   return canAccess(user.roles, item) ? children : <PlaceholderPage title="当前账号无权访问此页面" />
+}
+function FeaturePage({ feature, children }: { feature: string; children: React.ReactNode }) {
+  const available = useFeatureVisibility()
+  return available(feature) ? children : <Panel><UnderConstruction /></Panel>
+}
+
+function FeatureGuard() {
+  const canManage = useAuthStore(state => state.user?.can_manage_features)
+  return canManage
+    ? <Suspense fallback={<p role="status">正在读取功能开关…</p>}><FeatureFlagsPage /></Suspense>
+    : <PlaceholderPage title="当前账号无权管理功能开关" />
 }
 function DevComponents() {
   const health = useQuery({ queryKey: ['health'], queryFn: () => getHealth() })
@@ -75,17 +89,18 @@ function AuthBootstrap() {
       {navigation.filter(item => item.path !== '/' && item.path !== '/todos').map(item => <Route key={item.path} path={item.path} element={<RoleGuard item={item}>
         {item.path === '/search' ? <SearchPage /> : item.path === '/projects' ? <AssetsPage /> : item.path === '/admin/roles' ? <RolesPage /> : item.path === '/upload' ? <UploadPage /> : item.path === '/admin/nas-settings' ? <Suspense fallback={<p role="status">正在加载 NAS 存储设置…</p>}><NasSettingsPage /></Suspense> : item.path === '/settings' ? <AiSettingsPage /> : item.path === '/first-review' ? <QueuePage stage="first" /> : item.path === '/final-review' ? <QueuePage stage="final" /> : <PlaceholderPage title={item.label} />}
       </RoleGuard>} />)}
+      <Route path="/admin/feature-flags" element={<FeatureGuard />} />
       <Route path="/admin/maintenance" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><Suspense fallback={<p role="status">正在读取维护页面…</p>}><MaintenancePage /></Suspense></RoleGuard>} />
       <Route path="/admin/recovery" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><Suspense fallback={<p role="status">正在读取资产恢复…</p>}><AssetRecoveryPage /></Suspense></RoleGuard>} />
       <Route path="/archive/repairs" element={<RoleGuard item={navigation.find(item => item.path === '/final-review')!}><Suspense fallback={<p role="status">正在读取修复申请…</p>}><ArchiveRepairsPage /></Suspense></RoleGuard>} />
       <Route path="/admin/tag-fields" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><TagFieldsPage /></RoleGuard>} />
-      <Route path="/projects/:id" element={<ProjectPage />} />
-      <Route path="/projects/voided" element={<VoidedProjectsPage />} />
-      <Route path="/projects/:id/operations" element={<ProjectOperationsPage />} />
+      <Route path="/projects/:id" element={<FeaturePage feature="catalog.browse"><ProjectPage /></FeaturePage>} />
+      <Route path="/projects/voided" element={<FeaturePage feature="catalog.browse"><VoidedProjectsPage /></FeaturePage>} />
+      <Route path="/projects/:id/operations" element={<FeaturePage feature="catalog.browse"><ProjectOperationsPage /></FeaturePage>} />
       <Route path="/batches/:id/operation" element={<OperationPage />} />
-      <Route path="/products/:id" element={<ProductPage />} />
-      <Route path="/files/:id" element={<FilePage />} />
-      <Route path="/l/:linkId" element={<AssetLinkPage />} />
+      <Route path="/products/:id" element={<FeaturePage feature="catalog.browse"><ProductPage /></FeaturePage>} />
+      <Route path="/files/:id" element={<FeaturePage feature="catalog.download"><FilePage /></FeaturePage>} />
+      <Route path="/l/:linkId" element={<FeaturePage feature="catalog.permanent_links"><AssetLinkPage /></FeaturePage>} />
       <Route path="/admin/asset-findings" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><FindingsPage /></RoleGuard>} />
       <Route path="/batches/:id" element={<BatchDetailPage />} />
       <Route path="/batches/:id/pre-descriptions" element={<PreDescriptionPage />} />

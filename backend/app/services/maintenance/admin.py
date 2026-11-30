@@ -119,6 +119,7 @@ class AdminService:
             row = session.get(InspectionFinding, identifier)
             if row is None:
                 raise AppError("finding_not_found", "巡检记录不存在", 404)
+            self.auth.features.require(session, "ops.findings_ack")
             if row.acknowledged_at is None:
                 row.acknowledged_at, row.acknowledged_by = utcnow(), actor.id
                 OplogService(session).write(actor.id, "admin", "知悉巡检异常", "inspection_finding", str(row.id),
@@ -338,6 +339,7 @@ class AdminService:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             self.queue._require_admin(session, login.user)
             UploadService._check_login(session, login)
+            self.auth.features.require(session, "ops.thumbnail_rebuild")
             if not ids and not all_missing:
                 raise AppError("products_required", "请输入要重建的商品 ID", 422)
             active = set(session.scalars(self._thumbnail_assets().where(Product.id.in_(ids))))

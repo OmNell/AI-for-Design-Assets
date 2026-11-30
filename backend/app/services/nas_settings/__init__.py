@@ -315,6 +315,7 @@ class NasSettingsService:
                 user = session.get(User, actor.id)
                 if user is None or not user.enabled or "admin" not in user.roles:
                     raise AppError("forbidden", "只有管理员可以保存 NAS 配置", 403)
+                self.auth.features.require(session, "nas.config_apply")
                 blocked = conflicts(session, self.config.nas, candidate.nas)
                 if blocked:
                     raise AppError("nas_configuration_blocked", "还有关联业务，不能切换", 409, blocked)

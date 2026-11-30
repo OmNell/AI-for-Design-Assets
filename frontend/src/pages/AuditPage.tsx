@@ -1,3 +1,4 @@
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { Button, Dialog, Panel } from '../components/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router'
@@ -25,6 +26,7 @@ export function AuditPage() {
   const user = useAuthStore(state => state.user)
   const client = useQueryClient()
   const key = useMemo(() => ['audit', id], [id])
+  const available = useFeatureVisibility()
   const audit = useQuery({ queryKey: key, queryFn: () => getAudit(id), enabled: valid, retry: false, refetchInterval: 30000 })
   const [current, setCurrent] = useState<number | null>(null)
   const [tab, setTab] = useState<'info' | 'tags'>('info')
@@ -61,6 +63,11 @@ export function AuditPage() {
   const comparingSet = selected?.kind === 'set' && sideBySide && !comparing
   const items = products.filter(product => product.kind === 'item')
   const mine = data.claimed_by_me
+  const reviewPaused = !!data.pauses?.review || !!stage && !available(`audit.${stage}`)
+  const pathPaused = !!data.pauses?.path || !available('audit.destination_edit') || !!operation && !available('postop.move')
+  const passPaused = !!data.pauses?.pass || stage === 'final' && (operation
+    ? operation.kind === 'purge' && !available('postop.purge')
+    : !available('ingest.publish'))
   const allChecked = Object.keys(data.checklist).every(item => checks[item])
   const pathBlocked = stage === 'final' && !path.effective && !data.operation
   const pinCounts = pins.reduce<Record<number, number>>((counts, pin) => ({ ...counts, [pin.batch_product_id]: (counts[pin.batch_product_id] ?? 0) + 1 }), {})
@@ -84,11 +91,12 @@ export function AuditPage() {
           <Link to={stage === 'final' ? '/final-review' : '/first-review'} className="ml-3 text-blue-700 underline underline-offset-4">返回队列</Link></p>
         <p data-testid="claim-state" className="mt-2 text-sm">{!stage ? `批次当前为「${batch.status}」，不在待审状态，仅供查看。` : mine ? '你已领取本批次，可以审核。' :
           data.blocked ? '你已完成本轮初审，请由另一位有终审权限的用户终审。' : data.claimed_by ? `已由 ${data.claimed_by.name} 领取。` : data.can_claim ? '尚未领取。领取后才能钉意见、通过或驳回。' : '当前账号没有这一级的审核权限，仅供查看。'}</p>
+        {reviewPaused && <UnderConstruction>仍可查看审核记录及释放领取</UnderConstruction>}
         {done && <p role="status" className="mt-1 text-sm text-emerald-800">{done}</p>}
         {error && !rejecting && <p role="alert" className="mt-1 text-sm text-red-800">{error}</p>}</div>
-      <div className="flex shrink-0 flex-wrap gap-2" data-testid="review-actions">{data.can_claim && <Button disabled={busy} onClick={() => void run(() => claimAudit(id, data.version))}>领取</Button>}
+      <div className="flex shrink-0 flex-wrap gap-2" data-testid="review-actions">{!reviewPaused && data.can_claim && <Button disabled={busy} onClick={() => void run(() => claimAudit(id, data.version))}>领取</Button>}
         {stage && data.claimed_by && (mine || user?.roles.includes('admin')) && <Button primary={false} disabled={busy} onClick={() => void run(() => releaseAudit(id, data.version))}>释放领取</Button>}
-        {stage && <Button primary={false} className="!border-red-200 !text-red-800" disabled={busy || !mine}
+        {stage && !reviewPaused && <Button primary={false} className="!border-red-200 !text-red-800" disabled={busy || !mine}
           title={!mine ? '只有本轮领取人可以驳回' : undefined}
           onClick={() => { setError(''); setRejecting(true) }}>驳回</Button>}
       </div>
@@ -117,7 +125,7 @@ export function AuditPage() {
           <div className="flex min-h-0 min-w-0 flex-col">
             {comparing && <h3 className="mb-2 break-words p-2 text-xs font-medium">待审新主图 · {selected.display_name}</h3>}
             <div className="min-h-0 flex-1"><ImageViewer key={selected.id} batchId={batch.id} fileId={selected.batch_file_id} version={selected.fingerprint ?? ''} name={selected.display_name} pins={selectedPins}
-            onPin={mine ? (x, y) => { storePins([...pins, { batch_product_id: selected.id, x, y, text: '' }]); setTab('info') } : undefined} /></div>
+            onPin={mine && !reviewPaused ? (x, y) => { storePins([...pins, { batch_product_id: selected.id, x, y, text: '' }]); setTab('info') } : undefined} /></div>
           </div>
           {comparingSet && <div className="min-h-0 overflow-y-auto rounded-2xl bg-slate-50 p-2"><div className="grid grid-cols-2 gap-2">{items.filter(item => relationDraft.includes(item.id)).map(item =>
             <button type="button" key={item.id} className="rounded-xl bg-slate-50 p-1.5 text-left hover:bg-slate-50" onClick={() => setCurrent(item.id)}>
@@ -135,8 +143,9 @@ export function AuditPage() {
             <Row label="存放位置">{path.effective ? <span className="break-all">{path.effective.split('/').join(' / ')}</span> :
               <span className="text-amber-900">位置待定——企业「{path.company_name}」{path.company_in_tree ? '已在对照表中，请终审选择位置' : '不在对照表中'}</span>}
               {path.final && path.recommended && path.final !== path.recommended && <p className="mt-1 text-xs text-slate-500">原推荐位置：{path.recommended.split('/').join(' / ')}</p>}
-              {data.can_edit_path && !editingPath && <button type="button" className="ml-2 text-xs text-blue-700 underline underline-offset-4" onClick={() => setEditingPath(true)}>修改</button>}
-              {data.can_edit_path && editingPath && <PathPicker won={batch.won} busy={busy} onCancel={() => setEditingPath(false)} onSave={(won, company) => void run(() => changePath(id, data.version, won, company), () => setEditingPath(false))} />}</Row>
+              {pathPaused && mine && stage === 'final' && !reviewPaused && <UnderConstruction>仍可查看存放位置</UnderConstruction>}
+              {!reviewPaused && !pathPaused && data.can_edit_path && !editingPath && <button type="button" className="ml-2 text-xs text-blue-700 underline underline-offset-4" onClick={() => setEditingPath(true)}>修改</button>}
+              {!reviewPaused && !pathPaused && data.can_edit_path && editingPath && <PathPicker won={batch.won} busy={busy} onCancel={() => setEditingPath(false)} onSave={(won, company) => void run(() => changePath(id, data.version, won, company), () => setEditingPath(false))} />}</Row>
             <Row label="预检提醒">{data.acks.length ? data.acks.map(item => <p key={item}>{item}</p>) : '无'}</Row>
             <Row label="核对记录">人工修改 {data.stats.manual_edits} 处 · 确认 AI 值 {data.stats.ai_confirmed} 处 · 明确留空 {data.stats.confirmed_unknown} 项 · 追加 {data.stats.appended} 张 · 移除 {data.stats.removed} 张</Row>
             <Row label="套装关系">{data.relations.length ? data.relations.map(item => <p key={item.set_id}>{item.set_name} → {item.items.join('、') || '（不含单品）'}
@@ -149,21 +158,22 @@ export function AuditPage() {
             <ul className="mt-2 space-y-2">{pins.map((pin, index) => <li key={index} className="flex items-start gap-2 text-xs">
               <button type="button" className="mt-1.5 shrink-0 rounded-full bg-red-600 px-1.5 text-white" title="查看这张图" onClick={() => setCurrent(pin.batch_product_id)}>{products.find(product => product.id === pin.batch_product_id)?.display_name ?? '图'}</button>
               <input aria-label={`第 ${index + 1} 条钉图意见`} className="field !rounded-xl !px-2.5 !py-1.5 text-xs" maxLength={500} placeholder="写下这里的问题" value={pin.text}
-                onChange={event => setPins(pins.map((item, position) => position === index ? { ...item, text: event.target.value } : item))} onBlur={() => storePins(pins)} />
-              <button type="button" aria-label={`删除第 ${index + 1} 条钉图意见`} className="mt-1.5 shrink-0 text-slate-500 hover:text-red-700" onClick={() => storePins(pins.filter((_, position) => position !== index))}>删除</button></li>)}</ul></section>}
+                onChange={event => setPins(pins.map((item, position) => position === index ? { ...item, text: event.target.value } : item))} onBlur={() => storePins(pins)} disabled={reviewPaused} />
+              <button type="button" aria-label={`删除第 ${index + 1} 条钉图意见`} className="mt-1.5 shrink-0 text-slate-500 hover:text-red-700" disabled={reviewPaused} onClick={() => storePins(pins.filter((_, position) => position !== index))}>删除</button></li>)}</ul></section>}
           <section className="mt-4"><h3 className="mb-2 text-sm font-medium">历次意见</h3><RoundHistory history={data.history} /></section>
-          {mine && <section className="mt-4 rounded-xl bg-slate-50 p-3"><h3 className="text-sm font-medium">审核清单（全部勾选才能通过）</h3>
+          {mine && !reviewPaused && <section className="mt-4 rounded-xl bg-slate-50 p-3"><h3 className="text-sm font-medium">审核清单（全部勾选才能通过）</h3>
             <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">{Object.entries(data.checklist).map(([item, label]) => <label key={item} className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={!!checks[item]} onChange={event => setChecks({ ...checks, [item]: event.target.checked })} />{label}</label>)}</div>
-            {pathBlocked && <p data-testid="path-blocked" className="mt-3 text-xs text-amber-900">{path.company_in_tree ? '位置待定：请先点上方「修改」从目录树选择存放位置。' : '位置待定：等待管理员在对照表中录入该企业。'}</p>}
+            {pathBlocked && <p data-testid="path-blocked" className="mt-3 text-xs text-amber-900">{pathPaused ? '位置待定，核定位置后才能通过。' : path.company_in_tree ? '位置待定：请先点上方「修改」从目录树选择存放位置。' : '位置待定：等待管理员在对照表中录入该企业。'}</p>}
+            {passPaused ? <UnderConstruction>已保留审核状态</UnderConstruction> :
             <div className="mt-3 flex gap-3"><Button disabled={busy || !allChecked || pathBlocked} title={!allChecked ? '审核清单未全部勾选' : undefined}
               onClick={() => void run(() => passAudit(id, data.version, checks), () => { setChecks({}); setDone(stage === 'final' ? '终审已通过，已安排入库。' : '初审已通过，批次进入「待终审」。') })}>通过</Button>
-            </div></section>}
+            </div>}</section>}
           </div>}</div>
       </div></div>
     </div>
 
-    <Dialog open={rejecting} title="驳回批次" onClose={() => setRejecting(false)}>
+    <Dialog open={rejecting && !reviewPaused} title="驳回批次" onClose={() => setRejecting(false)}>
       <p className="text-sm text-slate-500">整包驳回，退回上传人；修改后重新提交会从初审重新开始。{pins.length ? `将连同 ${pins.length} 条钉图意见一起发出。` : ''}</p>
       <textarea aria-label="总体意见" rows={5} maxLength={2000} className="field mt-4 text-sm" placeholder="总体意见（必填）" value={comment} onChange={event => setComment(event.target.value)} />
       {error && <p role="alert" className="mt-3 text-sm text-red-800">{error}</p>}

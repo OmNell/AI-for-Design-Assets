@@ -90,6 +90,7 @@ class CompanyMapService:
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             admin = self._admin(session, actor)
+            self.auth.features.require(session, "ops.company_map_edit")
             before = self._read(session).model_dump()
             industries = {row.id: row for row in session.scalars(select(Industry))}
             for item in body.industries:

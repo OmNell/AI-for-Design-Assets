@@ -11,13 +11,16 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import ContextManager
 
-from sqlalchemy import or_, select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.db.database import Database
 from app.db.models import Job, User, UserSession, utcnow
 from app.errors import AppError
 from app.services.auth.service import is_expired
+from app.services.features import FeatureFlags, FeaturePaused
+from app.services.features.jobs import job_features, runnable
+from app.services.features.registry import FEATURES
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, SessionPool
 from app.services.oplog import OplogService
 
@@ -60,9 +63,10 @@ DEFAULT_LIMITS = {"thumb": 2, "ingest": 1, "postop": 1, "inspection": 1, "backup
 class JobQueue:
     def __init__(self, database: Database, pool: SessionPool, workers: int = 4,
                  poll_seconds: float = 0.1, retry_delay_seconds: float = 0.1,
-                 auth_lock: ContextManager[object] | None = None) -> None:
+                 auth_lock: ContextManager[object] | None = None, features: FeatureFlags | None = None) -> None:
         if workers <= 0 or poll_seconds <= 0 or retry_delay_seconds < 0:
             raise ValueError("任务线程数、轮询间隔必须为正数，重试延时不能为负数")
+        self.features = features
         self.database = database
         self.pool = pool
         self.workers = workers
@@ -194,12 +198,13 @@ class JobQueue:
             with self.database.session() as session:
                 # 条件更新是抢占的唯一依据；读出的候选不等于已获得执行权。
                 runnable_at = or_(Job.scheduled_at.is_(None), Job.scheduled_at <= utcnow())
-                ready = select(Job.id).where(Job.status == "queued", Job.kind.in_(kinds), runnable_at)
+                eligible = runnable(self.features.unavailable(session) if self.features else {})
+                ready = select(Job.id).where(Job.status == "queued", Job.kind.in_(kinds), runnable_at, eligible)
                 if running:
                     exclusive_kinds = [kind for kind, registration in self._registry.items() if registration.exclusive]
                     if exclusive_kinds:
                         next_exclusive = session.scalar(select(Job.id).where(Job.status == "queued",
-                            Job.kind.in_(exclusive_kinds), runnable_at).order_by(Job.id).limit(1))
+                            Job.kind.in_(exclusive_kinds), runnable_at, eligible).order_by(Job.id).limit(1))
                         if next_exclusive is not None:
                             ready = ready.where(Job.id < next_exclusive)
                 candidates = list(session.scalars(ready.order_by(Job.id).limit(32)))
@@ -236,7 +241,7 @@ class JobQueue:
         claimed = None
         session_id: int | None = None
         try:
-            failure: JobFailure | None = None
+            failure: JobFailure | FeaturePaused | None = None
             try:
                 with self._auth_lock:
                     claimed = self._claim()
@@ -249,7 +254,7 @@ class JobQueue:
                         self._finish(job, registration, JobFailure("操作人会话已失效", retryable=False))
                         return True
                 registration.handler(JobContext(job, fs))
-            except JobFailure as error:
+            except (JobFailure, FeaturePaused) as error:
                 failure = error
             except NasSessionExpired:
                 failure = JobFailure("操作人会话已失效", retryable=False)
@@ -279,12 +284,20 @@ class JobQueue:
                     self._active[claimed[0].kind] -= 1
                 self.wake()
 
-    def _finish(self, job: Job, registration: Registration, failure: JobFailure | None) -> None:
+    def _finish(self, job: Job, registration: Registration, failure: JobFailure | FeaturePaused | None) -> None:
         with self._auth_lock, self._lock, self.database.session() as session:
             current = session.get(Job, job.id)
             # 只完成本次已经抢占的执行；管理员不能重试 running 任务。
             if current is not None and current.status == "running" and current.attempts == job.attempts:
                 before = {"status": current.status, "attempts": current.attempts}
+                if isinstance(failure, FeaturePaused):
+                    current.status = "paused" if failure.manual else "queued"
+                    current.error = str(failure)
+                    current.attempts = max(0, current.attempts - 1)
+                    current.payload = {**current.payload, "waiting_feature": failure.feature}
+                    current.started_at = current.finished_at = current.scheduled_at = None
+                    self._changed(session, current, "功能暂停，保留任务进度", before)
+                    return
                 current.error = failure.message if failure else None
                 if failure is None:
                     current.status = "done"
@@ -331,19 +344,36 @@ class JobQueue:
             self._require_admin(session, actor)
             return list(session.scalars(select(Job).order_by(Job.id.desc())))
 
+    def pause_reasons(self, jobs: list[Job]) -> dict[int, str]:
+        if self.features is None:
+            return {}
+        with self.database.session() as session:
+            blocked = self.features.unavailable(session)
+            return {
+                job.id: f"{FEATURES[reason].label}已暂停"
+                for job in jobs if job.status in ("queued", "paused")
+                and (reason := next((blocked[key] for key in job_features(session, job) if key in blocked), None))
+            } if blocked else {}
+
     def retry(self, job_id: int, actor: User, host: str) -> Job:
         with self._auth_lock, self._lock, self.database.session() as session:
             self._require_admin(session, actor)
             job = session.get(Job, job_id)
             if job is None:
                 raise AppError("job_not_found", "任务不存在", 404)
+            if self.features:
+                origin = ("ai.batch_tag",) if job.kind == "ai_tag_product" else ()
+                self.features.require(session, "ops.job_retry", *origin, *job_features(session, job))
             if job.status != "failed":
                 raise AppError("job_not_failed", "只有失败任务可以重试", 409)
             if job.kind in ("ingest", "postop", "catalog_thumb"):
                 raise AppError("ingest_resume_required", "入库须由本轮终审本人从批次继续", 409)
-            if job.kind in ("inspection", "backup") and session.scalar(select(Job.id).where(
-                    Job.kind == job.kind, Job.status.in_(("queued", "running"))).limit(1)):
-                raise AppError("maintenance_busy", "同类维护任务尚未结束", 409)
+            if job.kind in ("inspection", "backup"):
+                eligible = runnable(self.features.unavailable(session) if self.features else {})
+                active = select(Job.id).where(Job.kind == job.kind,
+                    or_(Job.status == "running", and_(Job.status == "queued", eligible))).limit(1)
+                if session.scalar(active):
+                    raise AppError("maintenance_busy", "同类维护任务尚未结束", 409)
             if job.kind not in self._registry:
                 raise AppError("job_kind_unregistered", "该任务类型尚未开放", 409)
             before = {"status": job.status, "attempts": job.attempts, "error": job.error}

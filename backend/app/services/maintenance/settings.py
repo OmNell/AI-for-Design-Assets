@@ -10,7 +10,7 @@ from zipfile import BadZipFile, ZipFile
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import func, select
+from sqlalchemy import and_, or_, func, select
 from sqlalchemy.orm import Session
 
 from app.config import Settings
@@ -18,6 +18,7 @@ from app.db.models import BackupRecord, Batch, Job, Project, Setting, User, utcn
 from app.errors import AppError
 from app.services.auth.service import AuthService
 from app.services.jobs import JobQueue
+from app.services.features.jobs import maintenance_feature, runnable
 from app.services.oplog import OplogService
 from app.services.upload.service import UploadService
 
@@ -125,6 +126,7 @@ class SystemService:
             with self.auth.database.session() as session:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                 self.queue._require_admin(session, actor)
+                self.auth.features.require(session, "ops.system_settings_edit")
                 row = session.scalar(select(Setting).where(Setting.key == SYSTEM_KEY))
                 before = row.value
                 if (before["chunk_mb"], before["parallel_files"]) != (body.chunk_mb, body.parallel_files):
@@ -144,6 +146,12 @@ class SystemService:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             if actor is not None:
                 self.queue._require_admin(session, actor)
+            feature = maintenance_feature(kind, scheduled=actor is None)
+            blocked = self.auth.features.unavailable(session)
+            if feature in blocked:
+                if actor is not None:
+                    raise self.auth.features.disabled_error(feature)
+                return None
             if kind == "backup" and not self.backup_allowed(session):
                 if actor is not None:
                     raise AppError("backup_unconfirmed", "资产库尚未完成核验、没有已发布资产或处于只读模式，不能写入 NAS 备份区", 409)
@@ -157,7 +165,8 @@ class SystemService:
                     last.value = slot
                 else:
                     session.add(Setting(key=key, value=slot, encrypted=False))
-            existing = session.scalar(select(Job).where(Job.kind == kind, Job.status.in_(("queued", "running"))))
+            existing = session.scalar(select(Job).where(Job.kind == kind,
+                or_(Job.status == "running", and_(Job.status == "queued", runnable(blocked)))).limit(1))
             if existing:
                 if actor:
                     raise AppError("maintenance_busy", "此任务已在等待或执行", 409)
@@ -172,7 +181,8 @@ class SystemService:
         return backup_allowed(session, self.auth.config)
 
     def schedule_after_publication(self, session: Session) -> None:
-        if not self.auth.config.recovery.backup_on_publication or not self.backup_allowed(session):
+        if (not self.auth.config.recovery.backup_on_publication or not self.backup_allowed(session)
+                or "ops.backup_on_publication" in self.auth.features.unavailable(session)):
             return
         active = self._active_backup(session)
         if active == "queued":
@@ -184,9 +194,10 @@ class SystemService:
         if active is None:
             self._enqueue_publication_backup(session, pending)
 
-    @staticmethod
-    def _active_backup(session: Session) -> str | None:
-        return session.scalar(select(Job.status).where(Job.kind == "backup", Job.status.in_(("queued", "running"))))
+    def _active_backup(self, session: Session) -> str | None:
+        eligible = runnable(self.auth.features.unavailable(session))
+        return session.scalar(select(Job.status).where(Job.kind == "backup",
+            or_(Job.status == "running", and_(Job.status == "queued", eligible))).limit(1))
 
     def _enqueue_publication_backup(self, session: Session, pending: Setting) -> None:
         try:
@@ -201,6 +212,7 @@ class SystemService:
     def _flush_publication_backup(self, session: Session) -> None:
         pending = session.scalar(select(Setting).where(Setting.key == PUBLICATION_BACKUP_PENDING))
         if (pending is not None and self.auth.config.recovery.backup_on_publication
+                and "ops.backup_on_publication" not in self.auth.features.unavailable(session)
                 and self._active_backup(session) is None and self.backup_allowed(session)):
             self._enqueue_publication_backup(session, pending)
 

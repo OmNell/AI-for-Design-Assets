@@ -9,12 +9,17 @@ import { getRecovery } from '../api/recovery'
 import { roleLabels } from '../api/types'
 import { useAuthStore } from '../stores/auth'
 import { Badge, ContextPane, EmptyState, ErrorState, Icon, LoadingState, Panel, Table } from '../components/ui'
-import { canAccess, navigation } from '../app/navigation'
+import { canAccess, isVisible, navigation } from '../app/navigation'
+import { useFeatureVisibility } from '../components/FeatureVisibility'
 
 function TodoLink({ item }: { item: Todo }) {
   const count = <Badge tone={item.count ? 'info' : 'neutral'}>{item.count}</Badge>
   const style = 'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm hover:border-blue-200 hover:bg-blue-50'
-  if (item.link !== '/') return <Link to={item.link} className={style}>{item.label}{count}</Link>
+  const available = useFeatureVisibility()
+  const route = navigation.find(entry => entry.path === item.link)
+  const paused = route && !isVisible(route, available)
+  if (item.link !== '/') return paused && !item.count ? null
+    : <Link to={item.link} className={style}><span>{item.label}{paused && ' · 正在建设中'}</span>{count}</Link>
   return <details><summary className={style}>{item.label}{count}</summary>
     <ul className="space-y-1 px-2 py-2">{item.batches.map(batch =>
       <li key={batch.id}><Link to={batch.link} className="ui-link break-words">{batch.label}</Link></li>)}</ul></details>
@@ -39,11 +44,15 @@ export function TodosPage() {
 export function HomePage() {
   const user = useAuthStore(state => state.user)!
   const upload = navigation.some(item => item.path === '/upload' && canAccess(user.roles, item))
+  const available = useFeatureVisibility()
+  const canUploadNew = upload && available('upload.new_project')
+  const catalog = available('catalog.browse')
+  const search = available('search.quick') || available('search.semantic')
   const admin = user.roles.includes('admin')
   const health = useQuery({ queryKey: ['health'], queryFn: () => getHealth() })
   const recovery = useQuery({ queryKey: ['asset-recovery'], queryFn: getRecovery, enabled: admin })
   const batches = useQuery({ queryKey: ['batches'], queryFn: getBatches, enabled: upload })
-  const recent = useQuery({ queryKey: ['projects', 'home-recent'], queryFn: () => getProjects({ q: '', won: '', industry: '', company: '', page: 1, sort: 'newest' }) })
+  const recent = useQuery({ queryKey: ['projects', 'home-recent'], queryFn: () => getProjects({ q: '', won: '', industry: '', company: '', page: 1, sort: 'newest' }), enabled: catalog })
   const todos = useTodos()
   const attention = todos.data?.filter(item => item.count > 0) ?? []
   const results = batches.data ?? []
@@ -51,7 +60,7 @@ export function HomePage() {
     <header className="flex flex-wrap items-end justify-between gap-3">
       <div><h1 className="text-2xl font-semibold tracking-tight">工作台首页</h1>
         <p className="mt-1 text-slate-500">你好，{user.display_name || user.username}</p></div>
-      {upload && <Link to="/upload" className="ui-button ui-primary"><Icon name="upload" />上传新项目</Link>}
+      {canUploadNew && <Link to="/upload" className="ui-button ui-primary"><Icon name="upload" />上传新项目</Link>}
     </header>
     {admin && (recovery.data?.catalog_state === 'empty_unconfirmed' || recovery.data?.catalog_state === 'needs_scan') &&
       <section className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
@@ -72,9 +81,9 @@ export function HomePage() {
               </td><td><Badge tone={batch.status.includes('异常') || batch.status.includes('失败') ? 'danger' : batch.status === '已入库' ? 'success' : 'info'}>{batch.queued ? '排队中' : batch.status}</Badge></td>
                 <td className="whitespace-nowrap text-xs text-slate-500">{new Date(batch.updated_at).toLocaleString('zh-CN')}</td>
                 <td><Link to={operationHref(batch.id, batch.kind, batch.status)} className="ui-link whitespace-nowrap">{['上传中', '上传中断'].includes(batch.status) ? '继续上传' : ['待核对', '已驳回'].includes(batch.status) ? '去核对' : '查看详情'}</Link></td></tr>)}</tbody></Table> :
-            <EmptyState title="暂无批次"><Link to="/upload" className="ui-link">上传项目文件夹</Link></EmptyState>}
+            <EmptyState title="暂无批次">{canUploadNew && <Link to="/upload" className="ui-link">上传项目文件夹</Link>}</EmptyState>}
         </section>}
-        <Panel><div className="mb-3 flex items-center justify-between gap-3"><h2 className="font-semibold">最近入库项目</h2><Link to="/projects" className="ui-link text-xs">浏览全部资产</Link></div>
+        {catalog && <Panel><div className="mb-3 flex items-center justify-between gap-3"><h2 className="font-semibold">最近入库项目</h2><Link to="/projects" className="ui-link text-xs">浏览全部资产</Link></div>
           {recent.isPending ? <LoadingState /> : recent.isError ? <ErrorState retry={() => void recent.refetch()}>{recent.error.message}</ErrorState> : recent.data.items.length ?
             <ul className="divide-y divide-slate-100">{recent.data.items.slice(0, 5).map(item =>
               <li key={item.id}><Link to={`/projects/${item.id}`} className="flex items-center gap-3 py-2 hover:text-blue-700">
@@ -82,18 +91,18 @@ export function HomePage() {
                 <span className="min-w-0 flex-1"><span className="block truncate font-medium">{item.project_name}</span><span className="text-xs text-slate-500">{item.project_code} · {item.company_name}</span></span>
                 <Icon name="right" className="text-slate-400" />
               </Link></li>)}</ul> : <EmptyState title="暂无可访问的入库项目" />}
-        </Panel>
+        </Panel>}
       </div>
       <ContextPane title="工作台概览">
         <div className="divide-y divide-slate-200">
           <section className="pb-4"><h3 className="font-semibold">{user.display_name || user.username}</h3>
             <p className="mt-1 text-xs text-slate-500">{user.roles.map(role => roleLabels[role]).join(' / ')}</p></section>
-          <section className="py-4"><h3 className="mb-3 font-semibold">快捷操作</h3>
-            {upload && <Link to="/upload" className="ui-link mb-2 flex items-center gap-2"><Icon name="upload" />上传项目</Link>}
-            <Link to="/projects" className="ui-link mb-2 flex items-center gap-2"><Icon name="folder" />浏览已入库资产</Link>
-            <Link to="/search" className="ui-link flex items-center gap-2"><Icon name="search" />查找商品</Link>
+          {(canUploadNew || catalog || search || admin) && <section className="py-4"><h3 className="mb-3 font-semibold">快捷操作</h3>
+            {canUploadNew && <Link to="/upload" className="ui-link mb-2 flex items-center gap-2"><Icon name="upload" />上传项目</Link>}
+            {catalog && <Link to="/projects" className="ui-link mb-2 flex items-center gap-2"><Icon name="folder" />浏览已入库资产</Link>}
+            {search && <Link to="/search" className="ui-link flex items-center gap-2"><Icon name="search" />查找商品</Link>}
             {admin && <Link to="/admin/maintenance" className="ui-link mt-2 flex items-center gap-2"><Icon name="settings" />运营管理</Link>}
-          </section>
+          </section>}
           <section className="py-4"><h3 className="mb-3 font-semibold">需要关注</h3>
             {attention.length ? <div className="space-y-2">{attention.map(item => <TodoLink key={item.key} item={item} />)}</div> :
               <p className="text-sm text-slate-500">{todos.isPending ? '正在读取…' : todos.isError ? '待办暂不可用' : '暂无待处理事项'}</p>}

@@ -82,10 +82,14 @@ class PostopExecutor:
             raise AppError("forbidden", "无权查看操作进度", 403)
         active = batch.payload.get("postop_job_id")
         job = session.get(Job, active) if active else None
-        can_resume = final and batch.status in (RUNNING, ERROR) and (job is None or job.status in ("failed", "done"))
+        purge_paused = batch.kind == "purge" and "postop.purge" in self.auth.features.unavailable(session)
+        can_resume = (final and not purge_paused and batch.status in (RUNNING, ERROR)
+                      and (job is None or job.status in ("failed", "done", "paused")))
         response = OperationExecution(status=batch.status, step=batch.ingest_step,
             step_name="已发布" if batch.status == DONE else STEPS[min(batch.ingest_step, len(STEPS) - 1)],
-            error=batch.ingest_error, can_resume=can_resume)
+            error=(("物理删除已暂停" if purge_paused else None) if batch.status in (RUNNING, ERROR) else None)
+                  or (job.error if job and job.status in ("paused", "queued") else None) or batch.ingest_error,
+            can_resume=can_resume)
         if batch.kind == "purge" and batch.review_snapshot_hash:
             operation = ReviewService.submitted_snapshot(session, batch).content["operation"]
             purge = operation["purge"]
@@ -114,11 +118,15 @@ class PostopExecutor:
                 raise AppError("forbidden", "仅本轮终审本人可以执行或继续操作", 403)
             frozen = self._snapshot(session, batch)
             self.auth.pool.get(login.session_id)
+            if batch.kind == "purge":
+                self.auth.features.require(session, "postop.purge")
             if batch.kind == "purge" and (not confirm or confirm != frozen.content["operation"]["params"]["confirm"]):
                 raise AppError("purge_confirmation_required", "请输入审核清单中的指定编号", 422)
             active = batch.payload.get("postop_job_id")
             job = session.get(Job, active) if active else None
             if job is None or job.status not in ("running", "queued"):
+                if job is not None and job.status == "paused":
+                    job.status, job.finished_at = "cancelled", utcnow()
                 self._log(session, batch, "确认物理删除并继续" if batch.kind == "purge" else "继续入库后操作",
                           {"status": batch.status}, {"snapshot": frozen.digest, "step": batch.ingest_step,
                                                    "execution_session_id": login.session_id}, host)
@@ -293,7 +301,14 @@ class PostopExecutor:
             if any(record.id is None for record in recorded.values()):
                 self._log(session, batch, "登记预期物理删除", None, plan.purge)
         for row in plan.purge:
-            self._delete_one(context, fs, plan, recorded[row["path"]], row)
+            record = recorded[row["path"]]
+            if record.completed_at:
+                self._delete_one(context, fs, plan, record, row)
+                continue
+            with self.auth.lock:
+                with self.auth.database.session() as session:
+                    self.auth.features.checkpoint(session, "postop.purge", manual=True)
+                self._delete_one(context, fs, plan, record, row)
 
     def _quarantine(self, plan: PostopPlan, record: ExpectedDeletion) -> str:
         return self.paths.join(Region.FORMAL, WORKSPACE, "删除-" + plan.progress["nonce"], str(record.id))
@@ -410,6 +425,8 @@ class PostopExecutor:
         try:
             with self.auth.database.session() as session:
                 batch = self._actor_batch(session, context)
+                if batch.kind == "purge":
+                    self.auth.features.checkpoint(session, "postop.purge", manual=True)
             if batch.kind == "archive_repair":
                 self._repair(context, context.fs)
                 return

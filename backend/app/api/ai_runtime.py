@@ -3,7 +3,7 @@ from datetime import datetime
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict
 
-from app.api.dependencies import client_host, require_role
+from app.api.dependencies import client_host, feature_access, require_role
 from app.db.models import User
 from app.schemas.ai import AiTestResponse
 from app.schemas.auth import Role
@@ -22,6 +22,7 @@ class AiAlertResponse(BaseModel):
 
 @router.post("/settings/ai/test", response_model=AiTestResponse)
 def test_connection(request: Request, actor: User = Depends(require_role(Role.ADMIN))) -> AiTestResponse:
+    feature_access(request, "ai.connection_test")
     return AiTestResponse(results=request.app.state.ai.test_models(actor, client_host(request)))
 
 

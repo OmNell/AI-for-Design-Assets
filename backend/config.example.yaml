@@ -1,6 +1,10 @@
 # 复制到仓库根目录 config.yaml；本文件不含真实凭据。
 mode: dev
 bootstrap_admin: demo-admin  # dev 演示管理员；prod 请改为真实项目负责人 NAS 账号。
+# 功能开关由指定的已启用管理员控制。启用管理页时同时填写已登记的用户 ID 和准确登录名。
+# feature_control:
+#   user_id: 3
+#   username: your-feature-owner
 server:
   host: 0.0.0.0
   port: 8080

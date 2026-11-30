@@ -3,7 +3,7 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
-from app.api.dependencies import client_host, require_login_context
+from app.api.dependencies import client_host, feature_access, require_login_context
 from app.schemas.search import BuildIndex, ClickRequest, IndexStatus, SearchRequest, SearchResult
 from app.services.auth.service import LoginContext
 
@@ -18,6 +18,7 @@ def search(body: SearchRequest, request: Request, login: Login) -> SearchResult:
 
 @router.post("/search/click", status_code=204)
 def click(body: ClickRequest, request: Request, login: Login) -> Response:
+    feature_access(request, business=True)
     request.app.state.search.click(body, login, client_host(request))
     return Response(status_code=204)
 

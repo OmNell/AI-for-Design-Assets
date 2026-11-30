@@ -98,8 +98,10 @@ class IngestService:
         products = len(frozen.content["review"]["products"])
         done = batch.status == DONE
         index = min(batch.ingest_step, len(STEPS) - 1)
+        job_id = batch.payload.get("ingest_job_id")
+        job = session.get(Job, job_id) if job_id else None
         return IngestProgress(status=batch.status, step=batch.ingest_step, step_name="入库完成" if done else STEPS[index],
-            error=batch.ingest_error, products=products, files=len(frozen.content["files"]), vectors_ready=products if done else ready,
+            error=(job.error if job and job.status == "queued" else None) or batch.ingest_error, products=products, files=len(frozen.content["files"]), vectors_ready=products if done else ready,
             can_resume=(batch.status == ERROR or (batch.status == INGESTING and not batch.payload.get("ingest_job_id")))
             and user.id == batch.final_reviewer_id and "final_reviewer" in user.roles)
 

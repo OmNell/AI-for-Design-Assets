@@ -11,6 +11,7 @@ class JobResponse(BaseModel):
     attempts: int
     run_as_user_id: int | None
     error: str | None
+    pause_reason: str | None = None
     scheduled_at: datetime | None
     started_at: datetime | None
     finished_at: datetime | None

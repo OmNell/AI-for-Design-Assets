@@ -165,6 +165,7 @@ class IndexService:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             UploadService._check_login(session, login)
             require_admin(session, login.user)
+            self.auth.features.require(session, "ops.vector_rebuild")
             formal = self._formal_row(session)
             if formal is None:
                 raise AppError("formal_index_missing", "请先完成首批正式入库，建立正式索引", 409)
@@ -193,6 +194,9 @@ class IndexService:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             UploadService._check_login(session, login)
             require_admin(session, login.user)
+            feature = {"retry": "ops.vector_rebuild", "switch": "ops.vector_switch"}.get(action)
+            if feature:
+                self.auth.features.require(session, feature)
             formal = self._formal_row(session)
             if formal is not None and generation == formal.generation and action == "retry":
                 self._schedule_formal_repair(session, formal, login, host, product_id)
@@ -277,7 +281,7 @@ class IndexService:
             text = inputs_for(self.ai, session, [product]).get(product_id) if product else None
             return text is not None and vectors.text_hash(text) == digest
 
-        vectors.generate(self.ai, None, model, inputs, fence=still_current)
+        vectors.generate(self.ai, None, model, inputs, fence=still_current, feature="ops.vector_rebuild")
 
     def _repair_formal(self, generation: int, product_id: int | None) -> None:
         with self.auth.database.session() as session:
@@ -311,7 +315,7 @@ class IndexService:
                 text = inputs_for(self.ai, session, [current[0]]).get(identifier)
                 return text is not None and vectors.text_hash(text) == digest
 
-            failures += vectors.generate(self.ai, None, model, inputs, fence=still_current, allow_partial=True)
+            failures += vectors.generate(self.ai, None, model, inputs, fence=still_current, allow_partial=True, feature="ops.vector_rebuild")
         if failures:
             raise JobFailure(f"{failures} 个商品的正式向量未生成，可重新尝试或按商品重试", retryable=False)
 
