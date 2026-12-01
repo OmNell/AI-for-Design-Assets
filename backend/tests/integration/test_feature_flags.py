@@ -1,3 +1,4 @@
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -5,11 +6,12 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from app.config import DevUser, FeatureControlConfig, Settings
-from app.db.models import Job, Oplog, Setting, User, UserSession, utcnow
+from app.db.models import BackupRecord, Job, Oplog, Setting, User, UserSession, utcnow
 from app.main import create_app
 from app.services.auth.service import COOKIE_NAME, token_hash
 from app.services.features import KEY, FeatureFlags
 from app.services.jobs import JobQueue
+from app.services.maintenance.settings import CST, PUBLICATION_BACKUP_PENDING
 from app.services.nas.factory import create_session_pool
 from test_upload import body, chunk, create, finish
 
@@ -119,6 +121,70 @@ def test_damaged_value_requires_explicit_recovery(client):
     assert client.get("/api/features").json()["search.semantic"] == "search.semantic"
 
 
+def test_reopening_publication_backup_enqueues_pending_publication_once(client):
+    system = client.app.state.system
+    system.auth.config.recovery.backup_on_publication = True
+    with system.auth.database.session() as session:
+        active = Job(kind="backup", status="running", payload={"slot": None})
+        session.add(active)
+        session.flush()
+        active_id = active.id
+        system.schedule_after_publication(session)
+
+    changes = {"ops.backup_on_publication": False}
+    preview = client.post(CONTROL + "/preview", json={"revision": 0, "changes": changes})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()[0]["backup"]["publication_pending"]
+    assert save(client, changes).status_code == 200
+    with system.auth.database.session() as session:
+        active = session.get(Job, active_id)
+        active.status = "done"
+        system.backup_job_changed(session, active)
+        assert session.scalar(select(Setting).where(Setting.key == PUBLICATION_BACKUP_PENDING))
+
+    changes = {"ops.backup_on_publication": True}
+    assert save(client, changes, 1).status_code == 200
+    assert save(client, changes, 2).json()["revision"] == 2
+    with system.auth.database.session() as session:
+        pending, = session.scalars(select(Job).where(Job.kind == "backup", Job.id != active_id)).all()
+        assert pending.status == "queued" and pending.payload["source"] == "publication"
+        assert session.scalar(select(Setting).where(Setting.key == PUBLICATION_BACKUP_PENDING)) is None
+
+
+def test_backup_pause_scope_schedule_and_retry_origin(client):
+    with client.app.state.database.session() as session:
+        previous = Job(kind="backup", status="done", payload={"slot": "2026-11-29 03:00"})
+        failed = Job(kind="backup", status="failed", payload={"slot": "2026-11-30 03:00"})
+        manual = Job(kind="backup", status="done", payload={"slot": None})
+        session.add_all([previous, failed, manual])
+        session.flush()
+        failed_id = failed.id
+        session.add(BackupRecord(job_id=previous.id, name="wb-backup-20261129-0300.zip",
+                                 verified_at=datetime(2026, 11, 28, 19)))
+    changes = {"ops.backup_schedule": False, "ops.backup_download": False}
+    preview = client.post(CONTROL + "/preview", json={"revision": 0, "changes": changes})
+    assert preview.status_code == 200, preview.text
+    rows = {row["key"]: row["backup"] for row in preview.json()}
+    scheduled = rows["ops.backup_schedule"]
+    assert scheduled["completed"] == 1 and scheduled["waiting"] == 0
+    assert scheduled["last_success_at"].startswith("2026-11-28T19:00:00")
+    assert rows["ops.backup_download"]["verified_downloads"] == 1
+    assert save(client, changes).status_code == 200
+    schedule = client.get("/api/admin/backups/schedule").json()
+    assert schedule["paused"]
+    assert schedule["last_success_at"] == scheduled["last_success_at"]
+    next_slot = datetime.fromisoformat(schedule["next_scheduled_at"])
+    assert next_slot > datetime.now(CST) and next_slot.strftime("%H:%M") == client.app.state.system.parameters.backup_time
+
+    errors = client.get("/api/admin/maintenance/errors").json()
+    failed_row, = [row for row in errors if row["job_id"] == failed_id]
+    assert failed_row["retry_features"] == ["ops.backup_schedule"]
+    denied = client.post(f"/api/admin/jobs/{failed_id}/retry")
+    assert denied.status_code == 403 and denied.json()["code"] == "feature_disabled"
+    login(client, "yang")
+    assert client.get("/api/admin/backups/schedule").status_code == 403
+
+
 def test_paused_queue_filters_before_limit_and_preserves_attempts(database, settings):
     pool = create_session_pool(settings)
     features = FeatureFlags(settings)
@@ -222,6 +288,14 @@ def test_review_publish_vectors_and_cached_media_remain_guarded(settings, tmp_pa
         change(6, {"catalog.permanent_links": True})
         assert flow.call("other", "GET", "/api/l/" + link).status_code == 200
         assert flow.call("other", "GET", download).status_code == 403
+        check = f"/api/files/{asset.id}/check"
+        assert flow.call("other", "GET", check + "?purpose=preview").status_code == 403
+        change(7, {"catalog.preview": True})
+        preview_check = flow.call("other", "GET", check + "?purpose=preview")
+        assert preview_check.status_code == 200 and preview_check.json()["is_image"]
+        assert preview_check.json()["url"].startswith(preview + "?")
+        assert flow.call("other", "GET", preview_check.json()["url"]).status_code == 200
+        assert flow.call("other", "GET", check).status_code == 403
 
 
 def test_purge_rechecks_after_file_and_requires_final_reviewers_confirmation(settings, tmp_path, monkeypatch):
@@ -250,6 +324,12 @@ def test_purge_rechecks_after_file_and_requires_final_reviewers_confirmation(set
         params["confirm"] = product.product_code
         purge = create_operation(flow, project, "purge", params, "admin")
         submit(flow, purge, params, "admin")
+        proposed = flow.call("admin", "POST", CONTROL + "/preview", {
+            "revision": 0, "changes": {"postop.purge": False},
+        })
+        assert proposed.status_code == 200, proposed.text
+        frozen_scope, = proposed.json()[0]["deletions"]
+        assert frozen_scope["completed_files"] == 0 and frozen_scope["remaining_files"] == 2
         approve(flow)
         path = f"/api/operations/{purge}/execute"
         args = {"confirm_code": product.product_code}
@@ -273,6 +353,12 @@ def test_purge_rechecks_after_file_and_requires_final_reviewers_confirmation(set
             records = list(session.scalars(select(ExpectedDeletion).where(ExpectedDeletion.batch_id == purge)))
             assert len(records) == 2 and sum(row.completed_at is not None for row in records) == 1
             assert session.scalar(select(Job).where(Job.status == "paused")).attempts == 0
+        proposed = flow.call("admin", "POST", CONTROL + "/preview", {
+            "revision": 1, "changes": {"postop.purge": True},
+        })
+        assert proposed.status_code == 200, proposed.text
+        running_scope, = proposed.json()[0]["deletions"]
+        assert running_scope["completed_files"] == 1 and running_scope["remaining_files"] == 1
         reopened = flow.call("admin", "PATCH", CONTROL, {
             "revision": 1, "changes": {"postop.purge": True}, "reason": "允许终审再次确认",
         })

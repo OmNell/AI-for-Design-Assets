@@ -6,9 +6,10 @@ from PIL import Image
 import pytest
 from sqlalchemy import select
 
-from app.db.models import (AccessLog, AiCall, Batch, BatchProduct, CatalogFile, HistoryVersion, Link, Product,
+from app.db.models import (AccessLog, AiCall, Batch, BatchProduct, CatalogFile, HistoryVersion, Link, Product, Setting,
                            ProductRelation, Project, ReviewRound, ReviewSnapshot)
 from app.services.nas import Access, Region
+from app.services.features import KEY
 from app.services.nas.factory import create_paths
 from test_ai_pipeline import describe_all
 from test_ingest import app_for, start
@@ -85,6 +86,34 @@ def test_document_supplement_full_sha_and_no_ai(formal):
         assert snapshot.content["operation"]["params"]["files"] == [{"id": file_id, "choice": "keep_both"}]
         assert snapshot.content["operation"]["after"]["files"]
         assert all(f["fingerprint_kind"] == "full" and len(f["fingerprint"]) == 64 for f in snapshot.content["files"])
+
+
+@pytest.mark.parametrize("rejected", [False, True])
+def test_paused_replacement_can_be_saved_as_new_file_and_submitted(formal, rejected):
+    flow, project_id = formal
+    base = upload(flow, project_id, {"01定稿文件/旧稿.ai": b"new content"})
+    conflict, = flow.call("one", "GET", base + "/operation").json()["conflicts"]
+    file_id = conflict["id"]
+    replace = {"params": {"files": [{"id": file_id, "choice": "replace"}]}}
+    assert flow.call("one", "PUT", base + "/operation", replace).status_code == 200
+    assert flow.call("one", "POST", base + "/confirm").json()["status"] == "待核对"
+    if rejected:
+        assert flow.call("one", "POST", base + "/submit", {}).status_code == 200
+        flow.base = "/api/review/" + base.rsplit("/", 1)[-1]
+        assert flow.audit("first", "claim").status_code == 200
+        assert flow.audit("first", "reject", {"comment": "请另存"}).status_code == 200
+    with flow.client.app.state.database.session() as session:
+        session.add(Setting(key=KEY, value={"revision": 1, "flags": {"postop.replace": False}}, encrypted=False))
+
+    blocked = flow.call("one", "POST", base + "/submit", {})
+    assert blocked.status_code == 403 and blocked.json()["code"] == "feature_disabled"
+    keep_both = {"params": {"files": [{"id": file_id, "choice": "keep_both"}]}}
+    updated = flow.call("one", "PUT", base + "/operation", keep_both)
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["params"]["files"] == keep_both["params"]["files"]
+    submitted = flow.call("one", "POST", base + "/submit", {})
+    assert submitted.status_code == 200, submitted.text
+    assert submitted.json()["batch"]["round"] == (2 if rejected else 1)
 
 
 @pytest.mark.parametrize("reviewer", ["first", "final"])

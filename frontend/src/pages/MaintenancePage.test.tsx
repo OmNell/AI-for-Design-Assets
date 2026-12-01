@@ -5,6 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ArchiveRepairsPage, MaintenancePage } from './MaintenancePage'
+import { FeatureAvailability } from '../components/FeatureVisibility'
 
 const response = (value: unknown) => new Response(JSON.stringify(value))
 let container: HTMLDivElement
@@ -34,9 +35,11 @@ async function until(check: () => boolean) {
   throw new Error('界面没有显示预期结果')
 }
 
-function mount(path: string, repairs = false) {
+function mount(path: string, repairs = false, paused?: Record<string, string>) {
   act(() => root.render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={[path]}>
-    {repairs ? <ArchiveRepairsPage /> : <MaintenancePage />}
+    <FeatureAvailability.Provider value={paused}>
+      {repairs ? <ArchiveRepairsPage /> : <MaintenancePage />}
+    </FeatureAvailability.Provider>
   </MemoryRouter></QueryClientProvider>))
 }
 
@@ -88,4 +91,29 @@ it('从异常列表按商品和索引代次重试正式向量', async () => {
   act(() => button('重试此商品向量')?.click())
   await until(() => container.textContent?.includes('已提交向量重试。') === true)
   expect(posts).toEqual(['/api/admin/vector-indexes/3/retry?product_id=17'])
+})
+
+it('保留已暂停来源的失败记录，并只显示可用来源的重试入口', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response([
+    { kind: 'backup', reason: '上次定时备份失败', object_id: 17, job_id: 17, retry: 'system', retry_features: ['ops.backup_schedule'] },
+    { kind: 'backup', reason: '上次手动备份失败', object_id: 18, job_id: 18, retry: 'system', retry_features: ['ops.backup_manual'] },
+  ])))
+  mount('/admin/maintenance?tab=errors', false, { 'ops.backup_schedule': 'ops.backup_schedule' })
+  await until(() => !!button('重试后台任务'))
+  expect(container.textContent).toContain('上次定时备份失败')
+  expect(button('重试后台任务')?.closest('tr')?.textContent).toContain('上次手动备份失败')
+  expect([...container.querySelectorAll('button')].filter(node => node.textContent === '重试后台任务')).toHaveLength(1)
+})
+
+it('定时备份暂停时仍显示最近成功和下次计划时间', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => response(url.endsWith('/schedule') ? {
+    last_success_at: '2026-11-30T03:00:00+08:00', next_scheduled_at: '2026-12-01T03:00:00+08:00', paused: true,
+  } : [])))
+  mount('/admin/maintenance?tab=backup')
+  await until(() => container.textContent?.includes('下次计划备份') === true)
+  const descriptions = [...container.querySelectorAll('dd')].map(node => node.textContent)
+  expect(container.textContent).toContain('上次成功备份')
+  expect(descriptions[0]).toContain('2026/11/30')
+  expect(descriptions[1]).toContain('2026/12/1')
+  expect(descriptions[1]).toContain('定时备份已暂停')
 })

@@ -130,7 +130,11 @@ function ReviewWorkspace({ id }: { id: number }) {
   })
   const supplementaryTodo = !isSupplement ? [] : [
     !supplementData ? '等待载入补充核对' : '',
-    supplementDirty ? '保存补充的身份和关系复核' : '',
+    supplementDirty ? '保存补充核对' : '',
+    !available('postop.replace') && (supplementData?.params.files?.some(row => row.choice === 'replace') ||
+      assignments.some(row => row.existing_product_id !== null)) ? '替换已暂停，请调整补充方案' : '',
+    supplementData?.conflicts.some(file => file.conflict === 'conflict' &&
+      !supplementData.params.files?.some(choice => choice.id === file.id)) ? '选择同名文件处理方式' : '',
     supplementData && products.some(product => !assignments.some(item => item.id === product.id)) ? '为每张补充主图选择商品身份' : '',
     supplementData?.required_relation_reviews?.some(id => supplementData.params.relation_reviews?.[String(id)] === undefined) ? '原套装关系待复核' : '',
   ].filter(Boolean)

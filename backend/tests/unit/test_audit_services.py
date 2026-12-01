@@ -2,6 +2,7 @@
 from datetime import datetime
 from pathlib import Path
 
+from app.config import ReviewConfig
 from app.db.database import Database
 from app.db.models import CompanyIndustryMap
 from app.services.admin.company_map import company_path, match_company
@@ -22,6 +23,16 @@ def test_overdue_excludes_weekends_and_partial_days() -> None:
     assert not review_overdue(friday, datetime(2026, 11, 15, 18, tzinfo=LOCAL), 1)
     assert not review_overdue(friday, datetime(2026, 11, 16, 16, tzinfo=LOCAL), 1)
     assert review_overdue(friday, datetime(2026, 11, 16, 16, 1, tzinfo=LOCAL), 1)
+
+
+def test_overdue_respects_company_holiday_and_makeup_workday() -> None:
+    calendar = ReviewConfig.model_validate({
+        "calendar_overrides": {"2026-11-14": "workday", "2026-11-16": "holiday"},
+    }).calendar_overrides
+    friday = datetime(2026, 11, 13, 16, tzinfo=LOCAL)
+    assert review_overdue(friday, datetime(2026, 11, 14, 16, 1, tzinfo=LOCAL), 1, calendar)
+    assert not review_overdue(friday, datetime(2026, 11, 17, 16, tzinfo=LOCAL), 2, calendar)
+    assert review_overdue(friday, datetime(2026, 11, 17, 16, 1, tzinfo=LOCAL), 2, calendar)
 
 
 def test_wp07_upgrade_keeps_snapshot_and_existing_directory_numbers(tmp_path: Path) -> None:

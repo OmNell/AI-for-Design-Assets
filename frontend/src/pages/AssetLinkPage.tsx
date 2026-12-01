@@ -19,10 +19,11 @@ function FileView({ id, url, historical, operations }: { id: number; url?: strin
   const available = useFeatureVisibility()
   const canDownload = available('catalog.download')
   const canPreview = available('catalog.preview')
-  const query = useQuery({ queryKey: ['catalog-file', id], queryFn: () => checkFile(id), enabled: canDownload })
+  const purpose = canDownload ? 'download' : 'preview'
+  const query = useQuery({ queryKey: ['catalog-file', id, purpose], queryFn: () => checkFile(id, purpose), enabled: canDownload || canPreview })
   const [show, setShow] = useState(false)
   const [error, setError] = useState('')
-  if (!canDownload) return <Panel><UnderConstruction /></Panel>
+  if (!canDownload && !canPreview) return <Panel><UnderConstruction /></Panel>
   if (query.isPending) return <Panel><p role="status">正在检查文件权限…</p></Panel>
   if (query.isError) return <Notice message={query.error instanceof ApiError && query.error.status === 410 ? '该文件已物理删除' : query.error.message} />
   const file = query.data
@@ -38,10 +39,11 @@ function FileView({ id, url, historical, operations }: { id: number; url?: strin
     {file.warning && <p role="alert" className="mt-3 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">{file.warning}</p>}
     <div className="mt-4 flex flex-wrap items-center gap-2">
       {file.is_image && canPreview && <Button primary={false} onClick={() => setShow(value => !value)}>{show ? '关闭预览' : '预览图片'}</Button>}
-      <Button onClick={download}>下载文件</Button>
+      {canDownload && <Button onClick={download}>下载文件</Button>}
       {url && <CopyLink url={url} />}
       {operations && <Link to={operations} className="text-sm text-blue-700 underline">资产操作与历史</Link>}
     </div>
+    {!canDownload && <div className="mt-4"><UnderConstruction>下载功能</UnderConstruction></div>}
     {error && <p role="alert" className="mt-3 text-red-800">{error}</p>}
   </Panel>{show && canPreview && <Panel><AssetPreview fileId={id} name={file.name} warning={file.warning} /></Panel>}</div>
 }

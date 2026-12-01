@@ -1,6 +1,6 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码为 V1.1.11，Windows 候选包的默认构建标识为 `v1.1.11-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1111--2026-11-30)
+当前源码为 V1.1.12，Windows 候选包的默认构建标识为 `v1.1.12-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1112--2026-12-01)
 
 ## 部署前准备
 
@@ -29,7 +29,7 @@
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.11-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.12-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -70,7 +70,7 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.11 沿用 Alembic 头版本 `0024_project_company_fk`，使用既有 SQLite 设置表存储功能开关。从 V1.1.10 升级时，按下文备份数据并绑定开关负责人。
+V1.1.12 的 Alembic 头版本为 `0024_project_company_fk`。从 V1.1.11 升级时按下文备份并沿用现有开关配置。从 V1.1.10 升级时还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
 
 从 V1.1.9 等更早版本升级时，迁移会将 SQLite 更新到 `0024_project_company_fk`。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
 
@@ -88,6 +88,17 @@ V1.1.11 沿用 Alembic 头版本 `0024_project_company_fk`，使用既有 SQLite
 首次接入旧数据库时，开关按开启状态运行。涉及登录、终审、备份或删除的现场验收应使用隔离环境和已授权的测试批次。退回早于功能开关的版本前，逐项核对依然暂停的业务，避免回退引起业务重新开放。
 
 暂存备份时，`restore-report.json` 记录当时能够读取的当前修订、暂存修订与逐项差异。接管前核对暂存库中的绑定账号以及暂停项，由王成源在隔离工作台复核并保存所选状态，再按数据恢复流程切换。如果原库不可读，以暂存库状态和已确认的运维记录逐项核对。绑定缺失或账号无法登录时，先在受保护的部署配置中按用户表修正账号绑定，再重启核验。
+
+## 审核工作日历
+
+在运行的 `config.yaml` 的 `review.calendar_overrides` 中录入公司已确认的排班例外。工作台按北京时间计算审核期限，标为 `holiday` 的日期跳过，标为 `workday` 的日期计入工作日。未登记的日期按周一至周五计算。重启服务后，待审批次按新日历计算超期提醒。以下日期用于说明配置格式。
+
+```yaml
+review:
+  calendar_overrides:
+    "2027-01-01": holiday
+    "2027-01-09": workday
+```
 
 ## 数据恢复
 

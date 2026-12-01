@@ -99,7 +99,7 @@ function AuthBootstrap() {
       <Route path="/projects/:id/operations" element={<FeaturePage feature="catalog.browse"><ProjectOperationsPage /></FeaturePage>} />
       <Route path="/batches/:id/operation" element={<OperationPage />} />
       <Route path="/products/:id" element={<FeaturePage feature="catalog.browse"><ProductPage /></FeaturePage>} />
-      <Route path="/files/:id" element={<FeaturePage feature="catalog.download"><FilePage /></FeaturePage>} />
+      <Route path="/files/:id" element={<FilePage />} />
       <Route path="/l/:linkId" element={<FeaturePage feature="catalog.permanent_links"><AssetLinkPage /></FeaturePage>} />
       <Route path="/admin/asset-findings" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><FindingsPage /></RoleGuard>} />
       <Route path="/batches/:id" element={<BatchDetailPage />} />

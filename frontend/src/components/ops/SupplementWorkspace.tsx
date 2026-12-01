@@ -52,7 +52,10 @@ function ConflictFiles({ data, choices, onChoice, replacedMains = new Set<number
           <SupplementPictures key={version ?? 'draft'} batchId={data.batch_id} version={version} original={old} uploaded={row} />}
         {row.conflict === 'conflict' && (onChoice ? <label className="mt-3 block text-sm">冲突处理
           <select className="field mt-1" value={choices[row.id] ?? ''} onChange={event => onChoice(row.id, event.target.value as ConflictChoice | '')}>
-            <option value="">请选择</option>{Object.entries(choiceNames).filter(([value]) => canReplace || value !== 'replace').map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select>
+            <option value="">请选择</option>
+            {(canReplace || choices[row.id] === 'replace') && <option value="replace" disabled={!canReplace}>替换原文件</option>}
+            <option value="keep_both">另存为新文件（自动命名）</option>
+          </select>
         </label> : <p className="mt-2 text-sm text-slate-600">{choiceNames[choices[row.id]] ?? '未选择处理方式'}</p>)}
       </section>
     })}
@@ -125,6 +128,7 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
   const fileChoices = Object.fromEntries((choices.files ?? []).map(row => [row.id, row.choice]))
   const replacedMains = new Set(products.filter(product => assignments.some(row => row.id === product.id && row.existing_product_id))
     .map(product => product.batch_file_id))
+  const replacementBlocked = !canReplace && (Object.values(fileChoices).includes('replace') || replacedMains.size > 0)
   const oldProducts = data.before.products
   const oldItems = oldProducts.filter(row => row.kind === 'item' && row.status === 'active')
   const newItems = products.filter(row => row.kind === 'item' && !assignments.some(a => a.id === row.id && a.existing_product_id))
@@ -144,7 +148,11 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
   const updateOldSet = (id: number, items: number[]) => choose({ relation_reviews: { ...choices.relation_reviews, [id]: items } })
   return <Panel><details open><summary className="cursor-pointer text-lg font-semibold">补充文件与商品身份核对</summary>
     <div className="mt-4 space-y-4">
-      <ConflictFiles data={data} choices={fileChoices} replacedMains={replacedMains} version={version} />
+      <ConflictFiles data={data} choices={fileChoices} replacedMains={replacedMains} version={version}
+        onChoice={editable && !busy && !saving ? (id, choice) => {
+          const files = (choices.files ?? []).filter(row => row.id !== id)
+          choose({ files: choice ? [...files, { id, choice }] : files })
+        } : undefined} />
       {!!products.length && <p className="text-sm text-slate-600">为每张主图选择新增商品或具体的替换目标。保存替换目标后，原标签与新识别值会出现在右侧核对面板。</p>}
       {preferredProduct && <p className="text-sm text-slate-600">从「{oldProducts.find(row => row.id === preferredProduct)?.display_name ?? '商品'}」的替换入口进入，请在相应主图中手动选择商品。</p>}
       <fieldset disabled={!editable || busy || saving} className="space-y-3">
@@ -189,7 +197,8 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
             <button type="button" className={`mt-2 ${linkClass}`} onClick={() => updateOldSet(id, proposed)}>{confirmedRelations(id) ? '已复核，重新确认' : '确认关联关系'}</button>
           </div>
         })}
-        {editable && <Button primary={false} disabled={busy || saving} onClick={() => void apply()}>保存身份与关联复核</Button>}
+        {editable && replacementBlocked && <UnderConstruction>替换已暂停，请改为另存或新增商品。</UnderConstruction>}
+        {editable && <Button primary={false} disabled={busy || saving || replacementBlocked} onClick={() => void apply()}>保存补充核对</Button>}
       </fieldset>
       {message && <p role="status" className="text-sm">{message}</p>}
     </div></details></Panel>

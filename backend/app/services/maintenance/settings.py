@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.config import Settings
 from app.db.models import BackupRecord, Batch, Job, Project, Setting, User, utcnow
 from app.errors import AppError
+from app.schemas.maintenance import BackupSchedule
 from app.services.auth.service import AuthService
 from app.services.jobs import JobQueue
 from app.services.features.jobs import maintenance_feature, runnable
@@ -180,6 +181,17 @@ class SystemService:
     def backup_allowed(self, session: Session) -> bool:
         return backup_allowed(session, self.auth.config)
 
+    def next_backup_at(self) -> datetime:
+        trigger = self.scheduler.get_job("backup").trigger
+        return trigger.get_next_fire_time(None, datetime.now(CST))
+
+    def backup_schedule(self) -> BackupSchedule:
+        with self.auth.lock, self.auth.database.session() as session:
+            last_verified = session.scalar(select(func.max(BackupRecord.verified_at)).join(Job)
+                                           .where(Job.status == "done"))
+            return BackupSchedule(last_success_at=last_verified, next_scheduled_at=self.next_backup_at(),
+                paused="ops.backup_schedule" in self.auth.features.unavailable(session))
+
     def schedule_after_publication(self, session: Session) -> None:
         if (not self.auth.config.recovery.backup_on_publication or not self.backup_allowed(session)
                 or "ops.backup_on_publication" in self.auth.features.unavailable(session)):
@@ -209,7 +221,7 @@ class SystemService:
         except AppError as exc:
             logging.getLogger("nas_workbench").warning("正式发布后的备份未入队（%s）", exc.code)
 
-    def _flush_publication_backup(self, session: Session) -> None:
+    def flush_publication_backup(self, session: Session) -> None:
         pending = session.scalar(select(Setting).where(Setting.key == PUBLICATION_BACKUP_PENDING))
         if (pending is not None and self.auth.config.recovery.backup_on_publication
                 and "ops.backup_on_publication" not in self.auth.features.unavailable(session)
@@ -218,7 +230,7 @@ class SystemService:
 
     def backup_job_changed(self, session: Session, job: Job) -> None:
         if job.status in ("done", "failed"):
-            self._flush_publication_backup(session)
+            self.flush_publication_backup(session)
 
     def tick(self, when: datetime) -> None:
         now = when.astimezone(CST)
@@ -242,7 +254,7 @@ class SystemService:
         self.scheduler.start()
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            self._flush_publication_backup(session)
+            self.flush_publication_backup(session)
         # 服务在调度分钟内重启时，由持久时隙防止重复启动。
         for kind in ("inspection", "backup"):
             self._scheduled(kind)

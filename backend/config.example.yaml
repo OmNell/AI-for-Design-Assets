@@ -41,6 +41,7 @@ ai:
   stall_alert_min: 30
 review:
   overdue_days: 3
+  calendar_overrides: {}  # 公司排班例外，以 YYYY-MM-DD 为键，填 holiday（休息）或 workday（上班）
 purge:
   cooling_days: 30
 schedule:

@@ -40,6 +40,31 @@ beforeEach(() => {
 })
 afterEach(() => { act(() => root.unmount()); host.remove(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
 
+it.each(['/files/207', '/l/example'])('仅暂停下载时 %s 仍可预览', async path => {
+  logged = true
+  paused = { 'catalog.download': 'catalog.download' }
+  window.history.replaceState({}, '', path)
+  const originalFetch = fetch
+  const fetcher = vi.fn((url: string, options?: RequestInit) => {
+    if (url === '/api/l/example') return Promise.resolve(response({
+      kind: 'file', target_id: 207, project_id: 1, url: '/l/example', status: 'active',
+    }))
+    if (url === '/api/files/207/check?purpose=preview') return Promise.resolve(response({
+      id: 207, name: '旧稿.jpg', size: 2048, status: 'active', is_image: true, warning: null, url: '/api/files/207/preview',
+    }))
+    return originalFetch(url, options)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  act(() => root.render(<App />))
+  await until(() => host.textContent!.includes('旧稿.jpg'))
+  const preview = [...host.querySelectorAll('button')].find(node => node.textContent === '预览图片')
+  expect(preview).toBeDefined()
+  expect(host.textContent).not.toContain('下载文件')
+  expect(host.textContent).toContain('正在建设中')
+  act(() => preview?.click())
+  await until(() => fetcher.mock.calls.some(([url]) => url.startsWith('/api/files/207/preview?')))
+})
+
 it('未登录访问深层路径跳登录页', async () => {
   act(() => root.render(<App />)); await settle()
   expect(window.location.pathname).toBe('/login')
@@ -188,6 +213,36 @@ it('负责人先预览影响，再提交开关、修订号和原因', async () =
   await until(() => host.textContent!.includes('当前修订号 2'))
   expect(submissions).toEqual([{ revision: 1, changes: { 'search.quick': false }, reason: '临时停用' }])
   expect(document.querySelector('dialog')).toBeNull()
+})
+
+it('开关确认面板显示删除检查点及备份计划', async () => {
+  logged = true; roles = ['admin']; canManage = true
+  window.history.replaceState({}, '', '/admin/feature-flags')
+  const baseFetch = fetch
+  const common = { impact: '暂停执行', enabled: true, blocked_by: null, waiting: 1, running: 0, batches: 1 }
+  const purge = { ...common, key: 'postop.purge', label: '物理删除', package: 12 }
+  const backup = { ...common, key: 'ops.backup_schedule', label: '定时备份', package: 13 }
+  vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+    if (url === '/api/admin/feature-flags') return Promise.resolve(response({
+      revision: 1, updated_at: null, version: '1.1.11', read_only_recovery: false, flags: [purge, backup], history: [],
+    }))
+    if (url === '/api/admin/feature-flags/preview') return Promise.resolve(response([
+      { ...purge, enabled: false, deletions: [{ batch_no: 'B123', status: '入库中', completed_files: 1, remaining_files: 2 }] },
+      { ...backup, enabled: false, backup: { completed: 5, waiting: 1, running: 0, verified_downloads: null,
+        last_success_at: '2026-11-30T03:00:00+08:00', next_scheduled_at: '2026-12-01T03:00:00+08:00', publication_pending: false } },
+    ]))
+    return baseFetch(url, options)
+  }))
+  act(() => root.render(<App />))
+  await until(() => host.querySelectorAll('input[role="switch"]').length === 2)
+  for (const toggle of host.querySelectorAll<HTMLInputElement>('input[role="switch"]')) act(() => toggle.click())
+  const preview = [...host.querySelectorAll('button')].find(node => node.textContent?.startsWith('预览并保存'))!
+  act(() => preview.click())
+  await until(() => !!document.querySelector('dialog[open]'))
+  const dialog = document.querySelector('dialog')!
+  expect(dialog.textContent).toContain('已删除 1 个文件 · 将暂停 2 个文件')
+  expect(dialog.textContent).toContain('已完成 5 次')
+  expect(dialog.textContent).toContain('下次计划备份')
 })
 
 

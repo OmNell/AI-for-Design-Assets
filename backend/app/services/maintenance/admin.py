@@ -22,6 +22,7 @@ from app.services.ai.orchestrator import PROCESSING, ai_run_stalled
 from app.services.auth.service import AuthService, LoginContext
 from app.services.backup.format import measure
 from app.services.catalog.media import MediaService
+from app.services.features.jobs import job_features
 from app.services.jobs import JobContext, JobFailure, JobQueue
 from app.services.maintenance.settings import CST
 from app.services.nas import NasNotFound, NasPermissionDenied, Region
@@ -205,9 +206,11 @@ class AdminService:
             errors = []
             for job in session.scalars(select(Job).where(Job.status == "failed").order_by(Job.id.desc()).limit(100)):
                 payload = job.payload if isinstance(job.payload, dict) else {}
+                system_retry = job.kind in ("inspection", "backup")
                 errors.append(ErrorItem(kind=job.kind, reason=job.error or "任务失败", object_id=job.id, job_id=job.id,
                     batch_id=payload.get("batch_id"), generation=payload.get("generation"),
-                    retry="system" if job.kind in ("inspection", "backup") else
+                    retry_features=list(job_features(session, job)) if system_retry else [],
+                    retry="system" if system_retry else
                     "candidate" if job.kind == "embed_index" else "actor"))
             alerts = session.execute(select(AiAlert, Batch).join(Batch, Batch.id == AiAlert.batch_id).where(
                 Batch.status == PROCESSING, Batch.payload["ai_run"].as_string() == AiAlert.run_id).order_by(AiAlert.id.desc()))

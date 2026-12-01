@@ -5,7 +5,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import {
-  ackFinding, backupDownload, createRepairs, executeCleanup, exportLogs, getBackups, getCleanup, getErrors,
+  ackFinding, backupDownload, createRepairs, executeCleanup, exportLogs, getBackups, getBackupSchedule, getCleanup, getErrors,
   getFindings, getOpsLogs, getRepairs, getRuns, getSearchLogs, getSystem, previewCleanup, rebuildThumbs,
   retrySystem, runMaintenance, saveSystem, type CleanupPreview, type SystemJob, type SystemParameters,
 } from '../api/maintenance'
@@ -17,7 +17,8 @@ const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区
 const kindNames: Record<string, string> = { moved: '违规移动', modified: '内容变化', unregistered: '未登记', missing: '文件丢失',
   archive_broken: '档案异常', inspection: '巡检', backup: '备份', catalog_thumb: '缩略图重建',
   embed_index: '向量候选索引', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图' }
-const time = (value: string | null) => value ? new Date(value.endsWith('Z') || /[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z').toLocaleString('zh-CN') : '—'
+const time = (value: string | null, timeZone?: string) => value ?
+  new Date(value.endsWith('Z') || /[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z').toLocaleString('zh-CN', { timeZone }) : '—'
 const message = (reason: unknown) => reason instanceof Error ? reason.message : '操作失败，请稍后重试'
 
 function Load({ loading, error, children }: { loading: boolean; error: unknown; children: ReactNode }) {
@@ -119,7 +120,15 @@ function Inspection() {
 function Backups() {
   const available = useFeatureVisibility()
   const backups = useQuery({ queryKey: ['maintenance', 'backup'], queryFn: getBackups, refetchInterval: 5000 })
+  const schedule = useQuery({ queryKey: ['maintenance', 'backup-schedule'], queryFn: getBackupSchedule, refetchInterval: 5000 })
   return <div className="space-y-4"><Trigger kind="backup" />
+    <Load loading={schedule.isPending} error={schedule.error}>
+      {schedule.data && <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
+        <div><dt className="text-slate-600">上次成功备份</dt><dd>{time(schedule.data.last_success_at, 'Asia/Shanghai')}</dd></div>
+        <div><dt className="text-slate-600">下次计划备份（北京时间）</dt><dd>{time(schedule.data.next_scheduled_at, 'Asia/Shanghai')}
+          {(schedule.data.paused || !available('ops.backup_schedule', false)) && '（定时备份已暂停）'}</dd></div>
+      </dl>}
+    </Load>
     <Quiet>归档包含用于恢复的密钥。仅授权管理员可下载，请存放于受限位置。</Quiet>
     <Load loading={backups.isPending} error={backups.error}>
       <Table columns={['备份包', '大小', '状态', '验证时间', '下载']}>{backups.data?.map(row => <tr key={row.id}>
@@ -218,7 +227,9 @@ function Errors() {
     <Table columns={['异常', '原因', '相关对象', '处理入口']}>{errors.data?.map((row, index) => <tr key={`${row.kind}-${row.object_id}-${index}`}>
       <td>{kindNames[row.kind] ?? row.kind}</td><td className="break-all">{row.reason}</td>
       <td>{row.batch_id ? <Link className={linkClass} to={`/batches/${row.batch_id}`}>批次 #{row.batch_id}</Link> : `#${row.object_id}`}</td>
-      <td>{available('ops.job_retry', false) && row.retry === 'system' && row.job_id && <Button primary={false} disabled={retry.isPending} onClick={() => retry.mutate(row.job_id!)}>重试后台任务</Button>}
+      <td>{available('ops.job_retry', false) && row.retry === 'system' && row.job_id &&
+        (row.retry_features ?? []).every(feature => available(feature, false)) &&
+        <Button primary={false} disabled={retry.isPending} onClick={() => retry.mutate(row.job_id!)}>重试后台任务</Button>}
         {available('ops.vector_rebuild', false) && (row.retry === 'formal_vector' || row.retry === 'vector_index') && row.generation !== null &&
           <Button primary={false} disabled={retryVector.isPending} onClick={() => retryVector.mutate({
             generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,

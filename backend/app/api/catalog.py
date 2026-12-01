@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 import re
-from typing import Annotated, Callable, Iterator
+from typing import Annotated, Callable, Iterator, Literal
 
 import anyio
 from fastapi import APIRouter, Depends, Query, Request
@@ -46,8 +46,8 @@ def product(product_id: int, request: Request, login: Login) -> ProductDetail:
 
 
 @router.get("/api/files/{file_id}/check", response_model=FileCheck)
-def check(file_id: int, request: Request, login: Login) -> FileCheck:
-    return request.app.state.catalog.media.check(file_id, login, client_host(request))
+def check(file_id: int, request: Request, login: Login, purpose: Literal["download", "preview"] = "download") -> FileCheck:
+    return request.app.state.catalog.media.check(file_id, login, client_host(request), purpose=purpose)
 
 
 @router.post("/api/files/download-many", response_model=list[DownloadItem])

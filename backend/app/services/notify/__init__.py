@@ -1,7 +1,9 @@
 """统一通知入口：第一版只有站内待办（由批次状态实时汇总），钉钉接口预留为空实现。"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from collections.abc import Mapping
+from datetime import date, datetime, timedelta, timezone
+from typing import Literal
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -18,14 +20,17 @@ from app.services.review.policy import recused
 LOCAL = timezone(timedelta(hours=8))
 
 
-def review_overdue(start: datetime, now: datetime, workdays: int) -> bool:
-    """以进入本阶段的本地钟点为界，按周一至周五推算期限。"""
+def review_overdue(start: datetime, now: datetime, workdays: int,
+                   calendar: Mapping[date, Literal["workday", "holiday"]] | None = None) -> bool:
+    """以进入本阶段的本地钟点为界，优先按公司指定日期推算。"""
     if start.tzinfo is None:
         start = start.replace(tzinfo=timezone.utc)
     deadline = start.astimezone(LOCAL)
+    calendar = calendar or {}
     while workdays > 0:
         deadline += timedelta(days=1)
-        if deadline.weekday() < 5:
+        override = calendar.get(deadline.date())
+        if override == "workday" or (override is None and deadline.weekday() < 5):
             workdays -= 1
     return now > deadline
 
@@ -105,9 +110,10 @@ class NotifyService:
                 waiting = [row for row in batches if row.status in ("待初审", "待终审")
                            and match_company(session, batch_company(row)) is None]
                 add("path_pending", "位置待定，等待对照表录入", waiting, "/admin/company-map")
-                limit = self.auth.config.review.overdue_days
+                review = self.auth.config.review
+                limit = review.overdue_days
                 overdue = [row for row in batches if row.status in ("待初审", "待终审")
-                           and review_overdue(stage_since(row), now, limit)]
+                           and review_overdue(stage_since(row), now, limit, review.calendar_overrides)]
                 add("overdue", f"待审超过 {limit} 个工作日", overdue, single(overdue, "/review/{id}") if overdue else "/")
             unfinished = [row for row in batches if row.status in ("入库中", "入库异常") and (
                 "admin" in roles or ("final_reviewer" in roles and row.final_reviewer_id == user.id))]

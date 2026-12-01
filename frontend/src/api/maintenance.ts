@@ -27,6 +27,9 @@ export interface Backup {
   id: number; job_id: number; name: string; status: string; size: number | null; verified_at: string | null
   created_at: string; local_retained: boolean; error: string | null
 }
+export interface BackupSchedule {
+  last_success_at: string | null; next_scheduled_at: string; paused: boolean
+}
 export interface CleanupTarget {
   key: string; label: string; kind: string; batch_id: number | null; project_code: string | null; owner: string | null
   eligible: boolean; status: string; created_at: string | null; updated_at: string | null; size: number; files: number
@@ -37,6 +40,7 @@ export interface CleanupPreview {
 export interface ErrorItem {
   kind: string; reason: string; object_id: number; batch_id: number | null; job_id: number | null
   retry: 'system' | 'candidate' | 'actor' | 'formal_vector' | 'vector_index' | null; generation: number | null
+  retry_features?: string[]
 }
 export interface LogBase { id: number; ts: string; user_id: number | null; username: string | null }
 export interface OperationLog extends LogBase {
@@ -58,6 +62,7 @@ export const getFindings = (query: string): Promise<Finding[]> => request(`${api
 export const ackFinding = (id: number): Promise<Finding> => post(`${api}/inspection/findings/${id}/ack`)
 export const runMaintenance = (kind: SystemJob): Promise<unknown> => post(`${api}/maintenance/${kind}/run`)
 export const getBackups = (): Promise<Backup[]> => request(`${api}/backups`)
+export const getBackupSchedule = (): Promise<BackupSchedule> => request(`${api}/backups/schedule`)
 export const backupDownload = (id: number) => `${api}/backups/${id}/download`
 export const getCleanup = (): Promise<CleanupTarget[]> => request(`${api}/temp-cleanup`)
 export const previewCleanup = (key: string): Promise<CleanupPreview> => post(`${api}/temp-cleanup/preview/${key}`)

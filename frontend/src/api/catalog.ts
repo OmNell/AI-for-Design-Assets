@@ -45,7 +45,8 @@ export const getProject = (id: number): Promise<ProjectDetail> => request(`/api/
 export const getProjectFiles = (id: number, category?: string): Promise<FileRow[]> => request(`/api/projects/${id}/files${category ? `?category=${encodeURIComponent(category)}` : ''}`)
 export const getProduct = (id: number): Promise<ProductDetail> => request(`/api/products/${id}`)
 export const getLink = (id: string): Promise<ResolvedLink> => request(`/api/l/${encodeURIComponent(id)}`)
-export const checkFile = (id: number): Promise<FileCheck> => request(`/api/files/${id}/check`)
+export const checkFile = (id: number, purpose: 'download' | 'preview' = 'download'): Promise<FileCheck> =>
+  request(`/api/files/${id}/check${purpose === 'preview' ? '?purpose=preview' : ''}`)
 export const downloadMany = (fileIds: number[]): Promise<DownloadItem[]> => request('/api/files/download-many', { method: 'POST', body: JSON.stringify({ file_ids: fileIds }) })
 export const getDelivery = (id: number, transfer: string): Promise<DownloadProgress> => request(`/api/files/${id}/downloads/${encodeURIComponent(transfer)}`)
 export const getFindings = (): Promise<AssetFinding[]> => request('/api/admin/asset-findings')

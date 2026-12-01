@@ -16,6 +16,14 @@ export interface FeatureImpact extends Feature {
   batches: number
 }
 
+export interface FeaturePreview extends FeatureImpact {
+  deletions?: { batch_no: string; status: string; completed_files: number; remaining_files: number | null }[] | null
+  backup?: {
+    completed: number; waiting: number; running: number; last_success_at: string | null
+    next_scheduled_at: string | null; publication_pending: boolean; verified_downloads: number | null
+  } | null
+}
+
 interface ChangeLog {
   id: number
   ts: string
@@ -40,7 +48,7 @@ interface Change {
 export const featureAvailabilityKey = ['feature-availability']
 export const featureSettingsKey = ['feature-settings']
 export const getFeatureSettings = () => request<FeatureSettings>('/api/admin/feature-flags')
-export const previewFeatures = (body: Change) => request<FeatureImpact[]>('/api/admin/feature-flags/preview', {
+export const previewFeatures = (body: Change) => request<FeaturePreview[]>('/api/admin/feature-flags/preview', {
   method: 'POST', body: JSON.stringify(body),
 })
 export const saveFeatures = (body: Change & { reason: string }) => request<FeatureSettings>('/api/admin/feature-flags', {

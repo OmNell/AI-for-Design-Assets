@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import ipaddress
 import re
+from datetime import date
 from urllib.parse import urlsplit
 from pathlib import Path
 from typing import Any, Literal
@@ -102,6 +103,7 @@ class AiConfig(Section):
 
 class ReviewConfig(Section):
     overdue_days: int = Field(default=3, gt=0)
+    calendar_overrides: dict[date, Literal["workday", "holiday"]] = Field(default_factory=dict)
     # 保留旧配置的读取兼容，审核资格由当前阶段的角色决定。
     self_review_admin: str = Field(default="", max_length=128)
 

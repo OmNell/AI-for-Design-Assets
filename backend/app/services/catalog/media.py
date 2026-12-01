@@ -9,7 +9,7 @@ from io import BytesIO
 from pathlib import Path
 import re
 import secrets
-from typing import BinaryIO, Iterator
+from typing import BinaryIO, Iterator, Literal
 from urllib.parse import quote, urlencode
 
 from PIL import Image, ImageDraw
@@ -210,14 +210,14 @@ class MediaService:
             OplogService(session).write(login.user.id, ",".join(login.user.roles), "文件传输中断", "file",
                                         str(file_id), None, None, "失败", host)
 
-    def check(self, file_id: int, login: LoginContext, host: str) -> FileCheck:
-        with self.open(file_id, login, host, feature="catalog.download") as asset:
+    def check(self, file_id: int, login: LoginContext, host: str, *, purpose: Literal["download", "preview"] = "download") -> FileCheck:
+        with self.open(file_id, login, host, feature=f"catalog.{purpose}") as asset:
             params = {"transfer": secrets.token_urlsafe(16)}
             if asset.warning:
                 params["allow_changed"] = "true"
             return FileCheck(id=file_id, name=asset.name, size=asset.size, status=asset.status,
                 is_image=is_image(asset.name), warning=asset.warning,
-                url=f"/api/files/{file_id}/download?{urlencode(params)}")
+                url=f"/api/files/{file_id}/{purpose}?{urlencode(params)}")
 
     def many(self, file_ids: list[int], login: LoginContext, host: str) -> list[DownloadItem]:
         items = []

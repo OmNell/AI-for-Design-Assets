@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
 import { featureAvailabilityKey, featureSettingsKey, getFeatureSettings, previewFeatures, saveFeatures,
-  type Feature, type FeatureImpact } from '../api/features'
+  type Feature, type FeaturePreview } from '../api/features'
 import { Badge, Button, Checkbox, Dialog, EmptyState, ErrorState, Input, LoadingState, Panel, Textarea } from '../components/ui'
 
 const packages = [
@@ -11,6 +11,25 @@ const packages = [
 ]
 const status = (enabled: boolean) => enabled ? '开启' : '暂停'
 const revisionChanged = (error: unknown) => error instanceof ApiError && error.code === 'feature_settings_changed'
+const time = (value: string) => new Date(value.endsWith('Z') || /[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z')
+  .toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })
+
+function ExecutionScope({ deletions, backup, enabled }: FeaturePreview) {
+  return <>
+    {deletions && (deletions.length ? <ul className="mt-1 list-disc space-y-1 pl-5 text-slate-600">
+      {deletions.map(row => <li key={row.batch_no}>{row.batch_no} · {row.status} · 已删除 {row.completed_files} 个文件
+        {row.remaining_files === null ? ' · 删除清单待提交' : ` · ${enabled ? '剩余' : '将暂停'} ${row.remaining_files} 个文件`}</li>)}
+    </ul> : <p className="mt-1 text-slate-600">没有在途物理删除批次。</p>)}
+    {backup && (backup.verified_downloads === null ? <div className="mt-1 space-y-1 text-slate-600">
+      <p>已完成 {backup.completed} 次 · 执行中 {backup.running} 次 · {enabled ? '等待执行' : '将暂停'} {backup.waiting} 次</p>
+      {backup.last_success_at && <p>上次成功备份 {time(backup.last_success_at)}</p>}
+      {backup.next_scheduled_at && <p>下次计划备份 {time(backup.next_scheduled_at)}（北京时间）
+        {!enabled && ' · 暂停期间不执行'}</p>}
+      {backup.publication_pending && <p>有发布后备份待入队{enabled ? '，符合条件后入队' : '，暂停期间保留'}</p>}
+    </div> : <p className="mt-1 text-slate-600">已核验备份 {backup.verified_downloads} 份
+      {!enabled && ' · 暂停期间关闭下载'}</p>)}
+  </>
+}
 
 export function FeatureFlagsPage() {
   const query = useQueryClient()
@@ -19,7 +38,7 @@ export function FeatureFlagsPage() {
   const [pausedOnly, setPausedOnly] = useState(false)
   const [draft, setDraft] = useState<Record<string, boolean>>({})
   const [revision, setRevision] = useState<number>()
-  const [preview, setPreview] = useState<FeatureImpact[]>()
+  const [preview, setPreview] = useState<FeaturePreview[]>()
   const [reason, setReason] = useState('')
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
@@ -157,6 +176,7 @@ export function FeatureFlagsPage() {
             : (row.blocked_by ? '依赖暂停' : '依赖恢复')}</p>
           <p className="mt-1 text-slate-600">{row.impact}</p>
           <p className="mt-1 text-slate-600">排队或暂停任务 {row.waiting} · 执行中 {row.running} · 当前阶段批次 {row.batches}</p>
+          <ExecutionScope {...row} enabled={row.enabled && !row.blocked_by} />
         </li>)}</ul>
         <label className="block space-y-1 text-sm"><span>变更原因</span>
           <Textarea required rows={3} maxLength={500} value={reason} disabled={pending} onChange={event => setReason(event.target.value)} />

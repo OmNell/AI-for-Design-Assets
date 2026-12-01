@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ReviewPage, applyPatch, mergePatch } from './ReviewPage'
+import { FeatureAvailability } from '../components/FeatureVisibility'
+import type { OperationData, OperationInput } from '../api/operations'
 import { useAuthStore } from '../stores/auth'
 import type { Pending, ProductPatch, ReviewData, ReviewProduct } from '../api/review'
 
@@ -55,9 +57,11 @@ async function until(condition: () => boolean) {
   for (let index = 0; index < 200; index++) { await settle(); if (condition()) return }
   throw new Error('界面没有完成预期更新')
 }
-function mount() {
+function mount(paused?: Record<string, string>) {
   act(() => root.render(<QueryClientProvider client={query}><MemoryRouter initialEntries={['/batches/1/review']}>
-    <Routes><Route path="/batches/:id/review" element={<ReviewPage />} /></Routes></MemoryRouter></QueryClientProvider>))
+    <FeatureAvailability.Provider value={paused}>
+      <Routes><Route path="/batches/:id/review" element={<ReviewPage />} /></Routes>
+    </FeatureAvailability.Provider></MemoryRouter></QueryClientProvider>))
 }
 function remount() {
   act(() => root.unmount()); query.clear()
@@ -83,6 +87,36 @@ beforeEach(() => {
   host = document.createElement('div'); document.body.append(host); root = createRoot(host)
 })
 afterEach(() => { act(() => root.unmount()); query.clear(); host.remove(); vi.unstubAllGlobals(); useAuthStore.getState().clear() })
+
+it.each(['待核对', '已驳回'])('替换暂停后可在%s页面改为另存并提交', async status => {
+  const state = review([], {}, { kind: 'supplement', status })
+  const operation: OperationData = {
+    batch_id: 1, project_id: 1, kind: 'supplement', status, editable: true,
+    before: { project: { id: 1, project_code: 'P1', project_name: '项目', company_name: '企业', won: true, status: 'active' },
+      files: [], products: [] },
+    params: { files: [{ id: 7, choice: 'replace' }] },
+    conflicts: [{ id: 7, rel_path: '01定稿文件/终稿.ai', conflict: 'conflict', choice: 'replace' }],
+  }
+  serve(state)
+  const fetchReview = fetch
+  vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+    if (!url.endsWith('/operation')) return fetchReview(url, options)
+    if (options?.method === 'PUT') operation.params = JSON.parse(options.body as string).params as OperationInput
+    return Promise.resolve(response(operation))
+  }))
+  mount({ 'postop.replace': 'postop.replace' })
+  await until(() => !!host.querySelector('select'))
+  const choice = host.querySelector('select')!
+  expect(choice.value).toBe('replace')
+  expect(choice.selectedOptions[0].disabled).toBe(true)
+  expect(button('提交审核').disabled).toBe(true)
+  act(() => { choice.value = 'keep_both'; choice.dispatchEvent(new Event('change', { bubbles: true })) })
+  act(() => button('保存补充核对').click())
+  await until(() => !button('提交审核').disabled)
+  expect(operation.params.files).toEqual([{ id: 7, choice: 'keep_both' }])
+  act(() => button('提交审核').click())
+  await until(() => calls.some(call => call.url.endsWith('/submit')))
+})
 
 it('顶部显示项目、位置待定和还差什么，未清零时提交按钮不可用', async () => {
   serve(review([product(1, '礼盒', 'set'), product(2, '酒瓶'), product(3, '月饼盒', 'item', { ai_status: 'failed', ai_error: '假模型调用失败', tags: {} })],

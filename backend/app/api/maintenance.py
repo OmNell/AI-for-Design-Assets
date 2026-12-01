@@ -12,7 +12,7 @@ from app.db.models import User
 from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.jobs import JobResponse
-from app.schemas.maintenance import (BackupView, CleanupConfirm, CleanupPreview, CleanupTarget, ErrorItem, FindingView,
+from app.schemas.maintenance import (BackupSchedule, BackupView, CleanupConfirm, CleanupPreview, CleanupTarget, ErrorItem, FindingView,
     LogFilter, LogPage, RepairCandidate, RepairRequest, RepairResult, RunView, SearchLogPage, ThumbRebuild, ThumbStatus)
 from app.services.auth.service import LoginContext
 from app.services.maintenance.settings import SystemJob, SystemParameters
@@ -63,6 +63,11 @@ def ack(identifier: int, request: Request, actor: User = Depends(admin)) -> Find
 @router.get("/admin/backups", response_model=list[BackupView])
 def backups(request: Request, actor: User = Depends(admin)) -> list[BackupView]:
     return request.app.state.maintenance.backups(actor)
+
+
+@router.get("/admin/backups/schedule", response_model=BackupSchedule)
+def backup_schedule(request: Request, actor: User = Depends(admin)) -> BackupSchedule:
+    return request.app.state.system.backup_schedule()
 
 
 def stream_file(stream: BinaryIO) -> Iterator[bytes]:

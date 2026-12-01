@@ -44,6 +44,12 @@ class BackupView(RecordView):
     created_at: datetime
 
 
+class BackupSchedule(BaseModel):
+    last_success_at: datetime | None
+    next_scheduled_at: datetime
+    paused: bool
+
+
 class CleanupTarget(BaseModel):
     key: str
     label: str
@@ -84,6 +90,7 @@ class ErrorItem(BaseModel):
     batch_id: int | None = None
     job_id: int | None = None
     retry: Literal["system", "candidate", "actor", "formal_vector", "vector_index"] | None = None
+    retry_features: list[str] = Field(default_factory=list)
     generation: int | None = None
 
 
