@@ -1,10 +1,30 @@
-import { ListItem } from '../ui'
+import { Badge, ListItem } from '../ui'
 import type { ReviewField, ReviewProduct } from '../../api/review'
 import { Thumb } from './Thumb'
 
-export function marks(product: ReviewProduct, fields: ReviewField[]) {
-  const yellow = product.flags.length > 0 || fields.some(field => product.tags[field.key]?.flag) || (product.kind === 'set' && !product.relation_confirmed)
-  return { yellow, red: product.ai_status === 'failed' || (product.ai_status === 'done' && !product.visual_ai_succeeded), busy: product.ai_status === 'pending' }
+function productStatus(product: ReviewProduct, fields: ReviewField[]) {
+  if (product.ai_status === 'awaiting_description') {
+    const label = product.pre_description_state === 'ready' ? '待识别' :
+      product.pre_description_state === 'reconfirm' ? '待重确认' : '待描述'
+    return { label, tone: 'warning' } as const
+  }
+  if (product.ai_status === 'pending') return { label: '打标中', tone: 'info' } as const
+  if (product.ai_status === 'failed' || !product.visual_ai_succeeded) {
+    return { label: '打标失败', tone: 'danger', title: '打标失败，需重新识别' } as const
+  }
+  const tagsPending = fields.some(({ key }) => {
+    const tag = product.tags[key]
+    return !tag || tag.confirmation_status !== (tag.value.trim() ? 'confirmed_value' : 'confirmed_unknown')
+  })
+  const relationsPending = product.kind === 'set' && !product.relation_confirmed
+  if (tagsPending || relationsPending) {
+    const title = [tagsPending && '标签未确认', relationsPending && '套装关系未确认'].filter(Boolean).join('、')
+    return { label: '未确认', tone: 'warning', title } as const
+  }
+  if (product.flags.length || fields.some(({ key }) => product.tags[key]?.flag)) {
+    return { label: '待核对', tone: 'warning', title: '还有识别提示待处理' } as const
+  }
+  return fields.length ? { label: '已确认', tone: 'success' } as const : null
 }
 
 interface Props {
@@ -21,7 +41,7 @@ export function ProductList({ batchId, products, fields, selectedId, onSelect, c
     const rows = products.filter(product => product.kind === kind)
     return <details open className="mb-3"><summary className="mb-2 cursor-pointer select-none text-xs font-medium text-slate-500">{title}（{rows.length}）</summary>
       <ul className="space-y-1.5">{rows.map(product => {
-        const mark = marks(product, fields)
+        const status = productStatus(product, fields)
         return <li key={product.id} className="review-row"><ListItem active={product.id === selectedId}>
           <div className="flex items-center gap-2 px-2 py-1.5">
             {checked && onToggle && <input type="checkbox" aria-label={`选择 ${product.display_name}`} checked={checked.has(product.id)} onChange={event => onToggle(product.id, event.target.checked)} />}
@@ -29,12 +49,7 @@ export function ProductList({ batchId, products, fields, selectedId, onSelect, c
               <Thumb batchId={batchId} fileId={product.batch_file_id} version={product.fingerprint ?? ''} alt={`${product.display_name} 缩略图`} />
               <span className="min-w-0 flex-1 truncate text-sm" title={product.display_name}>{product.display_name}</span>
               {!!pinCounts[product.id] && <span className="shrink-0 rounded-full bg-red-600 px-1.5 text-[11px] text-white" title="图上钉有审核意见">钉 {pinCounts[product.id]}</span>}
-              {product.ai_status === 'awaiting_description' && <span className="shrink-0 text-[11px] text-amber-800">
-                {product.pre_description_state === 'ready' ? '待识别' : product.pre_description_state === 'reconfirm' ? '待重确认' : '待描述'}
-              </span>}
-              {mark.busy && <span className="shrink-0 rounded-full bg-sky-600 px-1.5 text-[11px] text-white" title="正在打标">…</span>}
-              {mark.yellow && <span className="shrink-0 rounded-full bg-amber-500 px-1.5 text-[11px] text-white" title="有待处理的黄色项">黄</span>}
-              {mark.red && <span className="shrink-0 rounded-full bg-red-600 px-1.5 text-[11px] text-white" title="打标失败，需重新识别">红</span>}
+              {status && <span className="shrink-0 whitespace-nowrap" title={status.title}><Badge tone={status.tone}>{status.label}</Badge></span>}
             </button></div></ListItem></li>
       })}</ul>
       {!rows.length && <p className="text-xs text-slate-400">没有{title}主图</p>}</details>

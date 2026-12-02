@@ -139,8 +139,9 @@ it('顶部显示项目、位置待定和还差什么，未清零时提交按钮�
   const list = host.querySelector('[data-testid="product-list"]')!
   expect(list.textContent).toContain('套装（1）')
   expect(list.textContent).toContain('单品（2）')
-  expect([...list.querySelectorAll('li')].find(row => row.textContent!.includes('月饼盒'))!.textContent).toContain('红')
-  expect([...list.querySelectorAll('li')].find(row => row.textContent!.includes('礼盒'))!.textContent).toContain('黄')
+  expect(list.querySelector('[title="月饼盒"]')!.closest('li')!.textContent).toContain('打标失败')
+  expect(list.querySelector('[title="礼盒"]')!.closest('li')!.textContent).toContain('未确认')
+  expect(list.querySelector('[title="酒瓶"]')!.closest('li')!.textContent).toContain('未确认')
   expect(host.querySelector('[data-testid="folders"]')!.textContent).toContain('终稿.ai2.0 KB')
   expect(host.querySelector('[data-testid="folders"]')!.textContent).toContain('05 详情页（0）')
 })
@@ -230,6 +231,29 @@ it('批量修改暂停时隐藏标签批量入口，单项确认仍可用', asyn
   mount({ 'review.bulk_edit': 'review.bulk_edit' }); await ready()
   expect(host.querySelector('[aria-label="当前主图标签批量核对"]')).toBeNull()
   expect(button('确认具体值', field('category')).disabled).toBe(false)
+})
+
+it('左侧主图状态跟随标签批量通过和设回待确认', async () => {
+  serve(review([product(2, '水杯'), product(3, '礼盒', 'set', {
+    tags: {
+      category: tag('套装', { confirmation_status: 'confirmed_value' }),
+      material: tag('', { confirmation_status: 'confirmed_unknown' }),
+    },
+  })]))
+  mount(); await ready()
+  const list = host.querySelector('[data-testid="product-list"]')!
+  const cup = list.querySelector('[title="水杯"]')!.closest('li')!
+  const set = list.querySelector('[title="礼盒"]')!.closest('li')!
+  expect(cup.textContent).toContain('未确认')
+  expect(set.querySelector('[title="套装关系未确认"]')?.textContent).toBe('未确认')
+  act(() => list.querySelector('[title="水杯"]')!.closest('button')!.click())
+  const toolbar = host.querySelector('[aria-label="当前主图标签批量核对"]')!
+  act(() => button('全选', toolbar).click())
+  act(() => button('批量通过', toolbar).click())
+  await until(() => cup.textContent!.includes('已确认'))
+  act(() => button('批量设为待确认', toolbar).click())
+  await until(() => cup.textContent!.includes('未确认'))
+  expect(set.textContent).toContain('未确认')
 })
 
 it('套装图勾选包含的单品并确认关系，可切换并排视图', async () => {
