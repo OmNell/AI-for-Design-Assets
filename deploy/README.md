@@ -1,12 +1,13 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码为 V1.1.12，Windows 候选包的默认构建标识为 `v1.1.12-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1112--2026-12-01)
+当前源码为 V1.1.13，Windows 候选包的默认构建标识为 `v1.1.13-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1113--2026-12-02)
 
 ## 部署前准备
 
 - 一台公司管理的 64 位 Windows 主机，支持本机 ACL 的 SSD 数据盘，系统范围安装 Python 3.12。目标主机仅需 Python 和配置的依赖下载来源。公司断网时由 IT 在系统安装前准备批准的 Python 软件包镜像，并配置 pip 访问。
 - 一份候选 ZIP 和通过独立可信渠道取得的 SHA-256。NSSM 从公司批准的软件源或 NSSM 官方发行渠道取得，使用经 IT 核准的 Windows x64 二进制。记录二进制的 SHA-256 及文件属性的 `ProductVersion`，安装脚本同时检查两项。安装命令从已验证的解压目录运行。
 - 配置固定内网 DNS，例如 `nas-workbench.company.local` 指向 Windows 主机内网 IP。设置中的 `public_base_url` 必须使用实际域名和 `http://域名:8080`。服务主机换 IP 时改 DNS，原项目、商品和文件链接继续使用原域名及短 ID。
+- 从另一台授权电脑通过该域名打开一条资产链接，验证登录后能回到资产、有权限的账号能访问、无权限的账号会被拒绝。验证通过后在运行配置中设置 `server.share_permanent_links: true` 并重启，工作台开始提供「复制内网链接」。本机测试可使用默认值 `false`。
 - 准备公司批准的私有 IPv4 网段清单、独立的初始管理员 NAS 账号、系统账号和至少三名互相独立的测试账号。服务主机须能访问 NAS 的 TCP 445，NAS 须启用 SMB2/3 并支持签名。百炼使用 HTTPS。
 
 **HTTP 风险确认**
@@ -29,7 +30,7 @@
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.12-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.13-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -70,9 +71,9 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.12 的 Alembic 头版本为 `0024_project_company_fk`。从 V1.1.11 升级时按下文备份并沿用现有开关配置。从 V1.1.10 升级时还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
+V1.1.13 的 Alembic 头版本为 `0025_review_product_confirm`。迁移保存各审核阶段已确认的主图，保留已完成的审核结果。现有待审批次从当前未完成阶段开始逐张确认。从 V1.1.11 或更高版本升级时，按下文备份并沿用开关配置。从 V1.1.10 升级时还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
 
-从 V1.1.9 等更早版本升级时，迁移会将 SQLite 更新到 `0024_project_company_fk`。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
+从 V1.1.9 等更早版本升级时，迁移会先补齐项目和企业的外键，再升级到当前版本。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
 
 1. 使用新的已验证解压目录运行 `deploy/upgrade.ps1 -Package <路径> -PackageSha256 <批准值>`。确认管理的安装状态和当前版本。
 2. 在维护窗口通知业务暂停访问，确认没有额外放行 8080 的防火墙规则、GPO 或代理。脚本准备新虚拟环境，停止旧服务、核验进程退出并暂停托管防火墙规则，生成与恢复工具兼容的升级前快照，再迁移数据库和切换 NSSM 路径。回环检查成功后恢复原来的托管规则状态。旧版本保存在 `releases/`。核对 `logs/upgrades.log`、原数据和链接。
