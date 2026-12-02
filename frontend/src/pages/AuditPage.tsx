@@ -137,7 +137,7 @@ export function AuditPage() {
         <div role="tablist" className="mb-2 flex gap-1 rounded-lg bg-slate-100 p-1 text-sm">{([['info', '审核信息'], ['tags', '标签（只读）']] as const).map(([value, label]) =>
           <button key={value} type="button" role="tab" aria-selected={tab === value} className={`flex-1 rounded-md py-1.5 ${tab === value ? 'bg-white font-medium' : 'text-slate-600'}`} onClick={() => setTab(value)}>{label}</button>)}</div>
         <div className="min-h-0 flex-1 overflow-y-auto pr-1">{tab === 'tags' ? selected ?
-          <TagForm batchId={batch.id} product={selected} fields={fields} items={items} editable={false} busy onChange={() => undefined} onRetry={() => undefined} onRemove={() => undefined}
+          <TagForm key={selected.id} batchId={batch.id} product={selected} fields={fields} items={items} editable={false} busy onChange={() => undefined} onRetry={() => undefined} onRemove={() => undefined}
             relationDraft={relationDraft} onRelationDraft={() => undefined} onConfirmRelations={() => undefined} /> : <p className="text-sm text-slate-500">没有主图。</p> :
           <div data-testid="audit-info"><dl>
             <Row label="存放位置">{path.effective ? <span className="break-all">{path.effective.split('/').join(' / ')}</span> :

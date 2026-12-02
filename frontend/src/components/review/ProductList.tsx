@@ -1,8 +1,9 @@
 import { Badge, ListItem } from '../ui'
-import type { ReviewField, ReviewProduct } from '../../api/review'
+import type { ProductPatch, ReviewField, ReviewProduct } from '../../api/review'
+import { needsTagConfirmation } from '../../lib/tagConfirmation'
 import { Thumb } from './Thumb'
 
-function productStatus(product: ReviewProduct, fields: ReviewField[]) {
+function productStatus(product: ReviewProduct, fields: ReviewField[], saving?: ProductPatch['confirmations']) {
   if (product.ai_status === 'awaiting_description') {
     const label = product.pre_description_state === 'ready' ? '待识别' :
       product.pre_description_state === 'reconfirm' ? '待重确认' : '待描述'
@@ -12,10 +13,7 @@ function productStatus(product: ReviewProduct, fields: ReviewField[]) {
   if (product.ai_status === 'failed' || !product.visual_ai_succeeded) {
     return { label: '打标失败', tone: 'danger', title: '打标失败，需重新识别' } as const
   }
-  const tagsPending = fields.some(({ key }) => {
-    const tag = product.tags[key]
-    return !tag || tag.confirmation_status !== (tag.value.trim() ? 'confirmed_value' : 'confirmed_unknown')
-  })
+  const tagsPending = fields.some(({ key }) => needsTagConfirmation(product.tags[key]) || saving?.[key])
   const relationsPending = product.kind === 'set' && !product.relation_confirmed
   if (tagsPending || relationsPending) {
     const title = [tagsPending && '标签未确认', relationsPending && '套装关系未确认'].filter(Boolean).join('、')
@@ -31,17 +29,18 @@ interface Props {
   batchId: number; products: ReviewProduct[]; fields: ReviewField[]; selectedId: number | undefined; onSelect: (id: number) => void
   /** 提供时每行显示多选框（核对页）；审核页不提供。 */
   checked?: Set<number>; onToggle?: (id: number, on: boolean) => void
+  savingConfirmations?: (productId: number) => ProductPatch['confirmations']
   /** 每张图上钉了几条意见。 */
   pinCounts?: Record<number, number>
 }
 
 /** 核对页与审核页共用的分组主图列表。 */
-export function ProductList({ batchId, products, fields, selectedId, onSelect, checked, onToggle, pinCounts = {} }: Props) {
+export function ProductList({ batchId, products, fields, selectedId, onSelect, checked, onToggle, savingConfirmations, pinCounts = {} }: Props) {
   const group = (kind: 'set' | 'item', title: string) => {
     const rows = products.filter(product => product.kind === kind)
     return <details open className="mb-3"><summary className="mb-2 cursor-pointer select-none text-xs font-medium text-slate-500">{title}（{rows.length}）</summary>
       <ul className="space-y-1.5">{rows.map(product => {
-        const status = productStatus(product, fields)
+        const status = productStatus(product, fields, savingConfirmations?.(product.id))
         return <li key={product.id} className="review-row"><ListItem active={product.id === selectedId}>
           <div className="flex items-center gap-2 px-2 py-1.5">
             {checked && onToggle && <input type="checkbox" aria-label={`选择 ${product.display_name}`} checked={checked.has(product.id)} onChange={event => onToggle(product.id, event.target.checked)} />}

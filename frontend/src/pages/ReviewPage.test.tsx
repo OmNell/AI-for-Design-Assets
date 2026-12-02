@@ -186,14 +186,14 @@ it('显式确认无法判断并刷新，空值仍能与未确认区别', async (
   serve(review([product(2, '酒瓶', 'item', { tags: { category: tag('', { ai_value: '无法判断', flag: 'uncertain' }), material: tag('陶瓷') } })], { fields_unconfirmed: 2, yellow: 1, can_submit: false }))
   mount(); await ready()
   expect(field('category').dataset.flag).toBe('uncertain')
-  expect(field('category').textContent).toContain('尚未确认')
+  expect(field('category').textContent).toContain('未确认')
   act(() => button('确认无法判断（留空）', field('category')).click())
   await until(() => calls.some(call => call.method === 'PATCH'))
   expect(calls.find(call => call.method === 'PATCH')!.body).toEqual({ confirmations: { category: 'confirmed_unknown' } })
   remount(); await ready()
   expect(input('category').value).toBe('')
   expect(field('category').textContent).toContain('已确认无法判断')
-  expect(field('material').textContent).toContain('尚未确认')
+  expect(field('material').textContent).toContain('未确认')
 })
 
 it('全选可取消单项，批量通过只保存具体值，待确认保留内容', async () => {
@@ -215,10 +215,10 @@ it('全选可取消单项，批量通过只保存具体值，待确认保留内�
     url: '/api/batches/1/products/2', method: 'PATCH',
     body: { bulk_confirmation: { fields: ['category', 'material'], status: 'confirmed_value' } },
   }])
-  expect(field('color').textContent).toContain('尚未确认')
-  expect(field('festival').textContent).toContain('尚未确认')
+  expect(field('color').textContent).toContain('未确认')
+  expect(field('festival').textContent).toContain('未确认')
   act(() => button('批量设为待确认', toolbar).click())
-  await until(() => field('category').textContent!.includes('尚未确认'))
+  await until(() => field('category').textContent!.includes('未确认'))
   expect(calls.at(-1)?.body).toEqual({ bulk_confirmation: { fields: ['category', 'material'], status: 'pending' } })
   expect(input('category').value).toBe('酒瓶')
   expect(input('material').value).toBe('陶瓷')
@@ -231,6 +231,59 @@ it('批量修改暂停时隐藏标签批量入口，单项确认仍可用', asyn
   mount({ 'review.bulk_edit': 'review.bulk_edit' }); await ready()
   expect(host.querySelector('[aria-label="当前主图标签批量核对"]')).toBeNull()
   expect(button('确认具体值', field('category')).disabled).toBe(false)
+})
+
+it('未确认筛选能找出没有识别提示的空白字段，批量操作只作用于可见字段', async () => {
+  const state = review([product(2, '酒瓶', 'item', { tags: {
+    category: tag('酒瓶', { confirmation_status: 'confirmed_value' }),
+    material: tag('', { confirmation_status: 'confirmed_unknown' }),
+    festival: tag(''),
+    size: tag('', { flag: 'uncertain' }),
+  } })])
+  state.fields.push({ key: 'festival', label: '节日场景', hint: '' }, { key: 'size', label: '尺寸', hint: '' })
+  serve(state); mount(); await ready()
+  expect(host.textContent).toContain('标签未确认 2 项')
+  expect(host.textContent).toContain('节日场景、尺寸')
+  expect(field('festival').dataset.flag).toBe('')
+  expect(field('festival').classList.contains('ring-amber-400')).toBe(true)
+  expect([...field('festival').querySelectorAll('span')].some(span => span.textContent?.trim() === '未确认')).toBe(true)
+  expect(field('material').classList.contains('ring-amber-400')).toBe(false)
+
+  const bulk = host.querySelector('[aria-label="当前主图标签批量核对"]')!
+  act(() => button('全选', bulk).click())
+  act(() => button('只看未确认').click())
+  expect(host.querySelector('[data-field="category"]')).toBeNull()
+  expect(host.querySelector('[data-field="material"]')).toBeNull()
+  expect(bulk.textContent).toContain('已勾选 2/2')
+  expect(button('批量设为待确认', bulk).disabled).toBe(true)
+  act(() => button('确认无法判断（留空）', field('festival')).click())
+  await until(() => !host.querySelector('[data-field="festival"]'))
+  expect(host.textContent).toContain('标签未确认 1 项')
+  act(() => button('显示全部标签').click())
+  expect(field('festival').textContent).toContain('已确认无法判断')
+})
+
+it('筛选时保留尚未保存成功的字段，重试成功后才移出', async () => {
+  serve(review([product(2, '酒瓶', 'item', { tags: {
+    category: tag('', { confirmation_status: 'confirmed_unknown' }), material: tag('陶瓷'),
+  } })]))
+  const baseFetch = fetch
+  let fail = true
+  vi.stubGlobal('fetch', (url: string, options?: RequestInit) => {
+    if (options?.method === 'PATCH' && fail) return Promise.resolve(response({ code: 'failed', message: '暂时无法保存' }, 503))
+    return baseFetch(url, options)
+  })
+  mount(); await ready()
+  act(() => button('只看未确认').click())
+  act(() => button('确认具体值', field('material')).click())
+  await until(() => host.querySelector('[data-testid="save-status"]')!.textContent!.includes('保存失败'))
+  expect(field('material').textContent).toContain('待保存')
+  expect(host.textContent).toContain('标签未确认 1 项')
+  expect(host.querySelector('[data-testid="product-list"]')?.textContent).toContain('未确认')
+  fail = false
+  act(() => button('重试', host.querySelector('[data-testid="save-status"]')!).click())
+  await until(() => !host.querySelector('[data-field="material"]'))
+  expect(host.textContent).toContain('标签已全部确认')
 })
 
 it('左侧主图状态跟随标签批量通过和设回待确认', async () => {

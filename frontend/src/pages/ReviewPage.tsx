@@ -223,7 +223,9 @@ function ReviewWorkspace({ id }: { id: number }) {
 
     <div className="editor-layout review-layout">
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3"><div className="flex h-full flex-col">
-        <div data-testid="product-list" className="editor-list min-h-0 flex-1 overflow-y-auto pr-1"><ProductList batchId={batch.id} products={products} fields={fields} selectedId={selected?.id} onSelect={setCurrent} checked={editable && bulkEnabled ? checked : undefined} onToggle={toggle} pinCounts={pinCounts} /></div>
+        <div data-testid="product-list" className="editor-list min-h-0 flex-1 overflow-y-auto pr-1"><ProductList batchId={batch.id}
+          products={products} fields={fields} selectedId={selected?.id} onSelect={setCurrent} checked={editable && bulkEnabled ? checked : undefined}
+          onToggle={toggle} savingConfirmations={productId => saver.pending(productId)?.confirmations} pinCounts={pinCounts} /></div>
         {editable && (bulkEnabled || appendEnabled) && <div className="mt-2 border-t border-slate-400/20 pt-2">
           {bulkEnabled && <div className="mb-2 flex items-center justify-between text-xs text-slate-500"><span>已选 {selection.length} 张</span>
             <span><button type="button" className="underline underline-offset-4" onClick={() => setChecked(new Set(items.map(item => item.id)))}>全选单品</button>
@@ -250,6 +252,7 @@ function ReviewWorkspace({ id }: { id: number }) {
 
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3"><div data-testid="tag-form" className="h-full overflow-y-auto pr-1">{selected ?
         <TagForm key={selected.id} batchId={batch.id} product={selected} fields={fields} items={items} editable={editable} busy={busy} onChange={change(selected.id)}
+          savingConfirmations={saver.pending(selected.id)?.confirmations}
           onBulkConfirm={bulk_confirmation => void runProduct(() => patchProduct(id, selected.id, { bulk_confirmation }))}
           descriptionHref={'/batches/' + id + '/pre-descriptions?product=' + selected.id + (preferredProduct ? '&replace=' + preferredProduct : '')}
           onRetry={() => void runProduct(() => retryProductAi(id, selected.id), () => void client.invalidateQueries({ queryKey: key }))} onRemove={() => setModal('remove')}
