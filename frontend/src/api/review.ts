@@ -22,7 +22,11 @@ export interface PinView { batch_product_id: number; product_name: string; x: nu
 export interface RoundView { round: number; stage: string; reviewer_name: string; decision: string; comment: string | null; decided_at: string | null; pins: PinView[] }
 export interface ReviewData { history?: RoundView[]; batch: ReviewBatch; fields: ReviewField[]; products: ReviewProduct[]; pending: Pending; folders: FolderGroup[] }
 export interface ProductUpdate { product: ReviewProduct; pending: Pending }
-export interface ProductPatch { tags?: Record<string, string>; free_text?: string; confirmations?: Record<string, "confirmed_value" | "confirmed_unknown">; resolve_flags?: string[] }
+export interface BulkTagConfirmation { fields: string[]; status: 'confirmed_value' | 'pending' }
+export interface ProductPatch {
+  tags?: Record<string, string>; free_text?: string; confirmations?: Record<string, 'confirmed_value' | 'confirmed_unknown'>
+  resolve_flags?: string[]; bulk_confirmation?: BulkTagConfirmation
+}
 export interface TagValue { term: string; count: number }
 
 const base = (id: number) => `/api/batches/${id}`

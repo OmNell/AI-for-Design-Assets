@@ -11,7 +11,8 @@ import pytest
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 
-from app.db.models import Batch, BatchFile, BatchProduct, Oplog, ReviewSnapshot
+from app.db.models import Batch, BatchFile, BatchProduct, Oplog, ReviewSnapshot, Setting
+from app.services.features import KEY
 from test_ai_pipeline import client, confirm, login, save_description, uploaded
 
 
@@ -25,6 +26,46 @@ def confirm_fields(client: TestClient, url: str, p: dict, skip: str | None = Non
     choices = {key: "confirmed_value" if tag["value"] else "confirmed_unknown"
                for key, tag in p["tags"].items() if key != skip}
     assert client.patch(f"{url}/products/{p['id']}", json={"confirmations": choices}).status_code == 200
+
+
+def test_bulk_tag_confirmation_and_reset_keep_selected_product_values(client: TestClient) -> None:
+    base = ready(client, ["单品/甲.jpg", "单品/乙.jpg"])
+    original = client.get(base + "/products").json()
+    first, other = original["products"]
+    url = f"{base}/products/{first['id']}"
+    values = {"category": "保温杯", "material": "钢", "color": "", "festival": "无法确定"}
+    assert client.patch(url, json={"tags": values}).status_code == 200
+    assert client.patch(url, json={"confirmations": {"color": "confirmed_unknown"}}).status_code == 200
+
+    def bulk(status, fields):
+        return client.patch(url, json={"bulk_confirmation": {"status": status, "fields": fields}})
+
+    for invalid in ("color", "festival"):
+        rejected = bulk("confirmed_value", ["category", invalid])
+        assert rejected.status_code == 422 and rejected.json()["code"] == "empty_confirmation"
+    assert client.get(base + "/products").json()["products"][0]["tags"]["category"]["confirmation_status"] == "pending"
+    passed = bulk("confirmed_value", ["category", "material"])
+    assert passed.status_code == 200, passed.text
+    assert passed.json()["pending"]["fields_unconfirmed"] == original["pending"]["fields_unconfirmed"] - 3
+    reset = bulk("pending", ["category", "color"])
+    assert reset.status_code == 200, reset.text
+    draft = client.get(base + "/products").json()
+    first_after, other_after = draft["products"]
+    assert other_after == other
+    for key, value in values.items():
+        tag = first_after["tags"][key]
+        assert tag["value"] == value
+        assert tag["confirmation_status"] == ("confirmed_value" if key == "material" else "pending")
+    assert not draft["pending"]["can_submit"]
+
+    with client.app.state.database.session() as session:
+        audit = list(session.scalars(select(Oplog).where(Oplog.object_type == "batch_product",
+            Oplog.object_id == str(first["id"]), Oplog.action.in_(("批量确认标签", "批量设为待确认"))).order_by(Oplog.id)))
+        assert [set(row.after["tags"]) for row in audit] == [{"category", "material"}, {"category", "color"}]
+        session.add(Setting(key=KEY, value={"revision": 1, "flags": {"review.bulk_edit": False}}, encrypted=False))
+    blocked = bulk("confirmed_value", ["category"])
+    assert blocked.status_code == 403 and blocked.json()["detail"]["feature"] == "review.bulk_edit"
+    assert client.patch(url, json={"confirmations": {"category": "confirmed_value"}}).status_code == 200
 
 
 def test_freeze_each_round_confirmation_flags_and_rejection(client: TestClient) -> None:
@@ -210,6 +251,9 @@ def test_failed_visual_run_can_save_draft_but_only_verified_retry_allows_confirm
     manual = {k: "人工值" for k in failed["tags"]}
     assert client.patch(url, json={"tags":manual}).status_code == 200
     assert client.patch(url, json={"confirmations":{"category":"confirmed_value"}}).json()["code"] == "visual_evidence_required"
+    assert client.patch(url, json={"bulk_confirmation": {
+        "fields": ["category", "material"], "status": "confirmed_value",
+    }}).json()["code"] == "visual_evidence_required"
     assert client.post(base+"/submit", json={}).json()["detail"]["failed"] == 1
     generate = FakeAiClient.generate
     def recover(self, *args, **kwargs):

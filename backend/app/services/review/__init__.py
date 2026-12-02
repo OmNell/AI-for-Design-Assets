@@ -262,25 +262,37 @@ class ReviewService:
             batch, user = self._writable(session, batch_id, actor)
             product, file = self._product(session, batch, product_id)
             self.auth.features.require(session, "review.edit", business=True)
+            confirmations = dict(body.confirmations)
+            bulk_confirmation = body.bulk_confirmation
+            if bulk_confirmation:
+                self.auth.features.require(session, "review.bulk_edit", business=True)
+                confirmations.update(dict.fromkeys(bulk_confirmation.fields, bulk_confirmation.status))
             keys = {field.key for field in self._fields(session)}
             before: dict[str, object] = {}
             after: dict[str, object] = {}
             self._set_tags(product, body.tags, keys, before, after)
             tags = dict(product.tags)
-            if body.confirmations and (product.ai_status != "done" or not has_visual_evidence(product, file)):
+            if any(status != "pending" for status in confirmations.values()) and (
+                    product.ai_status != "done" or not has_visual_evidence(product, file)):
                 raise AppError("visual_evidence_required", "请先完成当前主图的视觉识别，再确认标签", 409)
-            for key, status in body.confirmations.items():
+            for key, status in confirmations.items():
                 if key not in keys:
                     raise AppError("unknown_field", "字段不在固定标签清单内", 422)
                 tag = tags.get(key, {"ai_value": "", "value": "", "terms": [], "source": "ai", "flag": None})
-                value = tag["value"].strip() if status == "confirmed_value" else ""
-                if status == "confirmed_value" and (not value or value in ("无法判断", "无法确定")):
-                    raise AppError("empty_confirmation", "请填写具体值，或选择确认无法判断", 422, {"field": key})
                 old = product.tags_confirmation.get(key, {})
-                source = "manual" if tag["source"] == "manual" or tag["value"] != value else "ai_confirmed"
-                new = {**tag, "value": value, "terms": split_terms(value), "source": source, "flag": None}
-                record = {"status": status, "by": user.id, "at": utcnow().isoformat(), "value": value,
-                          "fingerprint": file.fingerprint, "previous_value": old.get("previous_value")}
+                if status == "pending":
+                    if old.get("status") not in ("confirmed_value", "confirmed_unknown"):
+                        continue
+                    new = {**tag, "source": "ai"} if tag["source"] == "ai_confirmed" else tag
+                    record = {"status": "pending", "previous_value": old.get("previous_value")}
+                else:
+                    value = tag["value"].strip() if status == "confirmed_value" else ""
+                    if status == "confirmed_value" and (not value or value in ("无法判断", "无法确定")):
+                        raise AppError("empty_confirmation", "请填写具体值，或选择确认无法判断", 422, {"field": key})
+                    source = "manual" if tag["source"] == "manual" or tag["value"] != value else "ai_confirmed"
+                    new = {**tag, "value": value, "terms": split_terms(value), "source": source, "flag": None}
+                    record = {"status": status, "by": user.id, "at": utcnow().isoformat(), "value": value,
+                              "fingerprint": file.fingerprint, "previous_value": old.get("previous_value")}
                 before.setdefault(key, {"tag": tag, "confirmation": old})
                 after[key] = {"tag": new, "confirmation": record}
                 tags[key] = new
@@ -301,7 +313,10 @@ class ReviewService:
                 product.flags = [flag for flag in product.flags if flag not in resolved]
                 after_log["flags"] = list(product.flags)
             if after_log:
-                self._log(session, user, "核对修改商品", "batch_product", product.id, before_log, after_log, host)
+                action = "核对修改商品"
+                if bulk_confirmation:
+                    action = "批量确认标签" if bulk_confirmation.status == "confirmed_value" else "批量设为待确认"
+                self._log(session, user, action, "batch_product", product.id, before_log, after_log, host)
             return self._update(session, batch, product)
 
     def bulk(self, batch_id: int, body: BulkRequest, actor: User, host: str) -> ReviewResponse:

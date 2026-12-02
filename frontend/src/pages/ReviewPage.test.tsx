@@ -40,6 +40,13 @@ function serve(state: ReviewData) {
     if (method === 'PATCH' && target) {
       const patch = body as ProductPatch
       Object.assign(target, applyPatch(target, { ...patch, tags: Object.fromEntries(Object.entries(patch.tags ?? {}).map(([key, value]) => [key, value.trim()])) }))
+      if (patch.bulk_confirmation?.status === 'confirmed_value') {
+        const confirmations = Object.fromEntries(patch.bulk_confirmation.fields.map(key => [key, 'confirmed_value' as const]))
+        Object.assign(target, applyPatch(target, { confirmations }))
+      }
+      if (patch.bulk_confirmation?.status === 'pending') {
+        for (const key of patch.bulk_confirmation.fields) target.tags[key] = { ...target.tags[key], confirmation_status: 'pending' }
+      }
       return response({ product: target, pending: state.pending })
     }
     if (method === 'PUT' && target) {
@@ -69,7 +76,7 @@ function remount() {
 }
 const button = (label: string, scope: ParentNode = document) => [...scope.querySelectorAll('button')].find(value => value.textContent === label)!
 const field = (key: string) => host.querySelector<HTMLElement>(`[data-field="${key}"]`)!
-const input = (key: string) => field(key).querySelector('input')!
+const input = (key: string) => field(key).querySelector<HTMLInputElement>('input:not([type="checkbox"])')!
 function type(element: HTMLInputElement | HTMLTextAreaElement, value: string) {
   const prototype = element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype
   act(() => { Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(element, value); element.dispatchEvent(new Event('input', { bubbles: true })) })
@@ -186,6 +193,43 @@ it('显式确认无法判断并刷新，空值仍能与未确认区别', async (
   expect(input('category').value).toBe('')
   expect(field('category').textContent).toContain('已确认无法判断')
   expect(field('material').textContent).toContain('尚未确认')
+})
+
+it('全选可取消单项，批量通过只保存具体值，待确认保留内容', async () => {
+  const state = review([product(2, '酒瓶', 'item', {
+    tags: { category: tag('酒瓶'), material: tag('陶瓷'), color: tag('银'), festival: tag('', { flag: 'uncertain' }) },
+  }), product(3, '水杯')], { fields_unconfirmed: 4, can_submit: false })
+  state.fields.push({ key: 'color', label: '主色', hint: '' }, { key: 'festival', label: '节日', hint: '' })
+  serve(state); mount(); await ready()
+  const toolbar = host.querySelector('[aria-label="当前主图标签批量核对"]')!
+  expect(button('批量通过', toolbar).disabled).toBe(true)
+  expect(button('确认具体值', field('category')).classList.contains('ui-primary')).toBe(true)
+  act(() => button('全选', toolbar).click())
+  expect(toolbar.textContent).toContain('已勾选 4/4')
+  expect(toolbar.textContent).toContain('需单独确认')
+  act(() => field('color').querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+  act(() => button('批量通过', toolbar).click())
+  await until(() => field('category').textContent!.includes('已确认具体值'))
+  expect(calls.filter(call => call.method === 'PATCH')).toEqual([{
+    url: '/api/batches/1/products/2', method: 'PATCH',
+    body: { bulk_confirmation: { fields: ['category', 'material'], status: 'confirmed_value' } },
+  }])
+  expect(field('color').textContent).toContain('尚未确认')
+  expect(field('festival').textContent).toContain('尚未确认')
+  act(() => button('批量设为待确认', toolbar).click())
+  await until(() => field('category').textContent!.includes('尚未确认'))
+  expect(calls.at(-1)?.body).toEqual({ bulk_confirmation: { fields: ['category', 'material'], status: 'pending' } })
+  expect(input('category').value).toBe('酒瓶')
+  expect(input('material').value).toBe('陶瓷')
+  act(() => host.querySelector('[data-testid="product-list"] [title="水杯"]')!.closest('button')!.click())
+  expect(host.querySelector('[aria-label="当前主图标签批量核对"]')?.textContent).toContain('已勾选 0/4')
+})
+
+it('批量修改暂停时隐藏标签批量入口，单项确认仍可用', async () => {
+  serve(review([product(2, '酒瓶')]))
+  mount({ 'review.bulk_edit': 'review.bulk_edit' }); await ready()
+  expect(host.querySelector('[aria-label="当前主图标签批量核对"]')).toBeNull()
+  expect(button('确认具体值', field('category')).disabled).toBe(false)
 })
 
 it('套装图勾选包含的单品并确认关系，可切换并排视图', async () => {

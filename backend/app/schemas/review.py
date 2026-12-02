@@ -127,11 +127,18 @@ class ProductUpdate(BaseModel):
     pending: Pending
 
 
+class BulkTagConfirmation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    fields: list[str] = Field(min_length=1)
+    status: Literal["confirmed_value", "pending"]
+
+
 class ProductPatch(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tags: dict[str, str] = Field(default_factory=dict)
     free_text: str | None = None
     confirmations: dict[str, Literal["confirmed_value", "confirmed_unknown"]] = Field(default_factory=dict)
+    bulk_confirmation: BulkTagConfirmation | None = None
     resolve_flags: list[Literal["multi_object", "description_conflict"]] = Field(default_factory=list)
 
 
