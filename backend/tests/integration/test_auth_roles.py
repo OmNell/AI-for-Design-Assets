@@ -38,6 +38,7 @@ def login(client: TestClient, username: str = "member-demo") -> dict[str, object
 def test_login_success_hash_cookie_me_and_logout(client: TestClient) -> None:
     response = client.post("/api/auth/login", json={"username": "member-demo", "password": "fake-password"})
     assert response.status_code == 200 and response.json()["roles"] == ["uploader"]
+    assert response.json()["share_permanent_links"] is False
     cookie = response.headers["set-cookie"]
     assert "HttpOnly" in cookie and "SameSite=lax" in cookie and "Max-Age=28800" in cookie
     token = client.cookies[COOKIE_NAME]
@@ -46,13 +47,21 @@ def test_login_success_hash_cookie_me_and_logout(client: TestClient) -> None:
         saved = session.scalar(select(UserSession))
         assert saved.token_hash == token_hash(token) and saved.token_hash != token
         assert session.scalar(select(Oplog)).action == "登录"
-    assert client.get("/api/auth/me").json()["username"] == "member-demo"
+    current_user = client.get("/api/auth/me").json()
+    assert current_user["username"] == "member-demo"
+    assert current_user["share_permanent_links"] is False
     assert client.post("/api/auth/logout").status_code == 200
     assert client.get("/api/auth/me").status_code == 401
     assert client.post("/api/auth/logout").status_code == 401
     with client.app.state.database.session() as session:
         assert session.scalar(select(UserSession)).revoked_at is not None
         assert [entry.action for entry in session.scalars(select(Oplog))] == ["登录", "退出登录"]
+
+
+def test_workbench_returns_deployment_link_sharing_setting(client: TestClient) -> None:
+    client.app.state.settings.server.share_permanent_links = True
+    assert login(client)["share_permanent_links"] is True
+    assert client.get("/api/auth/me").json()["share_permanent_links"] is True
 
 
 def test_wrong_password_and_validation_do_not_disclose_secrets(client: TestClient) -> None:

@@ -71,6 +71,35 @@ it('未登录访问深层路径跳登录页', async () => {
   expect(host.textContent).toContain('登录工作台')
   expect(host.querySelector('input[type="password"]')).not.toBeNull()
 })
+
+it('未登录打开项目永久链接，登录后回到原项目', async () => {
+  window.history.replaceState({}, '', '/l/project-token')
+  const originalFetch = fetch
+  const fetcher = vi.fn((url: string, options?: RequestInit) => {
+    if (url === '/api/auth/login') return Promise.resolve(response({ id: 1, username: 'demo', display_name: null, roles, enabled: true }))
+    if (url === '/api/l/project-token') return Promise.resolve(response({ kind: 'project', target_id: 42, status: 'active' }))
+    if (url === '/api/projects/42') return Promise.resolve(response({
+      project: { id: 42, project_code: 'P001', project_name: '测试项目', status: 'active' },
+      products_list: [], folders: [], history: [], logs: [],
+    }))
+    return originalFetch(url, options)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  act(() => root.render(<App />))
+  await until(() => window.location.pathname === '/login')
+  act(() => {
+    for (const [name, value] of [['username', 'demo'], ['password', 'test-password']]) {
+      const input = host.querySelector<HTMLInputElement>(`input[name="${name}"]`)!
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    }
+    host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+  })
+  await until(() => host.querySelector('h1')?.textContent === '测试项目')
+  expect(window.location.pathname).toBe('/projects/42')
+  expect(fetcher.mock.calls.some(([url]) => url === '/api/l/project-token')).toBe(true)
+})
+
 it.each<[Role[], string]>([
   [['uploader', 'first_reviewer'], '/'],
   [['first_reviewer'], '/search'],

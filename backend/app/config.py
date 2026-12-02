@@ -36,6 +36,7 @@ class ServerConfig(Section):
     port: int = Field(default=8080, ge=1, le=65535)
     session_hours: int = Field(default=8, gt=0)
     public_base_url: str = "http://nas-workbench.company.local:8080"
+    share_permanent_links: bool = False
 
     @model_validator(mode="after")
     def validate_public_url(self) -> ServerConfig:
@@ -52,6 +53,8 @@ class ServerConfig(Section):
             raise ValueError("永久链接地址必须使用无路径的 HTTP 或 HTTPS 域名")
         if url.port == 0:
             raise ValueError("永久链接端口不合法")
+        if self.share_permanent_links and (host.rstrip(".") == "localhost" or host.rstrip(".").endswith(".localhost")):
+            raise ValueError("内网分享链接必须使用其他设备可访问的固定域名")
         return self
 
 

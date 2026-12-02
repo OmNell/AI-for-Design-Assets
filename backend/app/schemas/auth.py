@@ -25,6 +25,7 @@ class UserResponse(BaseModel):
     roles: list[Role]
     enabled: bool
     can_manage_features: bool = False
+    share_permanent_links: bool = False
 
 
 class RoleUpdate(BaseModel):

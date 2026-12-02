@@ -9,6 +9,7 @@ import { ProductPage } from './ProductPage'
 import { ProjectPage } from './ProjectPage'
 import { ProjectsPage } from './ProjectsPage'
 import { sequentialDownload } from '../lib/download'
+import { useAuthStore } from '../stores/auth'
 
 let host: HTMLElement
 let root: Root
@@ -28,6 +29,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   act(() => root.unmount())
+  useAuthStore.getState().clear()
   query.clear()
   host.remove()
   vi.restoreAllMocks()
@@ -60,11 +62,15 @@ async function seen(text: string) {
   throw new Error(`缺少界面文字：${text}`)
 }
 
-it('项目列表显示永久链接，支持翻页与排序', async () => {
+it('项目列表和详情在当前工作台打开永久链接，支持排序', async () => {
   const fetcher = mockFetch(url => url === '/api/catalog/tree' ? [] : { items: [project], total: 22, page: 1, page_size: 20 })
   mount('/projects', <ProjectsPage />)
   await seen('节日礼盒')
-  expect(host.querySelector(`a[href="${project.link_url}"]`)).not.toBeNull()
+  expect(host.querySelector('a[href="/l/project"]')?.textContent).toBe('打开')
+  act(() => [...host.querySelectorAll('button')].find(button => button.textContent?.includes('节日礼盒'))!.click())
+  expect([...host.querySelectorAll('a[href="/l/project"]')].map(link => link.textContent)).toEqual(['打开', '打开项目'])
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="复制本机链接地址"]')?.value).toBe(window.location.origin + '/l/project')
+  expect(host.querySelector(`a[href="${project.link_url}"]`)).toBeNull()
   const sorting = host.querySelector<HTMLSelectElement>('select[aria-label="排序"]')!
   act(() => { sorting.value = 'code'; sorting.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(fetcher.mock.calls.some(([url]) => url.includes('sort=code'))).toBe(true)
@@ -84,7 +90,7 @@ it('项目页能进入资料夹、查看文件详情、选择文件并切换商�
   act(() => button('中文设计.pdf').click())
   await seen('下载文件')
   expect(mock.mock.calls.some(([url]) => url === '/api/files/72/check')).toBe(true)
-  expect(button('复制永久链接')).toBeDefined()
+  expect(button('复制本机链接')).toBeDefined()
   act(() => host.querySelector<HTMLInputElement>('input[aria-label="选择 中文设计.pdf"]')!.click())
   expect(button('下载所选文件（1）').disabled).toBe(false)
   act(() => host.querySelector<HTMLButtonElement>('button[aria-label="缩略图视图"]')!.click())
@@ -101,7 +107,11 @@ it('项目页能进入资料夹、查看文件详情、选择文件并切换商�
   await seen('暂无历史版本')
 })
 
-it('套装卡片能直接展开其单品和复制永久链接', async () => {
+it.each([
+  [false, '复制本机商品链接', '仅限这台电脑使用。'],
+  [true, '复制内网商品链接', '同事可在内网登录后按权限访问。'],
+])('套装卡片能展开单品和复制对应的链接（内网分享 %s）', async (share, label, message) => {
+  useAuthStore.getState().setUser({ id: 1, username: 'demo', display_name: null, roles: [], enabled: true, share_permanent_links: share })
   const item = { ...brief, id: 56, kind: 'item', display_name: '礼盒内酒杯', related: [55] }
   const setLink = domain + '/l/set'
   const copy = vi.fn(async () => undefined)
@@ -119,12 +129,14 @@ it('套装卡片能直接展开其单品和复制永久链接', async () => {
   act(() => detail.querySelector('summary')!.click())
   expect(detail.open).toBe(true)
   expect(detail.querySelector('a')?.getAttribute('href')).toBe('/products/56')
-  const link = host.querySelector<HTMLInputElement>('input[aria-label="复制商品链接地址"]')
-  expect(link?.value).toBe(setLink)
+  const link = host.querySelector<HTMLInputElement>(`input[aria-label="${label}地址"]`)
+  const address = share ? setLink : window.location.origin + '/l/set'
+  expect(link?.value).toBe(address)
   try {
-    act(() => [...host.querySelectorAll('button')].find(node => node.textContent === '复制商品链接')!.click())
+    act(() => [...host.querySelectorAll('button')].find(node => node.textContent === label)!.click())
     await seen('已复制')
-    expect(copy).toHaveBeenCalledWith(setLink)
+    expect(host.textContent).toContain(message)
+    expect(copy).toHaveBeenCalledWith(address)
   } finally {
     if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
     else Reflect.deleteProperty(navigator, 'clipboard')
@@ -145,7 +157,7 @@ it('目录按中标、行业和企业筛选，并使用已有项目读取接口�
   act(() => branch('企业').click())
   expect(mock.mock.calls.some(([url]) => url.includes('won=true') && url.includes('industry=8') && url.includes('company=15'))).toBe(true)
   await seen('节日礼盒')
-  expect(host.querySelector('nav[aria-label="资产目录"] a[href="/projects/42"]')).not.toBeNull()
+  expect(host.querySelector('nav[aria-label="资产目录"] a[href="/l/project"]')).not.toBeNull()
 })
 
 it('商品详情使用人工确认状态展示空标签', async () => {

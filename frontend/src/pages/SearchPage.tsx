@@ -6,6 +6,7 @@ import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVi
 import { getCatalogTree } from '../api/audit'
 import { thumbUrl } from '../api/catalog'
 import { ProductDetails } from '../components/catalog/AssetDetails'
+import { permanentLinkPath, projectOpenPath } from '../lib/permanentLinks'
 import { Badge, Button, ContextPane, EmptyState, ErrorState, FileThumbnail, Icon, Input, Panel, Select, Textarea, ViewSwitch } from '../components/ui'
 
 const initialFilters: SearchFilters = { won: null, industry: '', company: '' }
@@ -169,16 +170,21 @@ export function SearchPage() {
             </div>
           </Panel>
           {!!result.projects.length && <Panel><h2 className="font-semibold">匹配项目</h2>
-            <ul className="mt-2 divide-y divide-slate-100">{result.projects.map(row => <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-              <div className="min-w-0">{browse ? <Link to={`/projects/${row.id}`} onClick={() => track('project', row.id)} className="ui-link break-words">{row.project_code} · {row.project_name}</Link> : <span>{row.project_code} · {row.project_name}</span>}
+            <ul className="mt-2 divide-y divide-slate-100">{result.projects.map(row => {
+              const path = links ? permanentLinkPath(row.link_url) : undefined
+              return <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+              <div className="min-w-0">{browse ? <Link to={projectOpenPath(row, links)} onClick={() => track('project', row.id)} className="ui-link break-words">{row.project_code} · {row.project_name}</Link> : <span>{row.project_code} · {row.project_name}</span>}
                 <p className="mt-1 break-words text-xs text-slate-500">{row.company_name} · {row.industry_name} · {row.won ? '已中标' : '未中标'}</p>
                 {row.reason && <p className="mt-1 text-xs text-slate-600">{row.reason}</p>}</div>
-              {links && row.link_url && <a className="ui-link text-xs" href={row.link_url} onClick={() => track('project', row.id)}>永久链接</a>}</li>)}</ul>
+              {!browse && path && <Link className="ui-link text-xs" to={path} onClick={() => track('project', row.id)}>永久链接</Link>}</li>
+            })}</ul>
           </Panel>}
           {!result.products.length ? <Panel><EmptyState title={result.exact && !result.projects.length
             ? '未找到可访问的编号，请核对后重试。' : '没有找到匹配商品。'} /></Panel> :
             <section aria-label="匹配商品" className={view === 'grid' ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3' : 'ui-panel divide-y divide-slate-100'}>
-              {result.products.map(row => <article key={row.id} className={`min-w-0 p-3 ${view === 'grid' ? 'ui-panel' : 'flex gap-3'} ${selected?.id === row.id ? '!border-blue-300 !bg-blue-50' : ''}`}>
+              {result.products.map(row => {
+                const path = links ? permanentLinkPath(row.url) : undefined
+                return <article key={row.id} className={`min-w-0 p-3 ${view === 'grid' ? 'ui-panel' : 'flex gap-3'} ${selected?.id === row.id ? '!border-blue-300 !bg-blue-50' : ''}`}>
                 <button type="button" className={`shrink-0 text-left ${view === 'list' ? 'w-16' : 'mb-2 w-full'}`} aria-label={`查看 ${row.name} 的匹配详情`}
                   onClick={() => { setSelected(row); track('product', row.id) }} onDoubleClick={browse ? () => navigate(`/products/${row.id}`) : undefined}>
                   <FileThumbnail src={preview ? thumbUrl(row.id) : undefined} name={row.name} />
@@ -187,7 +193,7 @@ export function SearchPage() {
                   <button type="button" className="block break-words text-left font-semibold hover:text-blue-700" onClick={() => { setSelected(row); track('product', row.id) }}
                     onDoubleClick={browse ? () => navigate(`/products/${row.id}`) : undefined}>{row.name}</button>
                   <p className="mt-1 text-xs text-slate-500">{row.product_code} · {row.kind === 'set' ? '套装' : '单品'}</p>
-                  {browse ? <Link to={`/projects/${row.project_id}`} onClick={() => track('project', row.project_id)} className="ui-link mt-2 block break-words text-xs">{row.project_code} · {row.project_name}</Link> : <span className="mt-2 block text-xs">{row.project_code} · {row.project_name}</span>}
+                  {browse ? <Link to={projectOpenPath({ id: row.project_id, link_url: row.project_url }, links)} onClick={() => track('project', row.project_id)} className="ui-link mt-2 block break-words text-xs">{row.project_code} · {row.project_name}</Link> : <span className="mt-2 block text-xs">{row.project_code} · {row.project_name}</span>}
                   <p className="mt-1 text-xs text-slate-500">{row.company_name} · {row.won ? '已中标' : '未中标'}</p>
                   <ul className="tag-list mt-2 flex flex-wrap gap-1">{Object.entries(row.tags).slice(0, 5).map(([key, value]) => <li key={key}><Badge>{result.field_labels[key]} · {value}</Badge></li>)}</ul>
                   {!!row.related.length && <p className="mt-2 break-words text-xs text-slate-500">{row.kind === 'set' ? '包含' : '所属套装'} · {row.related.join('、')}</p>}
@@ -195,10 +201,10 @@ export function SearchPage() {
                   {!!row.matches.length && <p className="mt-1 text-xs text-slate-500">命中 · {row.matches.map(key => result.field_labels[key]).join('、')}</p>}
                   <div className="mt-2 flex flex-wrap gap-2">
                     {browse && <Link to={`/products/${row.id}`} onClick={() => track('product', row.id)} className="ui-link text-xs">打开商品</Link>}
-                    {links && row.url && <a className="ui-link text-xs" href={row.url} onClick={() => track('product', row.id)}>商品永久链接</a>}
+                    {path && <Link className="ui-link text-xs" to={path} onClick={() => track('product', row.id)}>商品永久链接</Link>}
                   </div>
                 </div>
-              </article>)}
+              </article>})}
             </section>}
         </>}
       </div>

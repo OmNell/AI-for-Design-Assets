@@ -5,6 +5,8 @@ import { getCatalogTree } from '../../api/audit'
 import { getProjects, type ProjectQuery, type ProjectRow } from '../../api/catalog'
 import { getOperationOptions } from '../../api/operations'
 import { ErrorState, Icon, LoadingState } from '../ui'
+import { useFeatureVisibility } from '../FeatureVisibility'
+import { projectOpenPath } from '../../lib/permanentLinks'
 
 export type Classification = Pick<ProjectQuery, 'won' | 'industry' | 'company'>
 export const allClasses: Classification = { won: '', industry: '', company: '' }
@@ -19,13 +21,14 @@ function Branch({ label, depth, open, selected, onExpand, onSelect }: { label: s
 }
 
 function CompanyProjects({ filters, active }: { filters: Classification; active?: ProjectRow }) {
+  const permanentLinks = useFeatureVisibility()('catalog.permanent_links')
   const [page, setPage] = useState(1)
   const data = useQuery({ queryKey: ['directory-projects', filters, page], queryFn: () => getProjects({ ...filters, q: '', sort: 'name', page }) })
   if (data.isPending) return <LoadingState>读取项目…</LoadingState>
   if (data.isError) return <ErrorState retry={() => void data.refetch()}>{data.error.message}</ErrorState>
   const rows = active && !data.data.items.some(item => item.id === active.id) ? [active, ...data.data.items] : data.data.items
   return <div className="mb-1 ml-9 min-w-0 border-l border-slate-200 pl-1">
-    {rows.map(project => <Link key={project.id} to={`/projects/${project.id}`} title={project.project_name}
+    {rows.map(project => <Link key={project.id} to={projectOpenPath(project, permanentLinks)} title={project.project_name}
       aria-current={project.id === active?.id ? 'page' : undefined}
       className="block truncate rounded-md px-2 py-1.5 text-xs text-slate-600 hover:text-blue-700 aria-[current=page]:bg-blue-50 aria-[current=page]:font-semibold aria-[current=page]:text-blue-700">{project.project_name}</Link>)}
     {!rows.length && <p className="px-2 py-1 text-xs text-slate-500">暂无项目</p>}

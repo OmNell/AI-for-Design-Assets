@@ -6,6 +6,7 @@ import { checkFile, getProduct, thumbUrl, type FileRow, type ProjectRow } from '
 import { useAuthStore } from '../../stores/auth'
 import { describeError, triggerDownload } from '../../lib/download'
 import { formatBytes } from '../../lib/terms'
+import { projectOpenPath } from '../../lib/permanentLinks'
 import { CopyLink } from '../CopyLink'
 import { AssetPreview } from '../AssetPreview'
 import { Badge, Button, Dialog, ErrorState, FileThumbnail, Icon, LoadingState } from '../ui'
@@ -16,6 +17,7 @@ export function useAssetOperations() {
 
 export function ProjectDetails({ row }: { row: ProjectRow }) {
   const operations = useAssetOperations()
+  const permanentLinks = useFeatureVisibility()('catalog.permanent_links')
   return <div className="space-y-4"><h3 className="break-words text-base font-semibold">{row.project_name}</h3>
     <div className="flex flex-wrap gap-2"><Badge tone={row.won ? 'success' : 'neutral'}>{row.won ? '已中标' : '未中标'}</Badge><Badge>{row.project_code}</Badge></div>
     <dl className="space-y-3 border-t border-slate-200 pt-4 text-sm">
@@ -24,7 +26,7 @@ export function ProjectDetails({ row }: { row: ProjectRow }) {
       <div><dt className="text-xs text-slate-500">资产</dt><dd className="mt-1">{row.products} 件商品 · {row.files} 个文件</dd></div>
       <div><dt className="text-xs text-slate-500">入库时间</dt><dd className="mt-1">{row.ingested_at ? new Date(row.ingested_at).toLocaleDateString('zh-CN') : '—'}</dd></div>
     </dl>
-    <div className="flex flex-wrap items-center gap-2"><Link className="ui-button ui-primary" to={`/projects/${row.id}`}>打开项目</Link><CopyLink url={row.link_url} /></div>
+    <div className="flex flex-wrap items-center gap-2"><Link className="ui-button ui-primary" to={projectOpenPath(row, permanentLinks)}>打开项目</Link><CopyLink url={row.link_url} /></div>
     {operations && <Link to={`/projects/${row.id}/operations`} className="ui-link block">资产操作与作废记录</Link>}
   </div>
 }

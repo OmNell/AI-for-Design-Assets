@@ -22,7 +22,7 @@ export function ProductPage() {
       <h1 className="mt-2 break-all text-2xl font-semibold">{product.display_name}</h1>
       <Link to={`/projects/${product.project.id}`} className="mt-3 block text-sm text-blue-700 underline">{product.project.project_code} {product.project.project_name}</Link>
       <div className="my-4 flex flex-wrap gap-2">
-        <CopyLink url={product.product_url} label="复制商品链接" /><CopyLink url={product.project.link_url} label="复制项目链接" />
+        <CopyLink url={product.product_url} asset="商品" /><CopyLink url={product.project.link_url} asset="项目" />
         <Link to={`/files/${product.file_id}`} className="self-center text-sm underline">查看主图文件</Link>
         {operations && <Link to={`/projects/${product.project.id}/operations?product=${product.id}`} className="self-center text-sm text-blue-700 underline">商品操作</Link>}
       </div>

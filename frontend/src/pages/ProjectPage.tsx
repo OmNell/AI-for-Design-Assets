@@ -72,7 +72,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
         <button type="button" className="min-w-0 break-words text-left text-slate-700 hover:text-blue-700" onClick={() => setPick({ kind: 'project' })}>{data.project.project_code} · {data.project.company_name}</button>
       </Breadcrumb><h1 className="mt-2 break-words text-2xl font-semibold">{data.project.project_name}</h1></div>
       <div className="flex flex-wrap items-center gap-2"><Button primary={false} onClick={() => setPick({ kind: 'project' })}>项目信息</Button>
-        <CopyLink url={data.project.link_url} label="复制项目链接" />
+        <CopyLink url={data.project.link_url} asset="项目" />
         {operations && <Link className="ui-button ui-secondary" to={`/projects/${id}/operations`}>资产操作与作废记录</Link>}</div>
     </header>
     <div className="browse-layout" data-context={Boolean(pick)}>
@@ -150,7 +150,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                       <div className="mt-2 flex flex-wrap gap-1">{item.tags.slice(0, 3).map((tag, index) => <Badge key={index}>{tag}</Badge>)}</div>
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
                         <Link to={`/products/${item.id}`} className="ui-link">打开商品</Link>
-                        <CopyLink url={item.link_url} label="复制商品链接" />
+                        <CopyLink url={item.link_url} asset="商品" />
                       </div>
                       {item.kind === 'set' && <details className="mt-2 break-words text-xs">
                         <summary className="cursor-pointer">包含的单品（{members.length}）</summary>
