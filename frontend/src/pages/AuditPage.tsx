@@ -33,6 +33,7 @@ export function AuditPage() {
   const [sideBySide, setSideBySide] = useState(false)
   const [compareOriginal, setCompareOriginal] = useState(true)
   const [checks, setChecks] = useState<Record<string, boolean>>({})
+  const [selectingAll, setSelectingAll] = useState(false)
   const [pins, setPins] = useState<PinInput[]>([])
   const [editingPath, setEditingPath] = useState(false)
   const [rejecting, setRejecting] = useState(false)
@@ -42,9 +43,11 @@ export function AuditPage() {
   const [done, setDone] = useState('')
   const pinQueue = useRef(Promise.resolve())
   const data = audit.data
+  const reviewPaused = !!data?.pauses?.review || !!data?.stage && !available(`audit.${data.stage}`)
   // 服务端的暂存钉点只在首次加载和换批次时灌入本地，之后以本地编辑为准。
   const loaded = data ? `${data.review.batch.id}:${data.review.batch.round}:${data.stage}:${data.claimed_by_me}:${data.version}` : ''
   useEffect(() => { setChecks({}); setRejecting(false); setComment(''); setEditingPath(false); if (data) setPins(data.pins.map(pin => ({ batch_product_id: pin.batch_product_id, x: pin.x, y: pin.y, text: pin.text }))) }, [loaded])
+  useEffect(() => { setSelectingAll(false) }, [loaded, reviewPaused])
 
   if (!valid) return <Panel><p role="alert">批次编号不正确</p></Panel>
   if (audit.isPending) return <Panel><p>正在加载审核页…</p></Panel>
@@ -63,12 +66,13 @@ export function AuditPage() {
   const comparingSet = selected?.kind === 'set' && sideBySide && !comparing
   const items = products.filter(product => product.kind === 'item')
   const mine = data.claimed_by_me
-  const reviewPaused = !!data.pauses?.review || !!stage && !available(`audit.${stage}`)
   const pathPaused = !!data.pauses?.path || !available('audit.destination_edit') || !!operation && !available('postop.move')
   const passPaused = !!data.pauses?.pass || stage === 'final' && (operation
     ? operation.kind === 'purge' && !available('postop.purge')
     : !available('ingest.publish'))
-  const allChecked = Object.keys(data.checklist).every(item => checks[item])
+  const checklist = Object.entries(data.checklist)
+  const allChecked = checklist.every(([item]) => checks[item])
+  const canSelectAll = !!stage && mine && !reviewPaused && !busy && !allChecked
   const pathBlocked = stage === 'final' && !path.effective && !data.operation
   const pinCounts = pins.reduce<Record<number, number>>((counts, pin) => ({ ...counts, [pin.batch_product_id]: (counts[pin.batch_product_id] ?? 0) + 1 }), {})
   const run = async (action: () => Promise<AuditData>, after?: (result: AuditData) => void) => {
@@ -161,9 +165,14 @@ export function AuditPage() {
                 onChange={event => setPins(pins.map((item, position) => position === index ? { ...item, text: event.target.value } : item))} onBlur={() => storePins(pins)} disabled={reviewPaused} />
               <button type="button" aria-label={`删除第 ${index + 1} 条钉图意见`} className="mt-1.5 shrink-0 text-slate-500 hover:text-red-700" disabled={reviewPaused} onClick={() => storePins(pins.filter((_, position) => position !== index))}>删除</button></li>)}</ul></section>}
           <section className="mt-4"><h3 className="mb-2 text-sm font-medium">历次意见</h3><RoundHistory history={data.history} /></section>
-          {mine && !reviewPaused && <section className="mt-4 rounded-xl bg-slate-50 p-3"><h3 className="text-sm font-medium">审核清单（全部勾选才能通过）</h3>
-            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">{Object.entries(data.checklist).map(([item, label]) => <label key={item} className="flex items-center gap-2 text-sm">
-              <input type="checkbox" checked={!!checks[item]} onChange={event => setChecks({ ...checks, [item]: event.target.checked })} />{label}</label>)}</div>
+          {mine && !reviewPaused && <section className="mt-4 rounded-xl bg-slate-50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-medium">审核清单（全部勾选才能通过）</h3>
+              <Button primary={false} className="!border-blue-200 !text-blue-700" disabled={!canSelectAll}
+                onClick={() => setSelectingAll(true)}>一键全选</Button>
+            </div>
+            <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">{checklist.map(([item, label]) => <label key={item} className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={!!checks[item]} onChange={event => setChecks(current => ({ ...current, [item]: event.target.checked }))} />{label}</label>)}</div>
             {pathBlocked && <p data-testid="path-blocked" className="mt-3 text-xs text-amber-900">{pathPaused ? '位置待定，核定位置后才能通过。' : path.company_in_tree ? '位置待定：请先点上方「修改」从目录树选择存放位置。' : '位置待定：等待管理员在对照表中录入该企业。'}</p>}
             {passPaused ? <UnderConstruction>已保留审核状态</UnderConstruction> :
             <div className="mt-3 flex gap-3"><Button disabled={busy || !allChecked || pathBlocked} title={!allChecked ? '审核清单未全部勾选' : undefined}
@@ -172,6 +181,16 @@ export function AuditPage() {
           </div>}</div>
       </div></div>
     </div>
+
+    <Dialog open={selectingAll && canSelectAll} title="确认全选审核清单" closeLabel="返回核对"
+      onClose={() => setSelectingAll(false)}
+      action={<Button onClick={() => {
+        setChecks(Object.fromEntries(checklist.map(([item]) => [item, true])))
+        setSelectingAll(false)
+      }}>确认全选</Button>}>
+      <p className="text-sm text-slate-700">你是否已经逐项仔细核对本批次，并确认全部 {checklist.length} 项无误？</p>
+      <p className="mt-2 text-sm text-slate-600">确认后会勾选整个清单。请再点击「通过」提交审核。</p>
+    </Dialog>
 
     <Dialog open={rejecting && !reviewPaused} title="驳回批次" onClose={() => setRejecting(false)}>
       <p className="text-sm text-slate-500">整包驳回，退回上传人；修改后重新提交会从初审重新开始。{pins.length ? `将连同 ${pins.length} 条钉图意见一起发出。` : ''}</p>

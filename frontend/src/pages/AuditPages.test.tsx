@@ -159,6 +159,47 @@ it('审核清单未勾全不能通过，勾全后提交六项', async () => {
   expect(calls.find(call => call.url.endsWith('/pass'))!.body).toEqual({ checklist: { path: true, naming: true, one_product: true, relations: true, tags: true, content: true } })
 })
 
+it.each(['first', 'final'] as const)('%s 审核全选需确认，确认后仍独立提交', async stage => {
+  const record = auditData({ stage, review: reviewData(stage === 'first' ? '待初审' : '待终审') })
+  serve(() => record); audit()
+  await until(() => !!button('一键全选'))
+  const boxes = [...host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] input[type="checkbox"]')]
+  act(() => boxes[0].click())
+  act(() => button('一键全选').click())
+  let dialog = document.querySelector('dialog[open]')!
+  expect(dialog.textContent).toContain('逐项仔细核对')
+  expect(dialog.textContent).toContain('全部 6 项无误')
+  expect(boxes.filter(box => box.checked)).toEqual([boxes[0]])
+  act(() => button('返回核对', dialog).click())
+  expect(document.querySelector('dialog[open]')).toBeNull()
+  expect(boxes.filter(box => box.checked)).toEqual([boxes[0]])
+  expect(button('通过').disabled).toBe(true)
+
+  act(() => button('一键全选').click())
+  dialog = document.querySelector('dialog[open]')!
+  act(() => button('确认全选', dialog).click())
+  expect(boxes.every(box => box.checked)).toBe(true)
+  expect(calls).toEqual([])
+  expect(button('通过').disabled).toBe(false)
+  act(() => button('通过').click())
+  await until(() => calls.length > 0)
+  expect(calls).toEqual([{ url: '/api/review/1/pass', method: 'POST', body: {
+    checklist: Object.fromEntries(Object.keys(record.checklist).map(key => [key, true])),
+  } }])
+})
+
+it('审核快照刷新后废弃正在等待的全选确认', async () => {
+  serve(() => auditData()); audit()
+  await until(() => !!button('一键全选'))
+  act(() => button('一键全选').click())
+  expect(document.querySelector('dialog[open]')).not.toBeNull()
+  act(() => query.setQueryData(['audit', 1], auditData({ version: 'changed' })))
+  await until(() => !document.querySelector('dialog[open]'))
+  expect(host.querySelectorAll('[data-testid="audit-info"] input[type="checkbox"]:checked')).toHaveLength(0)
+  expect(button('通过').disabled).toBe(true)
+  expect(calls).toEqual([])
+})
+
 it('未领取时只能领取；本轮初审人被告知不能终审', async () => {
   serve((url) => url.endsWith('/claim') ? auditData() : auditData({ claimed_by: null, claimed_by_me: false, can_claim: true })); audit()
   await until(() => !!button('领取'))
