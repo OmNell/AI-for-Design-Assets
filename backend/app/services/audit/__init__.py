@@ -96,9 +96,10 @@ class AuditService:
             session.add(row)
             session.flush()
         if row.reviewer_id != reviewer.id and row.decision is None:
-            # 换人领取：上一位未发出的钉图意见作废。
+            # 换人领取：上一位未发出的钉图意见和主图确认作废。
             session.execute(delete(ReviewPin).where(ReviewPin.review_round_id == row.id))
             row.reviewer_id = reviewer.id
+            row.confirmed_product_ids = []
         return row
 
     def _log(self, session: Session, user: User, action: str, batch: Batch, before: object, after: object, host: str) -> None:
@@ -221,6 +222,7 @@ class AuditService:
                                                              ReviewRound.stage == stage, ReviewRound.decision.is_(None)))
             if draft is not None:
                 draft.path_change = None
+                draft.confirmed_product_ids = []
                 session.execute(delete(ReviewPin).where(ReviewPin.review_round_id == draft.id))
             self._log(session, user, "释放审核领取", batch, {field: current}, {field: None, "stage": stage}, host)
             return self._response(session, batch, user)
@@ -287,6 +289,7 @@ class AuditService:
             folder_counts=[FolderCount(name=folder.name, count=len(folder.files)) for folder in review.folders],
             history=round_history(session, batch.id),
             pins=pin_views(session, draft.id) if draft is not None and mine else [], checklist=dict(CHECKLIST_LABELS),
+            confirmed_product_ids=draft.confirmed_product_ids if draft is not None and mine and draft.reviewer_id == user.id else [],
             operation={"kind": batch.kind, **snapshot.content["operation"]} if "operation" in snapshot.content else None,
             supplement=frozen_comparison(snapshot.content) if batch.kind == "supplement" else None)
 
@@ -390,9 +393,12 @@ class AuditService:
                                         str(file_id), None, {"outcome": outcome}, "成功" if outcome == "allowed" else "异常", host)
 
     # ---- 审核动作 ----
+    def _snapshot_product_ids(self, session: Session, batch: Batch) -> set[int]:
+        return {product["id"] for product in self.review.submitted_snapshot(session, batch).content["review"]["products"]}
+
     def _replace_pins(self, session: Session, batch: Batch, draft: ReviewRound, user: User,
                       pins: list[PinInput], host: str) -> None:
-        valid = {p["id"] for p in self.review.submitted_snapshot(session, batch).content["review"]["products"]}
+        valid = self._snapshot_product_ids(session, batch)
         if any(pin.batch_product_id not in valid for pin in pins):
             raise AppError("product_not_found", "钉图意见指向的主图不在本批次中", 422)
         before = len(list(session.scalars(select(ReviewPin.id).where(ReviewPin.review_round_id == draft.id))))
@@ -408,6 +414,28 @@ class AuditService:
             batch, user, stage = self._claimed(session, batch_id, actor)
             self._check_version(session, batch, version)
             self._replace_pins(session, batch, self._draft(session, batch, stage, user), user, pins, host)
+            return self._response(session, batch, user)
+
+    def confirm_product(self, batch_id: int, product_id: int, confirmed: bool, actor: User,
+                        host: str, version: str) -> AuditResponse:
+        with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            batch, user, stage = self._claimed(session, batch_id, actor)
+            self._check_version(session, batch, version)
+            if product_id not in self._snapshot_product_ids(session, batch):
+                raise AppError("product_not_found", "主图不在本轮审核清单中", 404)
+            draft = self._draft(session, batch, stage, user)
+            product_ids = set(draft.confirmed_product_ids)
+            was_confirmed = product_id in product_ids
+            if was_confirmed != confirmed:
+                if confirmed:
+                    product_ids.add(product_id)
+                else:
+                    product_ids.remove(product_id)
+                draft.confirmed_product_ids = sorted(product_ids)
+                self._log(session, user, "确认审核主图" if confirmed else "撤销主图审核确认", batch,
+                          {"confirmed": was_confirmed},
+                          {"stage": stage, "round": batch.round, "product_id": product_id, "confirmed": confirmed}, host)
             return self._response(session, batch, user)
 
     def change_path(self, batch_id: int, won: bool, company_id: int, actor: User, host: str, version: str) -> AuditResponse:
@@ -452,6 +480,10 @@ class AuditService:
                 raise AppError("checklist_incomplete", "审核清单必须全部勾选才能通过", 422, {"missing": missing})
             before = {"status": batch.status, "round": batch.round}
             row = self._draft(session, batch, stage, user)
+            unconfirmed = self._snapshot_product_ids(session, batch).difference(row.confirmed_product_ids)
+            if unconfirmed:
+                raise AppError("review_products_pending", "请逐张确认主图后再提交整批审核", 409,
+                               {"product_ids": sorted(unconfirmed)})
             if stage == "final":
                 gate = {"ingest": "ingest.publish", "purge": "postop.purge"}.get(batch.kind)
                 if gate:
@@ -488,7 +520,8 @@ class AuditService:
             # 通过时钉图意见作废。
             session.execute(delete(ReviewPin).where(ReviewPin.review_round_id == row.id))
             row.decision, row.checklist, row.comment, row.decided_at = "pass", dict(checklist), None, utcnow()
-            result = {"status": batch.status, "round": batch.round, "final_path": batch.final_path, "checklist": dict(checklist)}
+            result = {"status": batch.status, "round": batch.round, "final_path": batch.final_path,
+                      "checklist": dict(checklist), "confirmed_product_ids": row.confirmed_product_ids}
             self._log(session, user, "初审通过" if stage == "first" else "终审通过", batch, before, result, host)
             if stage == "final":
                 if batch.kind != "ingest":

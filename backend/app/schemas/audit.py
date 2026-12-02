@@ -161,6 +161,7 @@ class AuditResponse(BaseModel):
     history: list[RoundView]
     pins: list[PinView]
     checklist: dict[str, str]
+    confirmed_product_ids: list[int] = Field(default_factory=list)
     operation: dict | None = None
     supplement: SupplementComparison | None = None
 
@@ -174,6 +175,11 @@ class PathRequest(BaseModel):
 class PassRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     checklist: dict[str, StrictBool]
+
+
+class ProductConfirmationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    confirmed: StrictBool
 
 
 class RejectRequest(BaseModel):

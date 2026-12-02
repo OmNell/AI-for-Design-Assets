@@ -8,7 +8,7 @@ from app.api.dependencies import require_login_context
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import NO_CACHE
 from app.db.models import User
-from app.schemas.audit import (AuditResponse, CompanyMap, PassRequest, PathRequest, PinsRequest, QueueItem, RejectRequest,
+from app.schemas.audit import (AuditResponse, CompanyMap, PassRequest, PathRequest, PinsRequest, ProductConfirmationRequest, QueueItem, RejectRequest,
                                TodoItem, TreeRoot)
 from app.schemas.auth import Role
 
@@ -71,6 +71,12 @@ def pins(batch_id: int, body: PinsRequest, request: Request, version: str = Head
 @router.put("/review/{batch_id}/path", response_model=AuditResponse)
 def change_path(batch_id: int, body: PathRequest, request: Request, version: str = Header(alias="X-Review-Version"), user: User = Depends(require_login)) -> AuditResponse:
     return request.app.state.audit.change_path(batch_id, body.won, body.company_id, user, client_host(request), version)
+
+
+@router.put("/review/{batch_id}/products/{product_id}/confirmation", response_model=AuditResponse)
+def confirm_product(batch_id: int, product_id: int, body: ProductConfirmationRequest, request: Request,
+                    version: str = Header(alias="X-Review-Version"), user: User = Depends(require_login)) -> AuditResponse:
+    return request.app.state.audit.confirm_product(batch_id, product_id, body.confirmed, user, client_host(request), version)
 
 
 @router.post("/review/{batch_id}/pass", response_model=AuditResponse)

@@ -30,17 +30,22 @@ interface Props {
   /** 提供时每行显示多选框（核对页）；审核页不提供。 */
   checked?: Set<number>; onToggle?: (id: number, on: boolean) => void
   savingConfirmations?: (productId: number) => ProductPatch['confirmations']
+  auditConfirmations?: ReadonlySet<number>
   /** 每张图上钉了几条意见。 */
   pinCounts?: Record<number, number>
 }
 
 /** 核对页与审核页共用的分组主图列表。 */
-export function ProductList({ batchId, products, fields, selectedId, onSelect, checked, onToggle, savingConfirmations, pinCounts = {} }: Props) {
+export function ProductList({ batchId, products, fields, selectedId, onSelect, checked, onToggle, savingConfirmations,
+  auditConfirmations, pinCounts = {} }: Props) {
   const group = (kind: 'set' | 'item', title: string) => {
     const rows = products.filter(product => product.kind === kind)
     return <details open className="mb-3"><summary className="mb-2 cursor-pointer select-none text-xs font-medium text-slate-500">{title}（{rows.length}）</summary>
       <ul className="space-y-1.5">{rows.map(product => {
-        const status = productStatus(product, fields, savingConfirmations?.(product.id))
+        const status = auditConfirmations
+          ? auditConfirmations.has(product.id) ? { label: '本图已确认', tone: 'success' } as const :
+            { label: '本图待确认', tone: 'warning' } as const
+          : productStatus(product, fields, savingConfirmations?.(product.id))
         return <li key={product.id} className="review-row"><ListItem active={product.id === selectedId}>
           <div className="flex items-center gap-2 px-2 py-1.5">
             {checked && onToggle && <input type="checkbox" aria-label={`选择 ${product.display_name}`} checked={checked.has(product.id)} onChange={event => onToggle(product.id, event.target.checked)} />}
@@ -48,7 +53,7 @@ export function ProductList({ batchId, products, fields, selectedId, onSelect, c
               <Thumb batchId={batchId} fileId={product.batch_file_id} version={product.fingerprint ?? ''} alt={`${product.display_name} 缩略图`} />
               <span className="min-w-0 flex-1 truncate text-sm" title={product.display_name}>{product.display_name}</span>
               {!!pinCounts[product.id] && <span className="shrink-0 rounded-full bg-red-600 px-1.5 text-[11px] text-white" title="图上钉有审核意见">钉 {pinCounts[product.id]}</span>}
-              {status && <span className="shrink-0 whitespace-nowrap" title={status.title}><Badge tone={status.tone}>{status.label}</Badge></span>}
+              {status && <span className="shrink-0 whitespace-nowrap" title={'title' in status ? status.title : undefined}><Badge tone={status.tone}>{status.label}</Badge></span>}
             </button></div></ListItem></li>
       })}</ul>
       {!rows.length && <p className="text-xs text-slate-400">没有{title}主图</p>}</details>

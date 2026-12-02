@@ -22,6 +22,7 @@ export interface AuditData { version: string; pauses?: Record<string, string>; o
   path: PathInfo; acks: string[]; stats: { manual_edits: number; ai_confirmed: number; confirmed_unknown: number; appended: number; removed: number }
   relations: { set_id: number; set_name: string; items: string[]; ai_count: number; manual_count: number; confirmed: boolean }[]
   note: string | null; folder_counts: { name: string; count: number }[]; history: RoundView[]; pins: PinView[]; checklist: Record<string, string>
+  confirmed_product_ids: number[]
 }
 export interface PinInput { batch_product_id: number; x: number; y: number; text: string }
 export interface Todo { key: string; label: string; count: number; link: string; batches: { id: number; label: string; link: string }[] }
@@ -41,5 +42,7 @@ export const claimAudit = (id: number, version: string): Promise<AuditData> => r
 export const releaseAudit = (id: number, version: string): Promise<AuditData> => request(`/api/review/${id}/release`, {...json('POST'), headers: {'X-Review-Version':version}})
 export const savePins = (id: number, version: string, pins: PinInput[]): Promise<AuditData> => request(`/api/review/${id}/pins`, write(version, 'PUT', { pins }))
 export const changePath = (id: number, version: string, won: boolean, company_id: number): Promise<AuditData> => request(`/api/review/${id}/path`, write(version, 'PUT', { won, company_id }))
+export const confirmAuditProduct = (id: number, version: string, productId: number, confirmed: boolean): Promise<AuditData> =>
+  request(`/api/review/${id}/products/${productId}/confirmation`, write(version, 'PUT', { confirmed }))
 export const passAudit = (id: number, version: string, checklist: Record<string, boolean>): Promise<AuditData> => request(`/api/review/${id}/pass`, write(version, 'POST', { checklist }))
 export const rejectAudit = (id: number, version: string, comment: string, pins: PinInput[]): Promise<AuditData> => request(`/api/review/${id}/reject`, write(version, 'POST', { comment, pins }))

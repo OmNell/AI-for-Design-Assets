@@ -32,7 +32,8 @@ const auditData = (extra: Partial<AuditData> = {}): AuditData => ({ version:"fix
   acks: ['缺少 04授权文件 · 上传人已知晓'], stats: { manual_edits: 6, ai_confirmed: 3, confirmed_unknown: 1, appended: 1, removed: 0 },
   relations: [{ set_id: 1, set_name: '礼盒', items: ['酒瓶'], ai_count: 1, manual_count: 0, confirmed: true }], note: '请留意位置',
   folder_counts: [{ name: '01定稿文件', count: 12 }, { name: '05 详情页', count: 3 }], history: [], pins: [],
-  checklist: { path: '存放位置正确', naming: '项目命名与编号无误', one_product: '一图一品', relations: '套装与单品关系正确', tags: '标签合理', content: '无不当内容' }, ...extra })
+  checklist: { path: '存放位置正确', naming: '项目命名与编号无误', one_product: '一图一品', relations: '套装与单品关系正确', tags: '标签合理', content: '无不当内容' },
+  confirmed_product_ids: [1, 2], ...extra })
 
 function serve(routes: (url: string, method: string, body: unknown) => unknown) {
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit = {}) => {
@@ -147,14 +148,14 @@ it('审核信息面板按示意展示，初审没有修改位置的控件，标�
 
 it('审核清单未勾全不能通过，勾全后提交六项', async () => {
   serve((url) => url.endsWith('/pass') ? auditData({ review: reviewData('待终审'), stage: 'final', claimed_by: null, claimed_by_me: false }) : auditData()); audit()
-  await until(() => !!button('通过'))
-  expect(button('通过').disabled).toBe(true)
+  await until(() => !!button('整批通过'))
+  expect(button('整批通过').disabled).toBe(true)
   const boxes = [...host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] input[type="checkbox"]')]
   expect(boxes).toHaveLength(6)
   boxes.slice(0, 5).forEach(box => act(() => box.click()))
-  expect(button('通过').disabled).toBe(true)
+  expect(button('整批通过').disabled).toBe(true)
   act(() => boxes[5].click())
-  act(() => button('通过').click())
+  act(() => button('整批通过').click())
   await until(() => host.textContent!.includes('初审已通过，批次进入「待终审」。'))
   expect(calls.find(call => call.url.endsWith('/pass'))!.body).toEqual({ checklist: { path: true, naming: true, one_product: true, relations: true, tags: true, content: true } })
 })
@@ -162,26 +163,28 @@ it('审核清单未勾全不能通过，勾全后提交六项', async () => {
 it.each(['first', 'final'] as const)('%s 审核全选需确认，确认后仍独立提交', async stage => {
   const record = auditData({ stage, review: reviewData(stage === 'first' ? '待初审' : '待终审') })
   serve(() => record); audit()
-  await until(() => !!button('一键全选'))
+  await until(() => !!button('一键全选清单'))
   const boxes = [...host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] input[type="checkbox"]')]
   act(() => boxes[0].click())
-  act(() => button('一键全选').click())
+  act(() => button('一键全选清单').click())
   let dialog = document.querySelector('dialog[open]')!
   expect(dialog.textContent).toContain('逐项仔细核对')
   expect(dialog.textContent).toContain('全部 6 项无误')
+  expect(dialog.textContent).toContain('本批次全部 2 张主图及资料')
+  expect(dialog.textContent).toContain('点击「整批通过」才会提交审核')
   expect(boxes.filter(box => box.checked)).toEqual([boxes[0]])
   act(() => button('返回核对', dialog).click())
   expect(document.querySelector('dialog[open]')).toBeNull()
   expect(boxes.filter(box => box.checked)).toEqual([boxes[0]])
-  expect(button('通过').disabled).toBe(true)
+  expect(button('整批通过').disabled).toBe(true)
 
-  act(() => button('一键全选').click())
+  act(() => button('一键全选清单').click())
   dialog = document.querySelector('dialog[open]')!
   act(() => button('确认全选', dialog).click())
   expect(boxes.every(box => box.checked)).toBe(true)
   expect(calls).toEqual([])
-  expect(button('通过').disabled).toBe(false)
-  act(() => button('通过').click())
+  expect(button('整批通过').disabled).toBe(false)
+  act(() => button('整批通过').click())
   await until(() => calls.length > 0)
   expect(calls).toEqual([{ url: '/api/review/1/pass', method: 'POST', body: {
     checklist: Object.fromEntries(Object.keys(record.checklist).map(key => [key, true])),
@@ -190,20 +193,56 @@ it.each(['first', 'final'] as const)('%s 审核全选需确认，确认后仍独
 
 it('审核快照刷新后废弃正在等待的全选确认', async () => {
   serve(() => auditData()); audit()
-  await until(() => !!button('一键全选'))
-  act(() => button('一键全选').click())
+  await until(() => !!button('一键全选清单'))
+  act(() => button('一键全选清单').click())
   expect(document.querySelector('dialog[open]')).not.toBeNull()
   act(() => query.setQueryData(['audit', 1], auditData({ version: 'changed' })))
   await until(() => !document.querySelector('dialog[open]'))
   expect(host.querySelectorAll('[data-testid="audit-info"] input[type="checkbox"]:checked')).toHaveLength(0)
-  expect(button('通过').disabled).toBe(true)
+  expect(button('整批通过').disabled).toBe(true)
   expect(calls).toEqual([])
+})
+
+it('逐张确认后才允许全选整批清单，撤销一张会重新锁定', async () => {
+  const record = auditData({ confirmed_product_ids: [] })
+  serve((url, method, body) => {
+    if (method === 'PUT' && url.endsWith('/confirmation')) {
+      const id = Number(url.split('/').at(-2))
+      const confirmations = new Set(record.confirmed_product_ids)
+      if ((body as { confirmed: boolean }).confirmed) confirmations.add(id)
+      else confirmations.delete(id)
+      record.confirmed_product_ids = [...confirmations]
+    }
+    return record
+  })
+  audit()
+  await until(() => !!button('确认当前主图'))
+  const boxes = [...host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] input[type="checkbox"]')]
+  expect(button('一键全选清单').disabled).toBe(true)
+  expect(boxes.every(box => box.disabled)).toBe(true)
+  act(() => button('确认当前主图').click())
+  await until(() => host.textContent!.includes('本级已确认 1/2 张主图'))
+  expect(calls.map(call => call.url)).toEqual(['/api/review/1/products/1/confirmation'])
+  expect(button('整批通过').disabled).toBe(true)
+  expect(button('一键全选清单').disabled).toBe(true)
+
+  const second = host.querySelector('[data-testid="product-list"] [title="酒瓶"]')!.closest('button')!
+  act(() => second.click())
+  act(() => button('确认当前主图').click())
+  await until(() => !button('一键全选清单').disabled)
+  act(() => button('一键全选清单').click())
+  act(() => button('确认全选', document.querySelector('dialog[open]')!).click())
+  expect(button('整批通过').disabled).toBe(false)
+  expect(calls.map(call => call.url)).toEqual(['/api/review/1/products/1/confirmation', '/api/review/1/products/2/confirmation'])
+  act(() => button('撤销本图确认').click())
+  await until(() => button('整批通过').disabled && boxes.every(box => !box.checked))
+  expect(calls.at(-1)).toEqual({ url: '/api/review/1/products/2/confirmation', method: 'PUT', body: { confirmed: false } })
 })
 
 it('未领取时只能领取；本轮初审人被告知不能终审', async () => {
   serve((url) => url.endsWith('/claim') ? auditData() : auditData({ claimed_by: null, claimed_by_me: false, can_claim: true })); audit()
   await until(() => !!button('领取'))
-  expect(button('通过')).toBeUndefined()
+  expect(button('整批通过')).toBeUndefined()
   expect(button('驳回').disabled).toBe(true)
   expect(button('钉意见')).toBeUndefined()
   act(() => button('领取').click())
@@ -245,7 +284,7 @@ it('终审可从目录树修改位置；位置待定且企业不在对照表时�
   expect(host.textContent).toContain('位置待定——企业「新客户」不在对照表中')
   expect(host.querySelector('[data-testid="path-blocked"]')!.textContent).toBe('位置待定：等待管理员在对照表中录入该企业。')
   host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] section input[type="checkbox"]').forEach(box => act(() => box.click()))
-  expect(button('通过').disabled).toBe(true)
+  expect(button('整批通过').disabled).toBe(true)
   act(() => button('修改').click())
   await until(() => !!host.querySelector('[data-testid="path-picker"] select'))
   const selects = host.querySelectorAll<HTMLSelectElement>('[data-testid="path-picker"] select')
@@ -255,9 +294,9 @@ it('终审可从目录树修改位置；位置待定且企业不在对照表时�
   await until(() => calls.some(call => call.url.endsWith('/path')))
   expect(calls.find(call => call.url.endsWith('/path'))!.body).toEqual({ won: true, company_id: 9 })
   await until(() => !host.querySelector('[data-testid="path-blocked"]'))
-  expect(button('通过').disabled).toBe(true)
+  expect(button('整批通过').disabled).toBe(true)
   host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] section input[type="checkbox"]').forEach(box => act(() => box.click()))
-  expect(button('通过').disabled).toBe(false)
+  expect(button('整批通过').disabled).toBe(false)
 })
 
 it('队列显示上传人、商品数、文件量、等待时长、轮次与领取状态', async () => {

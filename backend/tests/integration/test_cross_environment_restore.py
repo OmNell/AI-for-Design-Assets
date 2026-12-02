@@ -106,7 +106,12 @@ def publish_after_cutover(client):
         version = client.get(review_url).json()["version"]
         claim = client.post(review_url + "/claim", headers={"X-Review-Version": version})
         assert claim.status_code == 200, claim.text
-        accepted = client.post(review_url + "/pass", json=ALL, headers={"X-Review-Version": claim.json()["version"]})
+        audit = claim.json()
+        headers = {"X-Review-Version": audit["version"]}
+        for product in audit["review"]["products"]:
+            checked = client.put(review_url + f"/products/{product['id']}/confirmation", json={"confirmed": True}, headers=headers)
+            assert checked.status_code == 200, checked.text
+        accepted = client.post(review_url + "/pass", json=ALL, headers=headers)
         assert accepted.status_code == 200, accepted.text
     assert client.app.state.jobs.wait_idle(8)
     assert client.get(review_url + "/ingest").json()["status"] == "已入库"

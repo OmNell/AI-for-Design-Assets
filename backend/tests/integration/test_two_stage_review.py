@@ -59,9 +59,21 @@ class Flow:
         assert result.status_code == 200, result.text
 
     def audit(self, name, action, body=None, version=None):
-        if version is None:
-            version = self.call(name, "GET", self.base).json()["version"]
+        if version is None or (action == "pass" and body == ALL):
+            view = self.call(name, "GET", self.base).json()
+            version = version or view["version"]
+            if (action == "pass" and body == ALL and view.get("claimed_by_me") and view["version"] == version
+                    and not view.get("pauses", {}).get("review")):
+                self.confirm_products(name, view)
         return self.call(name, "PUT" if action in ("pins","path") else "POST", self.base+"/"+action, body, version)
+
+    def confirm_products(self, name, view):
+        confirmed = set(view["confirmed_product_ids"])
+        for product in view["review"]["products"]:
+            if product["id"] not in confirmed:
+                response = self.call(name, "PUT", f"{self.base}/products/{product['id']}/confirmation",
+                                     {"confirmed": True}, view["version"])
+                assert response.status_code == 200, response.text
 
     def todos(self, name):
         return {r["key"]:r["count"] for r in self.call(name, "GET", "/api/todos").json()}
@@ -78,6 +90,41 @@ def flow(settings: Settings, tmp_path: Path):
     configure(settings, tmp_path)
     with TestClient(create_app(settings,log_dir=tmp_path/"logs")) as client:
         yield Flow(client)
+
+
+def test_review_requires_each_product_in_each_stage(settings, tmp_path):
+    configure(settings, tmp_path)
+    with TestClient(create_app(settings, log_dir=tmp_path / "logs")) as client:
+        f = Flow(client, ["单品/杯.jpg", "单品/壶.jpg"])
+        first, second = [item["id"] for item in f.products]
+        view = f.audit("first", "claim").json()
+        version = view["version"]
+
+        def change(name, product_id, confirmed=True, token=version):
+            return f.call(name, "PUT", f"{f.base}/products/{product_id}/confirmation", {"confirmed": confirmed}, token)
+
+        def approve(name, token):
+            return f.call(name, "POST", f.base + "/pass", ALL, token)
+
+        assert approve("first", version).json()["detail"]["product_ids"] == sorted([first, second])
+        assert change("final", first).status_code == 403
+        assert change("first", 999999).status_code == 404
+        assert change("first", first, token="stale").status_code == 409
+        assert change("first", first).json()["confirmed_product_ids"] == [first]
+        assert f.call("first", "GET", f.base).json()["confirmed_product_ids"] == [first]
+        assert approve("first", version).json()["detail"]["product_ids"] == [second]
+        assert change("first", second).status_code == 200
+        assert change("first", first, False).json()["confirmed_product_ids"] == [second]
+        assert approve("first", version).json()["detail"]["product_ids"] == [first]
+        assert change("first", first).status_code == 200
+        assert approve("first", version).json()["stage"] == "final"
+
+        final = f.audit("final", "claim").json()
+        assert final["confirmed_product_ids"] == []
+        assert approve("final", final["version"]).json()["code"] == "review_products_pending"
+        assert change("final", first, token=final["version"]).json()["confirmed_product_ids"] == [first]
+        assert f.audit("final", "release").status_code == 200
+        assert f.audit("one", "claim").json()["confirmed_product_ids"] == []
 
 
 def test_approval_snapshot_catalog_and_identity(flow):
@@ -181,7 +228,9 @@ def test_concurrent_claim_role_revocation_release_and_termination(flow):
     f.audit("first","pass",ALL)
     f.audit("final","claim")
     f.call("admin","PUT","/api/admin/company-map",CATALOG)
-    ver=f.call("final","GET",f.base).json()["version"]
+    view=f.call("final","GET",f.base).json()
+    f.confirm_products("final", view)
+    ver=view["version"]
     with ThreadPoolExecutor(max_workers=2) as ex:
         tasks=[ex.submit(f.audit,"final","pass",ALL,ver),ex.submit(f.call,"one","POST",f.batch+"/cancel",{"reason":"终止测试"})]
     assert sorted(t.result().status_code for t in tasks)==[200,409]

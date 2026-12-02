@@ -262,7 +262,7 @@ class Industry(Record, Base):
 
 
 class ReviewRound(Record, Base):
-    """每个批次每轮每级一条：未决定时是领取人的草稿（承载暂存的钉图意见）。"""
+    """每个批次每轮每级一条，保存领取人的主图确认及审核决定。"""
     __tablename__ = "review_rounds"
     __table_args__ = (UniqueConstraint("batch_id", "round", "stage"),)
     batch_id: Mapped[int] = mapped_column(ForeignKey("batches.id"), index=True)
@@ -276,6 +276,7 @@ class ReviewRound(Record, Base):
     decision: Mapped[str | None] = mapped_column(String)
     comment: Mapped[str | None] = mapped_column(Text)
     checklist: Mapped[object | None] = mapped_column(JSON)
+    confirmed_product_ids: Mapped[list[int]] = mapped_column(JSON, default=list, server_default="[]")
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
