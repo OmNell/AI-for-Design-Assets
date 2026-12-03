@@ -13,7 +13,8 @@ export interface ProjectDetail {
   project: ProjectRow; folder_name: string; products_list: ProductBrief[]
   folders: { name: string; count: number }[]
   history: { id: number; file_id: number; old_rel_path: string; new_rel_path: string; reason: string; created_at: string }[]
-  logs: { ts: string; user: string; action: string; result: string }[]
+  log_total?: number; log_next_before_id?: number | null
+  logs: { id?: number; ts: string; user: string; action: string; result: string }[]
 }
 
 export interface ProjectQuery { q: string; won: '' | 'true' | 'false'; industry: string; company: string; page: number; sort: string }
@@ -42,6 +43,8 @@ export function getProjects({ q, won, industry, company, page, sort }: ProjectQu
   return request(`/api/projects?${params}`)
 }
 export const getProject = (id: number): Promise<ProjectDetail> => request(`/api/projects/${id}`)
+export const getProjectLogs = (id: number, beforeId: number): Promise<{ total: number; items: ProjectDetail['logs']; next_before_id: number | null }> =>
+  request(`/api/projects/${id}/logs?before_id=${beforeId}`)
 export const getProjectFiles = (id: number, category?: string): Promise<FileRow[]> => request(`/api/projects/${id}/files${category ? `?category=${encodeURIComponent(category)}` : ''}`)
 export const getProduct = (id: number): Promise<ProductDetail> => request(`/api/products/${id}`)
 export const getLink = (id: string): Promise<ResolvedLink> => request(`/api/l/${encodeURIComponent(id)}`)

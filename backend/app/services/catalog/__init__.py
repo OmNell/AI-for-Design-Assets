@@ -8,7 +8,7 @@ from app.db.models import (Batch, CatalogFile, CompanyIndustryMap, HistoryVersio
                            Oplog, Product, ProductRelation, ProductTag, Project, User)
 from app.errors import AppError
 from app.schemas.catalog import (AssetFinding, FileRow, FolderCount, HistoryRow, LogRow, ProductBrief, ProductDetail,
-                                 ProjectDetail, ProjectFilters, ProjectPage, ProjectRow, TagRow)
+                                 ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage, ProjectRow, TagRow)
 from app.services.ai.field_catalog import FIXED_FIELDS, fixed_fields
 from app.services.auth.service import AuthService, LoginContext
 from app.services.nas import NasNotFound, NasPermissionDenied, Region
@@ -153,6 +153,29 @@ class CatalogService:
             self.authorize_project(project, login, host)
         return project
 
+    @staticmethod
+    def _log_page(session: Session, project_id: int, before_id: int | None = None) -> ProjectLogPage:
+        batch_ids = select(Batch.id.cast(Oplog.object_id.type)).where(Batch.project_id == project_id)
+        matches = or_((Oplog.object_type == "project") & (Oplog.object_id == str(project_id)),
+                      (Oplog.object_type == "batch") & Oplog.object_id.in_(batch_ids))
+        total = session.scalar(select(func.count()).select_from(Oplog).where(matches))
+        query = select(Oplog, func.coalesce(User.display_name, User.username)).outerjoin(
+            User, User.id == Oplog.user_id).where(matches)
+        if before_id is not None:
+            query = query.where(Oplog.id < before_id)
+        rows = session.execute(query.order_by(Oplog.id.desc()).limit(101)).all()
+        items = [LogRow(id=row.id, ts=row.ts, user=name or "系统", action=row.action, result=row.result)
+                 for row, name in rows[:100]]
+        return ProjectLogPage(total=total, items=items, next_before_id=items[-1].id if len(rows) > 100 else None)
+
+    def project_logs(self, project_id: int, login: LoginContext, host: str, before_id: int) -> ProjectLogPage:
+        authorized = self._project_read(project_id, login, host)
+        with self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN")
+            self._current_project(session, authorized, login, host)
+            self.auth.features.require(session, "catalog.browse", business=True)
+            return self._log_page(session, project_id, before_id)
+
     def project(self, project_id: int, login: LoginContext, host: str) -> ProjectDetail:
         authorized = self._project_read(project_id, login, host)
         with self.auth.database.session() as session:
@@ -169,18 +192,15 @@ class CatalogService:
                 relations[row.item_product_id].append(row.set_product_id)
             counts = dict(session.execute(select(CatalogFile.category, func.count()).where(
                 CatalogFile.project_id == project.id, CatalogFile.status == "active").group_by(CatalogFile.category)).all())
-            batch_ids = [str(value) for value in session.scalars(select(Batch.id).where(Batch.project_id == project.id))]
-            logs = session.scalars(select(Oplog).where(or_((Oplog.object_type == "project") & (Oplog.object_id == str(project.id)),
-                (Oplog.object_type == "batch") & Oplog.object_id.in_(batch_ids))).order_by(Oplog.id.desc()).limit(100))
+            log_page = self._log_page(session, project.id)
             history = session.scalars(select(HistoryVersion).where(HistoryVersion.project_id == project.id).order_by(HistoryVersion.id.desc()))
-            users = {row.id: (row.display_name or row.username) for row in session.scalars(select(User))}
             return ProjectDetail(project=self._row(session, project), folder_name=project.folder_name, code_source=project.code_source,
                 link_id=self.link_id(session, "project", project.id),
                 products_list=[self._brief(session, row, relations[row.id]) for row in products],
                 folders=[FolderCount(name=name, count=counts.get(name, 0)) for name in REQUIRED],
                 history=[HistoryRow(id=row.id, file_id=row.file_id, old_rel_path=row.old_rel_path, new_rel_path=row.new_rel_path,
                                     reason=row.reason, created_at=row.created_at) for row in history],
-                logs=[LogRow(ts=row.ts, user=users.get(row.user_id, "系统"), action=row.action, result=row.result) for row in logs])
+                logs=log_page.items, log_total=log_page.total, log_next_before_id=log_page.next_before_id)
 
     def files(self, project_id: int, category: str | None, login: LoginContext, host: str) -> list[FileRow]:
         if category is not None and category not in [*REQUIRED, "套装", "单品", "other"]:

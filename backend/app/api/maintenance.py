@@ -12,7 +12,7 @@ from app.db.models import User
 from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.jobs import JobResponse
-from app.schemas.maintenance import (BackupSchedule, BackupView, CleanupConfirm, CleanupPreview, CleanupTarget, ErrorItem, FindingView,
+from app.schemas.maintenance import (BackupSchedule, BackupView, CleanupConfirm, CleanupPreview, CleanupTarget, ErrorItem, ErrorPage, ErrorSource, FindingView,
     LogFilter, LogPage, RepairCandidate, RepairRequest, RepairResult, RunView, SearchLogPage, ThumbRebuild, ThumbStatus)
 from app.services.auth.service import LoginContext
 from app.services.maintenance.settings import SystemJob, SystemParameters
@@ -123,6 +123,12 @@ def export_search_logs(filters: Annotated[LogFilter, Query()], request: Request,
     feature_access(request, "ops.searchlog_export")
     return Response(request.app.state.maintenance.searches(actor, filters, export=True), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="unclicked-searches.csv"', "Cache-Control": "no-store"})
+
+
+@router.get("/admin/maintenance/errors/page", response_model=ErrorPage)
+def error_page(request: Request, actor: User = Depends(admin), source: ErrorSource = "all",
+               page: Annotated[int, Query(ge=1)] = 1, limit: Annotated[int, Query(ge=1, le=100)] = 50) -> ErrorPage:
+    return request.app.state.maintenance.error_page(actor, source, page, limit)
 
 
 @router.get("/admin/maintenance/errors", response_model=list[ErrorItem])

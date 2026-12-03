@@ -393,6 +393,26 @@ it('60 张主图保留可滚动列表和可选商品', async () => {
   expect(host.querySelector('[data-testid="product-list"]')?.classList.contains('overflow-y-auto')).toBe(true)
 })
 
+it('离开页面时断网的标签可在同轮次恢复，服务端确认后清除草稿', async () => {
+  const state = review([product(2, '杯子')])
+  serve(state)
+  const base = fetch
+  let offline = true
+  vi.stubGlobal('fetch', (url: string, options?: RequestInit) => offline && options?.method === 'PATCH'
+    ? Promise.reject(new Error('断网')) : base(url, options))
+  mount(); await ready()
+  type(input('material'), '离页前的材质')
+  remount()
+  await until(() => !!button('恢复并保存草稿'))
+  expect(state.products[0].tags.material.value).toBe('陶瓷')
+  offline = false
+  act(() => button('恢复并保存草稿').click())
+  await until(() => state.products[0].tags.material.value === '离页前的材质')
+  remount(); await ready()
+  expect(input('material').value).toBe('离页前的材质')
+  expect(Object.keys(localStorage).filter(key => key.startsWith('review-draft:'))).toEqual([])
+})
+
 it('草稿合并保留最新文字，界面预览把人工修改标成已改', () => {
   expect(mergePatch({ tags: { a: '1', b: '2' }, free_text: '旧' }, { tags: { a: '3' }, confirmations: { c: 'confirmed_unknown' } })).toEqual({ tags: { a: '3', b: '2' }, free_text: '旧', confirmations: { c: 'confirmed_unknown' }, resolve_flags: [] })
   const preview = applyPatch(product(1, '杯子', 'item', { tags: { category: tag('无法判断', { flag: 'uncertain' }), material: tag('陶瓷') }, flags: ['multi_object'] }),

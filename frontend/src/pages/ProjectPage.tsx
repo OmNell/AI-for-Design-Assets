@@ -2,7 +2,7 @@ import { useFeatureVisibility } from '../components/FeatureVisibility'
 import { useId, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { getProject, getProjectFiles, thumbUrl, type FileRow, type ProjectDetail } from '../api/catalog'
+import { getProject, getProjectFiles, getProjectLogs, thumbUrl, type FileRow, type ProjectDetail } from '../api/catalog'
 import { classificationSearch, allClasses, DirectoryTree } from '../components/catalog/DirectoryTree'
 import { FileDetails, ProductDetails, ProjectDetails, useAssetOperations } from '../components/catalog/AssetDetails'
 import { Badge, Breadcrumb, Button, Checkbox, ContextPane, EmptyState, ErrorState, FileIcon, FileThumbnail, Icon, LoadingState, Panel, Select, Table, ViewSwitch } from '../components/ui'
@@ -18,6 +18,23 @@ const tabs: { key: Mode; title: string }[] = [{ key: 'files', title: '全部文�
 
 function fileOrder(a: FileRow, b: FileRow, order: Sort) {
   return order === 'size' ? b.size - a.size : order === 'recent' ? b.mtime - a.mtime : a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+}
+
+function ProjectLogs({ data }: { data: ProjectDetail }) {
+  const [cursors, setCursors] = useState<number[]>([])
+  const before = cursors.at(-1)
+  const page = useQuery({ queryKey: ['project-logs', data.project.id, before],
+    enabled: before !== undefined, queryFn: () => getProjectLogs(data.project.id, before!) })
+  const rows = before === undefined ? data.logs : page.data?.items
+  const next = before === undefined ? data.log_next_before_id : page.data?.next_before_id
+  const total = page.data?.total ?? data.log_total ?? data.logs.length
+  return <Panel><details><summary className="cursor-pointer font-semibold">操作记录（共 {total} 条）</summary>
+    {rows ? <><p className="mt-2 text-sm">第 {cursors.length + 1} 页 · 本页 {rows.length} 条</p>
+      <ul className="my-3 space-y-2 text-sm">{rows.map((row, index) => <li key={row.id ?? index}>{new Date(row.ts).toLocaleString('zh-CN')} · {row.user} · {row.action} · {row.result}</li>)}</ul></>
+      : page.isError ? <ErrorState retry={() => void page.refetch()}>{page.error.message}</ErrorState> : <LoadingState>正在读取操作记录…</LoadingState>}
+    <div className="flex gap-2">{before !== undefined && <Button primary={false} onClick={() => setCursors(value => value.slice(0, -1))}>上一页</Button>}
+      {next && <Button primary={false} onClick={() => setCursors([...cursors, next])}>查看更早记录</Button>}</div>
+  </details></Panel>
 }
 
 function ProjectBrowser({ data }: { data: ProjectDetail }) {
@@ -173,8 +190,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
               </tbody></Table> : <EmptyState title="暂无历史版本" />)}
           </div>
         </section>
-        {data.logs.length > 0 && <Panel><details><summary className="cursor-pointer font-semibold">操作记录</summary>
-          <ul className="mt-3 space-y-2 text-sm">{data.logs.map((row, index) => <li key={index}>{new Date(row.ts).toLocaleString('zh-CN')} · {row.user} · {row.action} · {row.result}</li>)}</ul></details></Panel>}
+        {data.logs.length > 0 && <ProjectLogs data={data} />}
       </div>
       {pick && <ContextPane title={contextTitle} onClose={() => setPick(undefined)}>
         {pick.kind === 'project' ? <ProjectDetails row={data.project} /> : pick.kind === 'product' ? <ProductDetails id={pick.id} /> :

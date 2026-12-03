@@ -56,6 +56,21 @@ def inspect(flow):
     return run, response.json()
 
 
+def test_error_pages_show_older_jobs_and_filter_sources(maintained):
+    flow, *_ = maintained
+    with flow.client.app.state.database.session() as session:
+        for i in range(105):
+            session.add(Job(kind="inspection", status="failed", payload={}, error=f"失败 {i}"))
+    url = "/api/admin/maintenance/errors/page"
+    first = flow.call("admin", "GET", url + "?source=jobs&limit=100").json()
+    next_page = flow.call("admin", "GET", url + "?source=jobs&limit=100&page=2").json()
+    assert first["total"] >= 105 and len(first["items"]) == 100
+    assert next_page["items"][0]["reason"] == "失败 4"
+    filtered = flow.call("admin", "GET", url + "?source=findings").json()
+    assert all(item["job_id"] is None for item in filtered["items"])
+    assert flow.call("one", "GET", url).status_code == 403
+
+
 def test_inspection_filters_china_calendar_dates_and_pages_history(maintained):
     flow, project, _, _ = maintained
     database = flow.client.app.state.database

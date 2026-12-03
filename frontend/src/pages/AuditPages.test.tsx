@@ -215,8 +215,28 @@ it('逐张确认后才允许全选整批清单，撤销一张会重新锁定', a
     }
     return record
   })
+  const baseFetch = fetch
+  let serveImage = false
+  const originalURL = URL
+  vi.stubGlobal('URL', class extends originalURL {
+    static createObjectURL() { return 'blob:preview' }
+    static revokeObjectURL() {}
+  })
+  vi.stubGlobal('fetch', (url: string, options?: RequestInit) =>
+    serveImage && url.endsWith('/1600') ? Promise.resolve(new Response(new Blob(['image']))) : baseFetch(url, options))
   audit()
-  await until(() => !!button('确认当前主图'))
+  await until(() => host.textContent!.includes('缩略图生成失败'))
+  expect(button('确认当前主图').disabled).toBe(true)
+  act(() => button('确认当前主图').click())
+  expect(calls).toEqual([])
+  serveImage = true
+  act(() => button('重新加载主图').click())
+  const loadMainImage = async () => {
+    await until(() => !!host.querySelector('[data-testid="viewer"] img'))
+    expect(button('确认当前主图').disabled).toBe(true)
+    act(() => host.querySelector('[data-testid="viewer"] img')!.dispatchEvent(new Event('load')))
+  }
+  await loadMainImage()
   const boxes = [...host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] input[type="checkbox"]')]
   expect(button('一键全选清单').disabled).toBe(true)
   expect(boxes.every(box => box.disabled)).toBe(true)
@@ -228,6 +248,7 @@ it('逐张确认后才允许全选整批清单，撤销一张会重新锁定', a
 
   const second = host.querySelector('[data-testid="product-list"] [title="酒瓶"]')!.closest('button')!
   act(() => second.click())
+  await loadMainImage()
   act(() => button('确认当前主图').click())
   await until(() => !button('一键全选清单').disabled)
   act(() => button('一键全选清单').click())

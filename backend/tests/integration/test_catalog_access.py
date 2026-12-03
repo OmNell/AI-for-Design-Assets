@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import select
 import uvicorn
 
-from app.db.models import AccessLog, Batch, CatalogFile, InspectionFinding, Link, Product, ProductTag, Project
+from app.db.models import AccessLog, Batch, CatalogFile, InspectionFinding, Link, Oplog, Product, ProductTag, Project
 from app.services.auth.service import COOKIE_NAME
 from app.services.nas import Region
 from app.services.nas.factory import create_paths
@@ -71,6 +71,23 @@ def test_catalog_search_filters_and_detail(published):
         assert flow.call("one", "GET", "/api/projects").json()["total"] == 0
         assert flow.call("one", "GET", base).status_code == 404
         assert flow.call("one", "GET", f"/api/products/{products['item'].id}").status_code == 404
+
+
+def test_project_log_cursor_includes_older_batch_records_and_checks_access(published):
+    flow, project, *_ = published
+    db = flow.client.app.state.database
+    with db.session() as session:
+        for i in range(105):
+            session.add(Oplog(role="system", action=f"log-{i}", result="ok", client_host="test",
+                              object_type="batch", object_id=str(flow.bid)))
+    base = f"/api/projects/{project.id}"
+    first = flow.call("one", "GET", base).json()
+    assert first["log_total"] >= 105 and len(first["logs"]) == 100
+    older = f'{base}/logs?before_id={first["log_next_before_id"]}'
+    second = flow.call("one", "GET", older).json()
+    assert second["items"][0]["action"] == "log-4"
+    assert second["items"][0]["id"] < first["logs"][-1]["id"]
+    assert flow.call("other", "GET", older).status_code != 200
 
 
 def test_review_tag_suggestions_merge_authorized_published_values_with_draft(published):

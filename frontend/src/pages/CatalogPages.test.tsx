@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { FeatureAvailability } from '../components/FeatureVisibility'
+import { FileDetails } from '../components/catalog/AssetDetails'
 import { AssetLinkPage } from './AssetLinkPage'
 import { ProductPage } from './ProductPage'
 import { ProjectPage } from './ProjectPage'
@@ -192,6 +194,49 @@ it('已物理删除的链接只展示状态', async () => {
   await seen('该资产已物理删除')
   expect(fetcher).toHaveBeenCalledTimes(1)
   expect(host.textContent).not.toContain('下载文件')
+})
+
+it('项目记录可翻到较早的一页并返回', async () => {
+  const newer = { id: 10, ts: '2026-11-18T12:00:00Z', user: '同事', action: '最近记录', result: '成功' }
+  mockFetch(url => {
+    if (url.includes('/logs?before_id=10')) return { total: 101, items: [{ ...newer, id: 9, action: '较早记录' }], next_before_id: null }
+    if (url !== '/api/projects/42') return []
+    return { project, products_list: [], folders: [], history: [], logs: [newer], log_total: 101, log_next_before_id: 10 }
+  })
+  mount('/projects/42', <ProjectPage />)
+  await seen('操作记录（共 101 条）')
+  const button = (text: string) => [...host.querySelectorAll('button')].find(node => node.textContent === text)!
+  act(() => button('查看更早记录').click())
+  await seen('较早记录')
+  expect(button('查看更早记录')).toBeUndefined()
+  act(() => button('上一页').click())
+  await seen('最近记录')
+})
+
+it('仅暂停下载时仍能从文件详情复制链接', async () => {
+  const row = { ...file, category: '01定稿文件' }
+  mount('/projects/42', <FeatureAvailability.Provider value={{ 'catalog.download': 'catalog.download' }}>
+    <FileDetails id={file.id} row={row} /></FeatureAvailability.Provider>)
+  await seen('复制本机链接')
+  expect(host.textContent).not.toContain('下载文件')
+})
+
+it('超过五百个文件会顺序分批，首批失败仍继续下一批', async () => {
+  const batches: number[][] = []
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+  vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+    if (!url.endsWith('download-many')) return new Response(JSON.stringify({ status: 'sent' }))
+    const ids = JSON.parse(options!.body as string).file_ids as number[]
+    batches.push(ids)
+    if (batches.length === 1) throw new Error('断网')
+    return new Response(JSON.stringify([{ file_id: 501, url: '/api/files/501/download?transfer=abcdefghijkl' }]))
+  })
+  const report = vi.fn()
+  const ids = Array.from({ length: 501 }, (_, i) => i + 1)
+  await sequentialDownload(ids, report)
+  expect(batches).toEqual([ids.slice(0, 500), [501]])
+  const last = report.mock.lastCall![0]
+  expect([last.total, last.sent, last.failed.length]).toEqual([501, 1, 500])
 })
 
 it('批量下载按后端发送状态逐个处理，保留独立失败原因', async () => {

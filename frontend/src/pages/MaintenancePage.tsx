@@ -217,14 +217,19 @@ function Logs({ search }: { search: boolean }) {
 function Errors() {
   const available = useFeatureVisibility()
   const cache = useQueryClient()
-  const errors = useQuery({ queryKey: ['maintenance', 'errors'], queryFn: getErrors })
+  const [source, setSource] = useState('all')
+  const [page, setPage] = useState(1)
+  const errors = useQuery({ queryKey: ['maintenance', 'errors', source, page], queryFn: () => getErrors(source, page) })
   const retry = useMutation({ mutationFn: retrySystem, onSuccess: () => { void cache.invalidateQueries({ queryKey: ['maintenance'] }) } })
   const retryVector = useMutation({
     mutationFn: ({ generation, productId }: { generation: number; productId?: number }) => changeIndex(generation, 'retry', productId),
     onSuccess: () => { void cache.invalidateQueries({ queryKey: ['maintenance', 'errors'] }); void cache.invalidateQueries({ queryKey: ['vector-indexes'] }) },
   })
-  return <Load loading={errors.isPending} error={errors.error}>
-    <Table columns={['异常', '原因', '相关对象', '处理入口']}>{errors.data?.map((row, index) => <tr key={`${row.kind}-${row.object_id}-${index}`}>
+  return <div><label className="text-sm">异常来源<select className="field ml-2" value={source} onChange={event => { setSource(event.target.value); setPage(1) }}>
+    {Object.entries({ all: '全部', jobs: '后台任务', alerts: 'AI 停滞', batches: '异常批次', vectors: '向量', findings: '巡检发现' }).map(([key, label]) =>
+      <option key={key} value={key}>{label}</option>)}</select></label>
+    <Load loading={errors.isPending} error={errors.error}>
+    <Table columns={['异常', '原因', '相关对象', '处理入口']}>{errors.data?.items.map((row, index) => <tr key={`${row.kind}-${row.object_id}-${index}`}>
       <td>{kindNames[row.kind] ?? row.kind}</td><td className="break-all">{row.reason}</td>
       <td>{row.batch_id ? <Link className={linkClass} to={`/batches/${row.batch_id}`}>批次 #{row.batch_id}</Link> : `#${row.object_id}`}</td>
       <td>{available('ops.job_retry', false) && row.retry === 'system' && row.job_id &&
@@ -237,11 +242,13 @@ function Errors() {
         {row.retry === 'candidate' && <Link className={linkClass} to="/settings">检查候选索引</Link>}
         {row.retry === 'actor' && row.batch_id && <Link className={linkClass} to={`/batches/${row.batch_id}`}>由原操作人继续</Link>}
         {row.kind === 'archive_broken' && <Link className={linkClass} to="/archive/repairs">修复申请列表</Link>}</td>
-    </tr>)}</Table>{errors.data?.length === 0 && <Quiet>暂无待处理异常。</Quiet>}
+    </tr>)}</Table>{errors.data?.total === 0 && <Quiet>暂无待处理异常。</Quiet>}
     {retry.error && <p role="alert" className="text-red-800">{message(retry.error)}</p>}
     {retryVector.error && <p role="alert" className="text-red-800">{message(retryVector.error)}</p>}
     {retryVector.isSuccess && <p role="status">已提交向量重试。</p>}
-  </Load>
+    <p className="mt-2 text-sm">共 {errors.data?.total} 条</p>
+    <Pager page={page} setPage={setPage} more={page * 50 < (errors.data?.total ?? 0)} />
+  </Load></div>
 }
 
 function ParametersForm({ initial }: { initial: SystemParameters }) {

@@ -1,4 +1,4 @@
-import { checkFile, downloadMany, getDelivery } from '../api/catalog'
+import { checkFile, downloadMany, getDelivery, type DownloadItem } from '../api/catalog'
 
 export const describeError = (reason: unknown) => reason instanceof Error ? reason.message : '下载未完成，请重试'
 
@@ -32,11 +32,26 @@ async function watch(fileId: number, url: string) {
   }
 }
 
+// 与后端 DownloadManyRequest 的单次 500 个编号上限一致。
+async function* downloadItems(ids: number[]) {
+  const limit = 500
+  for (let start = 0; start < ids.length; start += limit) {
+    const batch = ids.slice(start, start + limit)
+    let rows: DownloadItem[]
+    try {
+      rows = await downloadMany(batch)
+    } catch (reason) {
+      for (const file_id of batch) yield { file_id, url: null, name: null, error: describeError(reason) }
+      continue
+    }
+    yield* rows
+  }
+}
+
 export async function sequentialDownload(ids: number[], update: (progress: BatchTransfer) => void) {
   let state: BatchTransfer = { total: ids.length, sent: 0, failed: [], current: '' }
   update(state)
-  const queue = await downloadMany(ids)
-  for (const row of queue) {
+  for await (const row of downloadItems(ids)) {
     const name = row.name ?? `文件 #${row.file_id}`
     update({ ...state, current: name })
     try {

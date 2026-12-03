@@ -55,10 +55,17 @@ class HistoryRow(BaseModel):
 
 
 class LogRow(BaseModel):
+    id: int
     ts: datetime
     user: str
     action: str
     result: str
+
+
+class ProjectLogPage(BaseModel):
+    total: int
+    items: list[LogRow]
+    next_before_id: int | None
 
 
 class ProjectDetail(BaseModel):
@@ -70,6 +77,8 @@ class ProjectDetail(BaseModel):
     folders: list[FolderCount]
     history: list[HistoryRow]
     logs: list[LogRow]
+    log_total: int
+    log_next_before_id: int | None
 
 
 class FileRow(BaseModel):

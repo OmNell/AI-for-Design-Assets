@@ -29,6 +29,8 @@ export function AuditPage() {
   const available = useFeatureVisibility()
   const audit = useQuery({ queryKey: key, queryFn: () => getAudit(id), enabled: valid, retry: false, refetchInterval: 30000 })
   const [current, setCurrent] = useState<number | null>(null)
+  const [displayed, setDisplayed] = useState('')
+  const [previewAttempt, setPreviewAttempt] = useState(0)
   const [tab, setTab] = useState<'info' | 'tags'>('info')
   const [sideBySide, setSideBySide] = useState(false)
   const [compareOriginal, setCompareOriginal] = useState(true)
@@ -60,6 +62,9 @@ export function AuditPage() {
   const { review, path, stage } = data
   const { batch, fields, products } = review
   const selected = products.find(product => product.id === current) ?? products[0]
+  const previewKey = `${loaded}:${selected?.id}:${selected?.batch_file_id}:${selected?.fingerprint}:${previewAttempt}`
+  const waitingForImage = !!selected && !confirmedProducts.has(selected.id) && displayed !== previewKey
+  const selectProduct = (productId: number) => { if (productId !== selected?.id) setDisplayed(''); setCurrent(productId) }
   const operation = data.operation
   const assignment = operation?.kind === 'supplement' && selected
     ? operation.params.products?.find(row => row.id === selected.id && 'existing_product_id' in row)
@@ -120,7 +125,7 @@ export function AuditPage() {
 
     <div className={data.operation && !products.length ? "grid grid-cols-1" : "editor-layout review-layout"}>
       {(!data.operation || products.length > 0) && <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3"><div data-testid="product-list" className="editor-list h-full overflow-y-auto pr-1">
-        <ProductList batchId={batch.id} products={products} fields={fields} selectedId={selected?.id} onSelect={setCurrent} pinCounts={pinCounts}
+        <ProductList batchId={batch.id} products={products} fields={fields} selectedId={selected?.id} onSelect={selectProduct} pinCounts={pinCounts}
           auditConfirmations={mine && stage ? confirmedProducts : undefined} /></div></div>}
 
       {(!data.operation || products.length > 0) && <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3">{selected ? <div className="flex h-full flex-col">
@@ -130,7 +135,8 @@ export function AuditPage() {
           {selected.kind === 'set' && !comparing && <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={sideBySide} onChange={event => setSideBySide(event.target.checked)} />并排显示包含的单品</label>}</div>
         {mine && stage && !reviewPaused && <div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50 px-3 py-2">
           <p role="status" className="text-sm text-slate-700">本级已确认 {products.length - remainingProducts.length}/{products.length} 张主图</p>
-          <Button primary={!confirmedProducts.has(selected.id)} disabled={busy}
+          {waitingForImage && <div className="flex items-center gap-2 text-sm">主图显示后可确认<Button primary={false} onClick={() => setPreviewAttempt(value => value + 1)}>重新加载主图</Button></div>}
+          <Button primary={!confirmedProducts.has(selected.id)} disabled={busy || waitingForImage}
             onClick={() => void run(() => confirmAuditProduct(id, data.version, selected.id, !confirmedProducts.has(selected.id)))}>
             {confirmedProducts.has(selected.id) ? '撤销本图确认' : '确认当前主图'}
           </Button>
@@ -142,11 +148,11 @@ export function AuditPage() {
           </section>}
           <div className="flex min-h-0 min-w-0 flex-col">
             {comparing && <h3 className="mb-2 break-words p-2 text-xs font-medium">待审新主图 · {selected.display_name}</h3>}
-            <div className="min-h-0 flex-1"><ImageViewer key={selected.id} batchId={batch.id} fileId={selected.batch_file_id} version={selected.fingerprint ?? ''} name={selected.display_name} pins={selectedPins}
+            <div className="min-h-0 flex-1"><ImageViewer key={previewKey} onDisplay={ready => setDisplayed(ready ? previewKey : '')} batchId={batch.id} fileId={selected.batch_file_id} version={selected.fingerprint ?? ''} name={selected.display_name} pins={selectedPins}
             onPin={mine && !reviewPaused ? (x, y) => { storePins([...pins, { batch_product_id: selected.id, x, y, text: '' }]); setTab('info') } : undefined} /></div>
           </div>
           {comparingSet && <div className="min-h-0 overflow-y-auto rounded-2xl bg-slate-50 p-2"><div className="grid grid-cols-2 gap-2">{items.filter(item => relationDraft.includes(item.id)).map(item =>
-            <button type="button" key={item.id} className="rounded-xl bg-slate-50 p-1.5 text-left hover:bg-slate-50" onClick={() => setCurrent(item.id)}>
+            <button type="button" key={item.id} className="rounded-xl bg-slate-50 p-1.5 text-left hover:bg-slate-50" onClick={() => selectProduct(item.id)}>
               <Thumb batchId={batch.id} fileId={item.batch_file_id} version={item.fingerprint ?? ''} size={1024} alt={`${item.display_name} 图片`} className="aspect-square w-full" />
               <span className="mt-1 block truncate text-xs">{item.display_name}</span></button>)}</div></div>}
         </div></div> : <p className="p-6 text-sm text-slate-500">本批次没有主图。</p>}</div>}
@@ -174,7 +180,7 @@ export function AuditPage() {
           {mine && <section className="mt-3"><h3 className="text-sm font-medium">钉图意见（随驳回发出，通过则作废）</h3>
             {!pins.length && <p className="mt-1 text-xs text-slate-500">在大图左下角点「钉意见」，再点图片上的位置。</p>}
             <ul className="mt-2 space-y-2">{pins.map((pin, index) => <li key={index} className="flex items-start gap-2 text-xs">
-              <button type="button" className="mt-1.5 shrink-0 rounded-full bg-red-600 px-1.5 text-white" title="查看这张图" onClick={() => setCurrent(pin.batch_product_id)}>{products.find(product => product.id === pin.batch_product_id)?.display_name ?? '图'}</button>
+              <button type="button" className="mt-1.5 shrink-0 rounded-full bg-red-600 px-1.5 text-white" title="查看这张图" onClick={() => selectProduct(pin.batch_product_id)}>{products.find(product => product.id === pin.batch_product_id)?.display_name ?? '图'}</button>
               <input aria-label={`第 ${index + 1} 条钉图意见`} className="field !rounded-xl !px-2.5 !py-1.5 text-xs" maxLength={500} placeholder="写下这里的问题" value={pin.text}
                 onChange={event => setPins(pins.map((item, position) => position === index ? { ...item, text: event.target.value } : item))} onBlur={() => storePins(pins)} disabled={reviewPaused} />
               <button type="button" aria-label={`删除第 ${index + 1} 条钉图意见`} className="mt-1.5 shrink-0 text-slate-500 hover:text-red-700" disabled={reviewPaused} onClick={() => storePins(pins.filter((_, position) => position !== index))}>删除</button></li>)}</ul></section>}

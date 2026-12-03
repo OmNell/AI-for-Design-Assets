@@ -77,6 +77,21 @@ it('全部档案维修建立独立草稿并指向审核入口', async () => {
 })
 
 
+it('异常任务可翻页，切换来源回到第一页', async () => {
+  const urls: string[] = []
+  vi.stubGlobal('fetch', async (url: string) => {
+    urls.push(url)
+    return response({ total: 101, items: [{ kind: 'backup', reason: '备份失败', object_id: 1 }] })
+  })
+  mount('/admin/maintenance?tab=errors')
+  await until(() => container.textContent!.includes('共 101 条'))
+  act(() => button('下一页')!.click())
+  await until(() => urls.some(url => url.includes('source=all&page=2')))
+  const filter = container.querySelector('select')!
+  act(() => { filter.value = 'jobs'; filter.dispatchEvent(new Event('change', { bubbles: true })) })
+  await until(() => urls.some(url => url.includes('source=jobs&page=1')))
+})
+
 it('从异常列表按商品和索引代次重试正式向量', async () => {
   const posts: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
@@ -84,7 +99,7 @@ it('从异常列表按商品和索引代次重试正式向量', async () => {
       posts.push(url)
       return response({ indexes: [] })
     }
-    return response([{ kind: 'embedding', reason: '模型暂不可用', object_id: 17, generation: 3, retry: 'formal_vector' }])
+    return response({ total: 1, items: [{ kind: 'embedding', reason: '模型暂不可用', object_id: 17, generation: 3, retry: 'formal_vector' }] })
   }))
   mount('/admin/maintenance?tab=errors')
   await until(() => !!button('重试此商品向量'))
@@ -94,10 +109,10 @@ it('从异常列表按商品和索引代次重试正式向量', async () => {
 })
 
 it('保留已暂停来源的失败记录，并只显示可用来源的重试入口', async () => {
-  vi.stubGlobal('fetch', vi.fn(async () => response([
+  vi.stubGlobal('fetch', vi.fn(async () => response({ total: 2, items: [
     { kind: 'backup', reason: '上次定时备份失败', object_id: 17, job_id: 17, retry: 'system', retry_features: ['ops.backup_schedule'] },
     { kind: 'backup', reason: '上次手动备份失败', object_id: 18, job_id: 18, retry: 'system', retry_features: ['ops.backup_manual'] },
-  ])))
+  ] })))
   mount('/admin/maintenance?tab=errors', false, { 'ops.backup_schedule': 'ops.backup_schedule' })
   await until(() => !!button('重试后台任务'))
   expect(container.textContent).toContain('上次定时备份失败')

@@ -64,6 +64,7 @@ export function FileDetails({ id, row, history }: { id: number; row?: FileRow; h
     {row && <><h3 className="break-words font-semibold">{row.name}</h3><p className="text-xs text-slate-500">{row.rel_path} · {formatBytes(row.size)}</p></>}
     {history && <p className="break-words text-xs text-slate-500">{history}</p>}
     {canPreview && (row?.is_image || !row) && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
+    <CopyLink url={row?.link_url ?? null} />
     <UnderConstruction>下载功能</UnderConstruction>
     <Dialog open={preview && canPreview} title="文件预览" onClose={() => setPreview(false)}>
       {preview && canPreview && <AssetPreview fileId={id} name={row?.name ?? history ?? '历史文件'} />}

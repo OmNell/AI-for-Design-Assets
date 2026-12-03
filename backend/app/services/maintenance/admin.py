@@ -5,20 +5,19 @@ from datetime import date, datetime, time, timezone
 import csv
 import json
 from io import StringIO
-from itertools import islice
 from typing import Iterator
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
 
 from app.db.models import (AiAlert, BackupRecord, Batch, CatalogFile, EmbeddingIndex, IngestPlan, InspectionFinding, InspectionRun,
                            Job, Oplog, Product, ProductEmbedding, Project, SearchClick, SearchLog, User, utcnow)
 from app.errors import AppError
 from app.schemas.jobs import JobResponse
-from app.schemas.maintenance import (BackupView, ErrorItem, FindingView, LogFilter, LogPage, LogView,
+from app.schemas.maintenance import (BackupView, ErrorItem, ErrorPage, ErrorSource, FindingView, LogFilter, LogPage, LogView,
     RepairCandidate, RepairResult, RunView, SearchLogPage, SearchLogView, ThumbStatus)
 from app.schemas.postops import OperationBody
-from app.services.ai.orchestrator import PROCESSING, ai_run_stalled
+from app.services.ai.orchestrator import PROCESSING
 from app.services.auth.service import AuthService, LoginContext
 from app.services.backup.format import measure
 from app.services.catalog.media import MediaService
@@ -201,10 +200,32 @@ class AdminService:
             return SearchLogPage(total=total, items=items)
 
     def errors(self, actor: User) -> list[ErrorItem]:
+        return self.error_page(actor, page=None).items
+
+    def error_page(self, actor: User, source: ErrorSource = "all", page: int | None = 1, limit: int = 50) -> ErrorPage:
         with self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN")
             self.queue._require_admin(session, actor)
             errors = []
-            for job in session.scalars(select(Job).where(Job.status == "failed").order_by(Job.id.desc()).limit(100)):
+            total = 0
+            skip = ((page or 1) - 1) * limit
+
+            def window(group, query):
+                nonlocal total, skip
+                if source not in ("all", group):
+                    return ()
+                if page is None:  # 旧客户端按来源取最近 100 条。
+                    return session.scalars(query.limit(100))
+                count = session.scalar(select(func.count()).select_from(query.order_by(None).subquery()))
+                total += count
+                offset = skip
+                skip = max(0, skip - count)
+                remaining = limit - len(errors)
+                if offset >= count or not remaining:
+                    return ()
+                return session.scalars(query.offset(offset).limit(remaining))
+
+            for job in window("jobs", select(Job).where(Job.status == "failed").order_by(Job.id.desc())):
                 payload = job.payload if isinstance(job.payload, dict) else {}
                 system_retry = job.kind in ("inspection", "backup")
                 errors.append(ErrorItem(kind=job.kind, reason=job.error or "任务失败", object_id=job.id, job_id=job.id,
@@ -212,14 +233,15 @@ class AdminService:
                     retry_features=list(job_features(session, job)) if system_retry else [],
                     retry="system" if system_retry else
                     "candidate" if job.kind == "embed_index" else "actor"))
-            alerts = session.execute(select(AiAlert, Batch).join(Batch, Batch.id == AiAlert.batch_id).where(
-                Batch.status == PROCESSING, Batch.payload["ai_run"].as_string() == AiAlert.run_id).order_by(AiAlert.id.desc()))
-            now = utcnow()
             minutes = self.indexes.ai.settings._effective(session).stall_alert_min
-            current_alerts = (alert for alert, batch in alerts if ai_run_stalled(batch, now, minutes))
-            for alert in islice(current_alerts, 100):
+            last_progress = func.coalesce(Batch.payload["ai_last_progress"].as_string(), Batch.updated_at)
+            alerts = select(AiAlert).join(Batch, Batch.id == AiAlert.batch_id).where(
+                Batch.status == PROCESSING, Batch.payload["ai_run"].as_string() == AiAlert.run_id,
+                func.julianday(last_progress) < func.julianday(utcnow()) - minutes / 1440).order_by(AiAlert.id.desc())
+            for alert in window("alerts", alerts):
                 errors.append(ErrorItem(kind="ai_stalled", reason=alert.reason, object_id=alert.id, batch_id=alert.batch_id))
-            for batch in session.scalars(select(Batch).where(Batch.status.in_(("入库异常", "AI 处理失败"))).limit(100)):
+            for batch in window("batches", select(Batch).where(
+                    Batch.status.in_(("入库异常", "AI 处理失败"))).order_by(Batch.id.desc())):
                 errors.append(ErrorItem(kind=batch.kind, reason=batch.ingest_error or batch.status,
                                         object_id=batch.id, batch_id=batch.id, retry="actor"))
             formal = self.indexes._formal_row(session)
@@ -228,18 +250,19 @@ class AdminService:
             if formal is not None:
                 generations[formal.generation] = formal
             failed_vectors = select(ProductEmbedding).where(
-                ProductEmbedding.state == "failed", ProductEmbedding.index_generation.in_(generations),
+                ProductEmbedding.state == "failed", tuple_(
+                    ProductEmbedding.index_generation, ProductEmbedding.model_id, ProductEmbedding.model_version
+                ).in_([(row.generation, row.name, row.version) for row in generations.values()]),
                 ProductEmbedding.product_id.in_(active_products().with_only_columns(Product.id))
-            ).order_by(ProductEmbedding.index_generation.desc(), ProductEmbedding.product_id).limit(100)
-            for row in session.scalars(failed_vectors):
+            ).order_by(ProductEmbedding.index_generation.desc(), ProductEmbedding.product_id)
+            for row in window("vectors", failed_vectors):
                 index = generations[row.index_generation]
-                if (row.model_id, row.model_version) == (index.name, index.version):
-                    errors.append(ErrorItem(kind="embedding", reason=row.error or "向量生成失败", object_id=row.product_id,
-                        generation=row.index_generation, retry="formal_vector" if index.status == "formal" else "vector_index"))
-            for row in session.scalars(select(InspectionFinding).where(InspectionFinding.resolved_at.is_(None),
-                    InspectionFinding.acknowledged_at.is_(None)).order_by(InspectionFinding.id.desc()).limit(100)):
+                errors.append(ErrorItem(kind="embedding", reason=row.error or "向量生成失败", object_id=row.product_id,
+                    generation=row.index_generation, retry="formal_vector" if index.status == "formal" else "vector_index"))
+            for row in window("findings", select(InspectionFinding).where(InspectionFinding.resolved_at.is_(None),
+                    InspectionFinding.acknowledged_at.is_(None)).order_by(InspectionFinding.id.desc())):
                 errors.append(ErrorItem(kind=row.kind, reason=row.detail, object_id=row.id))
-            return errors
+            return ErrorPage(total=total if page is not None else len(errors), items=errors)
 
     def repairs(self, login: LoginContext) -> list[RepairCandidate]:
         with self.auth.database.session() as session:

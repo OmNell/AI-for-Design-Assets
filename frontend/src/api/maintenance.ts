@@ -70,7 +70,8 @@ export const executeCleanup = (id: number, confirmation: string): Promise<Cleanu
 export const getOpsLogs = (query: string): Promise<LogPage<OperationLog>> => request(`${api}/oplog?${query}`)
 export const getSearchLogs = (query: string): Promise<LogPage<SearchLog>> => request(`${api}/search-logs?${query}`)
 export const exportLogs = (search: boolean, query: string) => `${api}/${search ? 'search-logs' : 'oplog'}/export?${query}`
-export const getErrors = (): Promise<ErrorItem[]> => request(`${api}/maintenance/errors`)
+export const getErrors = (source: string, page: number): Promise<{ items: ErrorItem[]; total: number }> =>
+  request(`${api}/maintenance/errors/page?source=${source}&page=${page}&limit=50`)
 export const retrySystem = (job: number): Promise<unknown> => post(`${api}/jobs/${job}/retry`)
 export const getThumbnailStatus = (): Promise<ThumbnailStatus> => request(`${api}/thumbnails/status`)
 export const rebuildThumbs = (product_ids: number[], missing_only = false, all_missing = false): Promise<{ id: number }[]> =>

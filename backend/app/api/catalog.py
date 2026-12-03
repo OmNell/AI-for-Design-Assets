@@ -13,7 +13,7 @@ from starlette.types import Message, Receive, Scope, Send
 from app.api.dependencies import client_host, feature_access, require_login_context
 from app.errors import AppError, error_response
 from app.schemas.catalog import (AssetFinding, DownloadItem, DownloadManyRequest, DownloadProgress, FileCheck, FileRow, ProductDetail,
-                                 ProjectDetail, ProjectFilters, ProjectPage)
+                                 ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage)
 from app.schemas.ingest import ResolvedLink
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import MediaService, NO_CACHE, RangeError, is_image, parse_range, public_error, stream_headers, transfer_chunks
@@ -33,6 +33,11 @@ def projects(request: Request, filters: Annotated[ProjectFilters, Query()], logi
 @router.get("/api/projects/{project_id}", response_model=ProjectDetail)
 def project(project_id: int, request: Request, login: Login) -> ProjectDetail:
     return request.app.state.catalog.project(project_id, login, client_host(request))
+
+
+@router.get("/api/projects/{project_id}/logs", response_model=ProjectLogPage)
+def project_logs(project_id: int, request: Request, login: Login, before_id: Annotated[int, Query(gt=0)]) -> ProjectLogPage:
+    return request.app.state.catalog.project_logs(project_id, login, client_host(request), before_id)
 
 
 @router.get("/api/projects/{project_id}/files", response_model=list[FileRow])

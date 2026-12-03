@@ -8,6 +8,7 @@ import { appendProduct, bulkUpdate, changeOwner, getReview, patchProduct, remove
 import { getOperation, updateOperation, type OperationInput } from '../api/operations'
 import { SupplementReviewPanel } from '../components/ops/SupplementWorkspace'
 import { AssetPreview } from '../components/AssetPreview'
+import { clearDraft, draftKey, readDraft, sendDraft, type ReviewDraft } from '../lib/reviewDrafts'
 import { DraftSaver, type SaveStatus } from '../lib/draftSaver'
 import { formatBytes, splitTerms } from '../lib/terms'
 import { useAuthStore } from '../stores/auth'
@@ -56,7 +57,8 @@ type Modal = 'bulk' | 'append' | 'remove' | 'owner' | null
 
 export function ReviewPage() {
   const id = Number(useParams().id)
-  return <ReviewWorkspace key={id} id={id} />
+  const userId = useAuthStore(state => state.user?.id)
+  return <ReviewWorkspace key={`${userId}:${id}`} id={id} />
 }
 
 function ReviewWorkspace({ id }: { id: number }) {
@@ -85,9 +87,16 @@ function ReviewWorkspace({ id }: { id: number }) {
   const [note, setNote] = useState(() => { try { return localStorage.getItem(`review-note-${user?.id}-${id}`) ?? '' } catch { return '' } })
   // 每次服务端确认一次写入就加一，用来丢弃在写入之前发出的旧查询结果。
   const writes = useRef(0)
+  const localEdits = useRef(new Map<number, ReviewDraft>())
+  const [storageWarning, setStorageWarning] = useState(false)
+  const [handledDrafts, setHandledDrafts] = useState(false)
+  const active = useRef(true)
+  const hiding = useRef(false)
   const saver = useMemo(() => new DraftSaver<ProductPatch, ProductUpdate>({ delay: 600, merge: mergePatch,
-    send: (productId, patch) => patchProduct(id, productId, patch),
+    send: productId => sendDraft(id, localEdits.current.get(productId)!, hiding.current),
     saved: (productId, result, newer) => {
+      if (!active.current) return
+      if (!newer) localEdits.current.delete(productId)
       writes.current++
       client.setQueryData<ReviewData>(key, data => data && { ...data, pending: result.pending,
         products: data.products.map(product => product.id === productId ? newer ? applyPatch(result.product, newer) : result.product : product) })
@@ -103,9 +112,24 @@ function ReviewWorkspace({ id }: { id: number }) {
     refetchInterval: result => result.state.data?.pending.processing ? 1500 : false })
   useEffect(() => {
     // 离开页面时把还没发出的草稿用 keepalive 请求送出，避免丢失最后几百毫秒的输入。
-    const leave = () => { for (const [productId, patch] of saver.drain()) void patchProduct(id, productId, patch, true).catch(() => undefined) }
-    window.addEventListener('pagehide', leave)
-    return () => { window.removeEventListener('pagehide', leave); leave(); saver.dispose() }
+    active.current = true
+    const leave = () => {
+      for (const [productId] of saver.drain()) {
+        const entry = localEdits.current.get(productId)!
+        void sendDraft(id, entry, true).catch(() => { /* 未确认的修改保留在本机草稿中。 */ })
+      }
+    }
+    const hide = () => { hiding.current = true; void saver.flush() }
+    const show = () => { hiding.current = false }
+    window.addEventListener('pagehide', hide)
+    window.addEventListener('pageshow', show)
+    return () => {
+      active.current = false
+      window.removeEventListener('pagehide', hide)
+      window.removeEventListener('pageshow', show)
+      leave()
+      saver.dispose()
+    }
   }, [saver, id])
   useEffect(() => { try { if (note) localStorage.setItem(`review-note-${user?.id}-${id}`, note); else localStorage.removeItem(`review-note-${user?.id}-${id}`) } catch { /* 存储不可用时备注只保留在本页。 */ } }, [note, id, user?.id])
 
@@ -141,6 +165,14 @@ function ReviewWorkspace({ id }: { id: number }) {
   const todo = [...pendingText(pending), ...supplementaryTodo, ...(unsavedRelations ? ['请保存已调整的套装关系'] : [])]
   const change = (productId: number) => (patch: ProductPatch, immediate = false) => {
     client.setQueryData<ReviewData>(key, value => value && { ...value, products: value.products.map(product => product.id === productId ? applyPatch(product, patch) : product) })
+    const product = products.find(item => item.id === productId)!
+    const waiting = saver.pending(productId)
+    const entry: ReviewDraft = { key: draftKey(user!.id, id, batch.round, productId, product.fingerprint),
+      productId, patch: waiting ? mergePatch(waiting, patch) : patch,
+      revision: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-') }
+    localEdits.current.set(productId, entry)
+    try { localStorage.setItem(entry.key, JSON.stringify(entry)) } catch { setStorageWarning(true) }
+    setHandledDrafts(true)
     saver.change(productId, patch)
     if (immediate) void saver.flush()
   }
@@ -184,8 +216,21 @@ function ReviewWorkspace({ id }: { id: number }) {
   const rejection = batch.status === '已驳回' ? history.find(item => item.decision === 'reject') : undefined
   const rejectPins = rejection?.pins ?? []
   const pinCounts = rejectPins.reduce<Record<number, number>>((counts, pin) => ({ ...counts, [pin.batch_product_id]: (counts[pin.batch_product_id] ?? 0) + 1 }), {})
+  const recoverable = editable && user && !handledDrafts ? products.flatMap(product => {
+    const entry = readDraft(draftKey(user.id, id, batch.round, product.id, product.fingerprint))
+    return entry ? [entry] : []
+  }) : []
+  if (recoverable.length) return <Panel><h2 className="font-semibold">发现尚未保存到服务器的核对草稿</h2>
+    <p className="my-3 text-sm">共 {recoverable.length} 张主图。恢复后将重新保存字段修改。</p>
+    <div className="flex gap-2"><Button onClick={() => {
+      for (const entry of recoverable) change(entry.productId)(entry.patch)
+      void saver.flush()
+    }}>恢复并保存草稿</Button><Button primary={false} onClick={() => {
+      recoverable.forEach(clearDraft); setHandledDrafts(true)
+    }}>放弃草稿，使用服务器版本</Button></div></Panel>
   const isUploader = user?.id === batch.uploader_id
   return <div className="space-y-4">
+    {storageWarning && <p role="alert">浏览器无法保存本机草稿，请等到所有修改已保存后再离开。</p>}
     {batch.status === '已驳回' && <div data-testid="reject-banner" role="status" className="rounded-2xl border border-red-300/70 bg-red-100/70 px-5 py-3 text-sm text-red-900">
       <div className="flex items-start justify-between gap-4"><div className="min-w-0">
         <p className="font-medium">本批次已被驳回（第 {batch.round} 轮）{rejection ? ` · ${rejection.stage === 'final' ? '终审' : '初审'} ${rejection.reviewer_name}` : ''}。请按意见修改后重新提交，将从初审重新开始。</p>

@@ -94,6 +94,14 @@ class ErrorItem(BaseModel):
     generation: int | None = None
 
 
+ErrorSource = Literal["all", "jobs", "alerts", "batches", "vectors", "findings"]
+
+
+class ErrorPage(BaseModel):
+    total: int
+    items: list[ErrorItem]
+
+
 class LogFilter(BaseModel):
     since: datetime | None = None
     until: datetime | None = None
