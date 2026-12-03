@@ -1,6 +1,6 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码为 V1.1.14，Windows 候选包的默认构建标识为 `v1.1.14-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1114--2026-12-03)
+当前源码为 V1.1.16，Windows 候选包的默认构建标识为 `v1.1.16-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1116--2026-12-03)
 
 ## 部署前准备
 
@@ -30,7 +30,7 @@
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.14-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.16-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -71,7 +71,7 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.14 的 Alembic 头版本为 `0025_review_product_confirm`。迁移保存各审核阶段已确认的主图，保留已完成的审核结果。现有待审批次从当前未完成阶段开始逐张确认。从 V1.1.11 或更高版本升级时，按下文备份并沿用开关配置。从 V1.1.10 升级时还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
+V1.1.16 的 Alembic 头版本为 `0025_review_product_confirm`。迁移保存各审核阶段已确认的主图，保留已完成的审核结果。现有待审批次从当前未完成阶段开始逐张确认。从 V1.1.11 或更高版本升级时，按下文备份并沿用开关配置。从 V1.1.10 升级时还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
 
 从 V1.1.9 等更早版本升级时，迁移会先补齐项目和企业的外键，再升级到当前版本。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
 
