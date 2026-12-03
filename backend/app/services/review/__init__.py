@@ -19,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (Batch, BatchFile, BatchProduct, CatalogFile, Oplog, PreflightAck, Product, ProductTag,
                            Project, ReviewRound, ReviewSnapshot, TagField, User, utcnow)
 from app.errors import AppError
-from app.schemas.review import (BulkRequest, FolderFile, FolderGroup, OwnerResponse, Pending, ProductPatch, ProductUpdate,
+from app.schemas.review import (BulkRequest, DraftValue, FolderFile, FolderGroup, OwnerResponse, Pending, ProductPatch, ProductUpdate,
                                 RelationView, ReviewBatch, ReviewField, ReviewProduct, ReviewResponse, TagValue, TagView)
 from app.services.ai.orchestrator import RELATION_FLAGS, REVIEWING, AiService, active_products
 from .history import round_history
@@ -268,6 +268,23 @@ class ReviewService:
                 self.auth.features.require(session, "review.bulk_edit", business=True)
                 confirmations.update(dict.fromkeys(bulk_confirmation.fields, bulk_confirmation.status))
             keys = {field.key for field in self._fields(session)}
+            expected = body.recovery_expected
+            if expected is not None:
+                view = self._view(session, product, keys)
+                current = {"tag:" + key: DraftValue(value=tag.value, status=tag.confirmation_status)
+                           for key, tag in view.tags.items()}
+                current["free_text"] = DraftValue(value=view.free_text)
+                for key in set(body.tags) | set(confirmations):
+                    current.setdefault("tag:" + key, DraftValue(value="", status="pending"))
+                for flag in body.resolve_flags:
+                    current["flag:" + flag] = DraftValue(value="1" if flag in view.flags else "0")
+                touched = {"tag:" + key for key in set(body.tags) | set(confirmations)}
+                touched.update("flag:" + flag for flag in body.resolve_flags)
+                if body.free_text is not None:
+                    touched.add("free_text")
+                if (batch.round != expected.round or view.fingerprint != expected.fingerprint
+                        or any(current[key] != expected.fields.get(key) for key in touched)):
+                    raise AppError("draft_conflict", "服务器上的字段又有更新，请核对最新值后恢复", 409)
             before: dict[str, object] = {}
             after: dict[str, object] = {}
             self._set_tags(product, body.tags, keys, before, after)

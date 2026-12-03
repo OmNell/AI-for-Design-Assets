@@ -68,6 +68,28 @@ def test_bulk_tag_confirmation_and_reset_keep_selected_product_values(client: Te
     assert client.patch(url, json={"confirmations": {"category": "confirmed_value"}}).status_code == 200
 
 
+def test_recovery_rechecks_field_in_write_transaction(client: TestClient) -> None:
+    base = ready(client, ["单品/甲.jpg"])
+    view = client.get(base + "/products").json()
+    product = view["products"][0]
+    url = f"{base}/products/{product['id']}"
+    material = product["tags"]["material"]
+    fields = {"tag:material": {"value": material["value"], "status": material["confirmation_status"]},
+              "free_text": {"value": product["free_text"]}}
+    restore = {"tags": {"material": "草稿材质"}, "free_text": "草稿描述", "recovery_expected": {
+        "round": view["batch"]["round"], "fingerprint": product["fingerprint"], "fields": fields}}
+    assert client.patch(url, json={"free_text": "另一台设备的新描述"}).status_code == 200
+    blocked = client.patch(url, json=restore)
+    assert blocked.status_code == 409 and blocked.json()["code"] == "draft_conflict"
+    current = client.get(base + "/products").json()["products"][0]
+    assert current["tags"]["material"] == material
+    assert current["free_text"] == "另一台设备的新描述"
+    del restore["free_text"]
+    del fields["free_text"]
+    saved = client.patch(url, json=restore).json()["product"]
+    assert saved["tags"]["material"]["value"] == "草稿材质" and saved["free_text"] == current["free_text"]
+
+
 def test_freeze_each_round_confirmation_flags_and_rejection(client: TestClient) -> None:
     base = ready(client, ["单品/无法判断一图多品.jpg", "套装/空关系.jpg", "01定稿文件/稿.ai"])
     page = client.get(base + "/products").json()

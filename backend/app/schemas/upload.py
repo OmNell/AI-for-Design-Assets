@@ -44,7 +44,14 @@ class CreateBatchRequest(PrecheckRequest):
     acks: list[str] = Field(default_factory=list)
 
 
+class PrefixProof(BaseModel):
+    length: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class ResumeRequest(PrecheckRequest):
+    prefixes: dict[str, PrefixProof] = Field(default_factory=dict)
+    confirmed_differences: dict[str, list[str]] | None = None
     accept_changes: bool = False
     acks: list[str] = Field(default_factory=list)
 

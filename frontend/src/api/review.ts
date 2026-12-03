@@ -23,7 +23,9 @@ export interface RoundView { round: number; stage: string; reviewer_name: string
 export interface ReviewData { history?: RoundView[]; batch: ReviewBatch; fields: ReviewField[]; products: ReviewProduct[]; pending: Pending; folders: FolderGroup[] }
 export interface ProductUpdate { product: ReviewProduct; pending: Pending }
 export interface BulkTagConfirmation { fields: string[]; status: 'confirmed_value' | 'pending' }
+export interface DraftValue { value: string; status?: 'pending' | 'confirmed_value' | 'confirmed_unknown' }
 export interface ProductPatch {
+  recovery_expected?: { round: number; fingerprint: string | null; fields: Record<string, DraftValue> }
   tags?: Record<string, string>; free_text?: string; confirmations?: Record<string, 'confirmed_value' | 'confirmed_unknown'>
   resolve_flags?: string[]; bulk_confirmation?: BulkTagConfirmation
 }

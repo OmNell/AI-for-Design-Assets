@@ -195,7 +195,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
       {pick && <ContextPane title={contextTitle} onClose={() => setPick(undefined)}>
         {pick.kind === 'project' ? <ProjectDetails row={data.project} /> : pick.kind === 'product' ? <ProductDetails id={pick.id} /> :
           pick.kind === 'file' ? <FileDetails key={pick.row.id} id={pick.row.id} row={pick.row} /> :
-            <FileDetails key={pick.row.id} id={pick.row.file_id} history={`${pick.row.reason} · ${pick.row.old_rel_path}`} />}
+            <FileDetails key={pick.row.id} id={pick.row.file_id} historyPreviewable={pick.row.can_preview} history={`${pick.row.reason} · ${pick.row.old_rel_path}`} />}
       </ContextPane>}
     </div>
   </div>

@@ -2,6 +2,27 @@ import { ApiError } from '../api/client'
 import { completeFile, getUploadState, sendChunk, type Batch, type UploadFile } from '../api/upload'
 import type { LocalEntry } from './dirReader'
 
+export async function resumePrefixes(files: UploadFile[], entries: LocalEntry[], signal?: AbortSignal) {
+  const { sha256 } = await import('@noble/hashes/sha2')
+  const { bytesToHex } = await import('@noble/hashes/utils')
+  const sources = new Map(entries.map(entry => [entry.rel_path, entry.file]))
+  const prefixes: Record<string, { length: number; sha256: string }> = Object.create(null)
+  for (const record of files) {
+    const source = sources.get(record.rel_path)
+    if (!source || !record.bytes_received || source.size !== record.size || source.lastModified !== record.mtime) continue
+    const hash = sha256.create()
+    const chunk = 1024 * 1024
+    for (let offset = 0; offset < record.bytes_received; offset += chunk) {
+      signal?.throwIfAborted()
+      const block = source.slice(offset, Math.min(offset + chunk, record.bytes_received))
+      hash.update(new Uint8Array(await block.arrayBuffer()))
+    }
+    prefixes[record.rel_path] = { length: record.bytes_received, sha256: bytesToHex(hash.digest()) }
+  }
+  signal?.throwIfAborted()
+  return prefixes
+}
+
 export function uploadOrder(a: UploadFile, b: UploadFile): number {
   const main = (value: UploadFile) => /^(套装|单品)\//.test(value.rel_path) ? 0 : 1
   return main(a) - main(b) || a.size - b.size || a.rel_path.localeCompare(b.rel_path)

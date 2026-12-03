@@ -4,11 +4,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { appendProduct, bulkUpdate, changeOwner, getReview, patchProduct, removeProduct, retryProductAi, setRelations, submitReview,
-  type Pending, type ProductPatch, type ProductUpdate, type ReviewData, type ReviewProduct } from '../api/review'
+  type DraftValue, type Pending, type ProductPatch, type ProductUpdate, type ReviewData, type ReviewProduct } from '../api/review'
 import { getOperation, updateOperation, type OperationInput } from '../api/operations'
 import { SupplementReviewPanel } from '../components/ops/SupplementWorkspace'
 import { AssetPreview } from '../components/AssetPreview'
-import { clearDraft, draftKey, readDraft, sendDraft, type ReviewDraft } from '../lib/reviewDrafts'
+import { clearDraft, draftKey, draftValues, readDraft, recoveryFields, sendDraft, type ReviewDraft } from '../lib/reviewDrafts'
 import { DraftSaver, type SaveStatus } from '../lib/draftSaver'
 import { formatBytes, splitTerms } from '../lib/terms'
 import { useAuthStore } from '../stores/auth'
@@ -47,6 +47,12 @@ export function applyPatch(product: ReviewProduct, patch: ProductPatch): ReviewP
 }
 const message = (reason: unknown) => reason instanceof Error ? reason.message : '操作未完成，请重试'
 const saveLabels: Record<SaveStatus, string> = { saved: '所有修改已保存', dirty: '有未保存的修改…', saving: '正在保存…', error: '保存失败' }
+
+function describeDraftValue(field: string, state: DraftValue) {
+  if (field.startsWith('flag:')) return state.value === '1' ? '待核对' : '已处理'
+  const status = state.status && { pending: '未确认', confirmed_value: '已确认具体值', confirmed_unknown: '已确认留空' }[state.status]
+  return (state.value || '（空）') + (status ? ' · ' + status : '')
+}
 
 function pendingText(pending: Pending): string[] {
   return [pending.fields_unconfirmed ? `标签未确认 ${pending.fields_unconfirmed} 项` : '', pending.invalid_files ? `文件未就绪 ${pending.invalid_files} 项` : '',
@@ -90,6 +96,7 @@ function ReviewWorkspace({ id }: { id: number }) {
   const localEdits = useRef(new Map<number, ReviewDraft>())
   const [storageWarning, setStorageWarning] = useState(false)
   const [handledDrafts, setHandledDrafts] = useState(false)
+  const [recoveryChoices, setRecoveryChoices] = useState<Record<string, 'local' | 'server'>>({})
   const active = useRef(true)
   const hiding = useRef(false)
   const saver = useMemo(() => new DraftSaver<ProductPatch, ProductUpdate>({ delay: 600, merge: mergePatch,
@@ -168,6 +175,7 @@ function ReviewWorkspace({ id }: { id: number }) {
     const product = products.find(item => item.id === productId)!
     const waiting = saver.pending(productId)
     const entry: ReviewDraft = { key: draftKey(user!.id, id, batch.round, productId, product.fingerprint),
+      baseline: { ...draftValues(product, patch), ...localEdits.current.get(productId)?.baseline },
       productId, patch: waiting ? mergePatch(waiting, patch) : patch,
       revision: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-') }
     localEdits.current.set(productId, entry)
@@ -218,15 +226,48 @@ function ReviewWorkspace({ id }: { id: number }) {
   const pinCounts = rejectPins.reduce<Record<number, number>>((counts, pin) => ({ ...counts, [pin.batch_product_id]: (counts[pin.batch_product_id] ?? 0) + 1 }), {})
   const recoverable = editable && user && !handledDrafts ? products.flatMap(product => {
     const entry = readDraft(draftKey(user.id, id, batch.round, product.id, product.fingerprint))
-    return entry ? [entry] : []
+    return entry ? [{ entry, product, rows: recoveryFields(entry, product).map(row => ({
+      ...row, choiceKey: JSON.stringify([entry.revision, row.field, row.server.value, row.server.status]),
+    })) }] : []
   }) : []
   if (recoverable.length) return <Panel><h2 className="font-semibold">发现尚未保存到服务器的核对草稿</h2>
-    <p className="my-3 text-sm">共 {recoverable.length} 张主图。恢复后将重新保存字段修改。</p>
-    <div className="flex gap-2"><Button onClick={() => {
-      for (const entry of recoverable) change(entry.productId)(entry.patch)
-      void saver.flush()
-    }}>恢复并保存草稿</Button><Button primary={false} onClick={() => {
-      recoverable.forEach(clearDraft); setHandledDrafts(true)
+    <p className="my-3 text-sm">共 {recoverable.length} 张主图。遇到版本冲突时，请为每个字段选择要保留的值。</p>
+    {recoverable.map(({ entry, product, rows }) => rows.filter(row => row.conflict).map(row => {
+      const label = row.field === 'free_text' ? '自由描述' : row.field === 'flag:multi_object' ? '一图多物'
+        : row.field === 'flag:description_conflict' ? '描述差异' : fields.find(field => 'tag:' + field.key === row.field)?.label ?? row.field
+      return <fieldset key={entry.key + row.field} disabled={busy} className="mb-3 rounded-lg border border-amber-300 p-3">
+        <legend className="px-1 font-semibold">{product.display_name} · {label}</legend>
+        <div className="grid gap-2 sm:grid-cols-2">{(['server', 'local'] as const).map(side =>
+          <label key={side} className="flex items-start gap-2 rounded border p-2 text-sm">
+            <input type="radio" name={row.choiceKey} checked={recoveryChoices[row.choiceKey] === side}
+              onChange={() => setRecoveryChoices(previous => ({ ...previous, [row.choiceKey]: side }))} />
+            <span className="break-words">{side === 'local' ? '使用本机值' : '保留服务器值'}：{describeDraftValue(row.field, row[side])}</span>
+          </label>)}</div>
+      </fieldset>
+    }))}
+    {error && <p role="alert" className="mb-2 text-red-800">{error}</p>}
+    <div className="flex gap-2"><Button disabled={busy || review.isFetching || recoverable.some(({ rows }) =>
+      rows.some(row => row.conflict && !recoveryChoices[row.choiceKey]))} onClick={async () => {
+      setBusy(true); setError('')
+      try {
+        for (const { entry, product, rows } of recoverable) {
+          const selectedRows = rows.filter(row => !row.conflict || recoveryChoices[row.choiceKey] === 'local')
+          if (!selectedRows.length) { clearDraft(entry); continue }
+          const patch = selectedRows.reduce((all, row) => mergePatch(all, row.edit), {} as ProductPatch)
+          patch.recovery_expected = { round: batch.round, fingerprint: product.fingerprint,
+            fields: Object.fromEntries(selectedRows.map(row => [row.field, row.server])) }
+          const result = await sendDraft(id, { ...entry, patch }, false)
+          writes.current++
+          client.setQueryData<ReviewData>(key, value => value && { ...value, pending: result.pending,
+            products: value.products.map(item => item.id === product.id ? result.product : item) })
+        }
+        setHandledDrafts(true)
+      } catch (reason) {
+        setError(message(reason))
+        await review.refetch()
+      } finally { setBusy(false) }
+    }}>恢复并保存草稿</Button><Button primary={false} disabled={busy} onClick={() => {
+      recoverable.forEach(({ entry }) => clearDraft(entry)); setHandledDrafts(true)
     }}>放弃草稿，使用服务器版本</Button></div></Panel>
   const isUploader = user?.id === batch.uploader_id
   return <div className="space-y-4">

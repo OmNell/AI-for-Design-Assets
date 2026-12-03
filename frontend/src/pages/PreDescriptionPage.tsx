@@ -1,25 +1,42 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
-import { useState } from 'react'
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
+import { useEffect, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { confirmBatch, getPreDescriptions, retryAi, savePreDescription,
   type DescriptionState, type PreDescriptionInput, type PreDescriptionProduct } from '../api/upload'
 import { retryProductAi } from '../api/review'
 import { ImageViewer } from '../components/review/ImageViewer'
 import { Thumb } from '../components/review/Thumb'
-import { Badge, Button, Panel, Textarea } from '../components/ui'
+import { Badge, Button, Dialog, Panel, Textarea } from '../components/ui'
 
 const labels: Record<DescriptionState, string> = { missing: '待描述', ready: '已填写', reconfirm: '待重新确认' }
 const link = 'text-sm text-blue-700 underline underline-offset-4'
 
+function validDescription(text: string) {
+  const length = Array.from(text.trim()).length
+  return length >= 2 && length <= 180 && /[\p{L}\p{N}]/u.test(text)
+}
+
 export function PreDescriptionPage() {
-  const available = useFeatureVisibility()
   const id = Number(useParams().id)
+  return <PreDescriptionWorkspace key={id} id={id} />
+}
+
+function PreDescriptionWorkspace({ id }: { id: number }) {
+  const available = useFeatureVisibility()
   const [params] = useSearchParams()
   const [current, setCurrent] = useState(Number(params.get('product')) || null)
   const [drafts, setDrafts] = useState<Partial<Record<number, PreDescriptionInput>>>({})
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [continuation, setContinuation] = useState<'back' | { identify: number } | null>(null)
+  const unsaved = Object.keys(drafts).length > 0
+  useEffect(() => {
+    if (!unsaved) return
+    const warn = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = '' }
+    window.addEventListener('beforeunload', warn)
+    return () => window.removeEventListener('beforeunload', warn)
+  }, [unsaved])
   const navigate = useNavigate()
   const cache = useQueryClient()
   const key = ['pre-descriptions', id]
@@ -46,10 +63,8 @@ export function PreDescriptionPage() {
   const draft = selected ? drafts[selected.id] : undefined
   const text = draft?.description ?? selected?.description ?? ''
   const length = Array.from(text.trim()).length
-  const canSave = length >= 2 && length <= 180 && /[\p{L}\p{N}]/u.test(text)
+  const canSave = validDescription(text)
     && (selected?.state !== 'ready' || !!draft)
-  const unsaved = Object.keys(drafts).length > 0
-
   const run = async (action: () => Promise<void>) => {
     if (busy) return
     setBusy(true); setError('')
@@ -58,31 +73,53 @@ export function PreDescriptionPage() {
     finally { setBusy(false) }
   }
   const select = (product: PreDescriptionProduct) => { setCurrent(product.id); setError('') }
-  const save = (product: PreDescriptionProduct) => run(async () => {
-    const value = await savePreDescription(id, product.id, draft ?? {
-      description: text, version: product.version, fingerprint: product.fingerprint,
-    })
+  const persist = async (product: PreDescriptionProduct, input: PreDescriptionInput) => {
+    if (!validDescription(input.description)) throw new Error('请输入 2～180 字的有效产品描述')
+    const value = await savePreDescription(id, product.id, input)
     cache.setQueryData(key, value)
-    setCurrent(product.id)
     setDrafts(previous => { const next = { ...previous }; delete next[product.id]; return next })
     await cache.invalidateQueries({ queryKey: ['review', id] })
-  })
+  }
+  const save = (product: PreDescriptionProduct) => run(() => persist(product, draft ?? {
+    description: text, version: product.version, fingerprint: product.fingerprint,
+  }))
   const start = () => run(async () => {
     const result = await (staged ? confirmBatch(id) : retryAi(id))
     cache.setQueryData(['batch', id], result)
     await Promise.all([['batches'], key, ['operation', id]].map(queryKey => cache.invalidateQueries({ queryKey })))
     navigate(result.status === '待核对' ? batchPath + '/review' + suffix : batchPath + suffix)
   })
-  const identify = (product: PreDescriptionProduct) => run(async () => {
-    await retryProductAi(id, product.id)
-    await Promise.all([key, ['batch', id], ['review', id]].map(queryKey => cache.invalidateQueries({ queryKey })))
+  const proceed = (action: NonNullable<typeof continuation>) => run(async () => {
+    setContinuation(null)
+    for (const [productId, input] of Object.entries(drafts)) {
+      const product = products.find(item => item.id === Number(productId))
+      if (!input || !product) throw new Error('主图清单已变化，请重新核对')
+      try { await persist(product, input) }
+      catch (reason) {
+        setCurrent(product.id)
+        throw new Error(product.display_name + '：' + (reason instanceof Error ? reason.message : '保存失败'))
+      }
+    }
+    if (action !== 'back') {
+      await retryProductAi(id, action.identify)
+      await Promise.all([key, ['batch', id], ['review', id]].map(queryKey => cache.invalidateQueries({ queryKey })))
+    }
     navigate(back)
   })
+  const requestAction = (action: NonNullable<typeof continuation>) => {
+    if (unsaved) setContinuation(action)
+    else void proceed(action)
+  }
 
   return <div className="space-y-4">
+    <Dialog open={continuation !== null} title="还有未保存的主图描述" onClose={() => setContinuation(null)} closeLabel="留在本页"
+      action={<>{continuation === 'back' && <Button primary={false} onClick={() => navigate(back)}>放弃修改并返回</Button>}
+        <Button onClick={() => continuation && void proceed(continuation)}>保存后继续</Button></>}>
+      <p className="text-sm">需要保存的主图：{products.filter(product => drafts[product.id]).map(product => product.display_name).join('、')}</p>
+    </Dialog>
     {editable && (!canEdit || (staged || failed) && !canStart) && <UnderConstruction>仍可查看已有主图和描述</UnderConstruction>}
     <Panel><div className="flex flex-wrap items-start justify-between gap-3">
-      <div><Link to={back} className={link}>{single ? '返回人工核对' : '返回批次详情'}</Link>
+      <div><button type="button" disabled={busy} onClick={() => requestAction('back')} className={link}>{single ? '返回人工核对' : '返回批次详情'}</button>
         <h1 className="mt-2 text-2xl font-semibold">商品主图预描述</h1><p className="mt-1 break-all text-sm text-slate-600">{folder}</p></div>
       <div className="text-right"><p role="status" className="mb-2 text-sm font-medium text-slate-700">已完成 {products.length - remaining.length} / {products.length} 张主图</p>
         {(staged || failed) && editable && canStart && <Button disabled={busy || remaining.length > 0 || unsaved}
@@ -141,7 +178,7 @@ export function PreDescriptionPage() {
           {canEdit && <Button disabled={busy || selected.ai_in_progress || !canSave} onClick={() => void save(selected)}>
             {selected.state === 'reconfirm' ? '确认此图的描述' : '保存描述'}</Button>}
           {single && available('ai.retry') && selected.state === 'ready' && <Button primary={false}
-            disabled={busy || !!draft || selected.ai_in_progress} onClick={() => void identify(selected)}>
+            disabled={busy || selected.ai_in_progress} onClick={() => requestAction({ identify: selected.id })}>
             {selected.ai_status === 'failed' || selected.visual_ai_succeeded ? '重新识别这张图' : '识别这张图'}</Button>}
         </div>}
       </div></Panel>

@@ -7,7 +7,7 @@ import { checkUpload, createBatch, resumeBatch, getBatch, pauseBatch, type Batch
 import { checkSupplement, createSupplement, getOperationOptions } from '../api/operations'
 import { canReadPicker, readDrop, readInput, readPicker, type DirectorySelection } from '../lib/dirReader'
 import { isIgnored, manifest, preflight, type Issue } from '../lib/preflight'
-import { Uploader } from '../lib/uploader'
+import { resumePrefixes, Uploader } from '../lib/uploader'
 
 // 只在当前标签页保留最近一次完整传输的实测速率。
 let lastUploadSpeed = 0
@@ -48,6 +48,7 @@ export function UploadPage() {
     fileInput.current = input
     input?.addEventListener('cancel', cancelPicker)
   }, [cancelPicker])
+  const preparation = useRef<AbortController | null>(null)
   const uploader = useRef<Uploader | null>(null)
   const manualStop = useRef(false)
   const liveBatch = useRef<Batch | null>(null)
@@ -69,6 +70,7 @@ export function UploadPage() {
   }, [directProject, resumeId])
   useEffect(() => {
     const leaving = () => {
+      preparation.current?.abort()
       if (uploader.current && !uploader.current.stopped && liveBatch.current?.status === '上传中') {
         manualStop.current = true
         uploader.current.stop()
@@ -77,7 +79,7 @@ export function UploadPage() {
     }
     window.addEventListener('pagehide', leaving)
     return () => { leaving(); window.removeEventListener('pagehide', leaving) }
-  }, [])
+  }, [resumeId, directProject])
   const supportsFullPicker = canReadPicker()
   const directoryBusy = directoryStage === 'picking' || directoryStage === 'reading'
 
@@ -162,6 +164,8 @@ export function UploadPage() {
     if (!selection || won === null) return
     if (!resumeId && !batch && (!available(projectId ? 'postop.supplement' : 'upload.new_project')
       || checked?.code_status === 'need_h_code' && !available('upload.historical_project'))) return
+    const attempt = new AbortController()
+    preparation.current = attempt
     setBusy(true); setError('')
     try {
       const body = { folder_name: selection.folder_name, files: manifest(selection.entries), acks }
@@ -170,11 +174,19 @@ export function UploadPage() {
         setError('请选择历史项目实际所属年份')
         return
       }
-      const value = existingId ? await resumeBatch(existingId, { ...body, accept_changes: acceptChanges }) : projectId ? await createSupplement(projectId, { ...body, won }) : await createBatch({ ...body, won, historical_year: checked?.code_status === 'need_h_code' ? Number(year) : undefined })
-      if (value.differences && Object.values(value.differences).some(paths => paths.length) && !acceptChanges) { setDifferences(value.differences); setConfirm(false); return }
+      const value = existingId ? await resumeBatch(existingId, { ...body, accept_changes: acceptChanges,
+        confirmed_differences: acceptChanges ? differences ?? undefined : undefined,
+        prefixes: await resumePrefixes((await getBatch(existingId)).files, selection.entries, attempt.signal) }) : projectId ? await createSupplement(projectId, { ...body, won }) : await createBatch({ ...body, won, historical_year: checked?.code_status === 'need_h_code' ? Number(year) : undefined })
+      if (attempt.signal.aborted) {
+        if (value.upload_token) await pauseBatch(value.id, value.upload_token)
+        return
+      }
+      if (value.differences && !value.upload_token && value.status !== '已暂存') {
+        setDifferences(value.differences); setConfirm(false); return
+      }
       void start(value)
-    } catch (reason: unknown) { setError(reason instanceof Error ? reason.message : '无法开始上传') }
-    finally { setBusy(false) }
+    } catch (reason: unknown) { if (!attempt.signal.aborted) setError(reason instanceof Error ? reason.message : '无法开始上传') }
+    finally { if (preparation.current === attempt) { preparation.current = null; setBusy(false) } }
   }
   const pause = async () => {
     manualStop.current = true
@@ -260,7 +272,7 @@ export function UploadPage() {
           .catch((reason: Error) => setError(reason.message))
       }}>补充到这个项目</Button> : historicalPaused ? <UnderConstruction /> : blocked ? <p className="text-red-800">有 {issues.filter(i => i.level === 'block').length} 个拦截项，请修改后重新拖入</p> : <Button disabled={!ready} onClick={() => setConfirm(true)}>{resumeId ? '核对清单并继续' : '开始上传'}</Button>}</div>
   </Panel>}
-  {differences && <Panel><h2 className="text-xl">续传清单有差异</h2>{Object.entries(differences).map(([key, paths]) => <p key={key} className="mt-3 text-sm">{{ added: '新增', missing: '缺失', changed: '大小或修改时间变化', directories: '目录变化' }[key]}：{paths.join('、') || '无'}</p>)}
+  {differences && <Panel><h2 className="text-xl">续传清单有差异</h2>{Object.entries(differences).map(([key, paths]) => <p key={key} className="mt-3 text-sm">{{ added: '新增', missing: '缺失', changed: '大小、修改时间或已上传内容不一致', directories: '目录变化' }[key]}：{paths.join('、') || '无'}</p>)}
     <div className="mt-6"><Button disabled={busy} onClick={() => void createOrResume(true)}>确认差异，变化文件重新上传</Button></div></Panel>}
     </div>
     <div className="min-w-0 space-y-4">{(!batch || selection) && <Panel className="!p-4">
@@ -291,7 +303,7 @@ export function UploadPage() {
       <p>{estimatedSeconds > 0
         ? `按上次传输速度预计约 ${estimatedSeconds} 秒`
         : '开始传输后将按实际速度估算剩余时间。'}</p>
-      <Button disabled={busy} onClick={() => void createOrResume()}>确认上传</Button>
+      <Button disabled={busy} onClick={() => void createOrResume()}>{busy && (resumeId || batch) ? '正在核对续传文件…' : '确认上传'}</Button>
     </div>
   </Dialog>
   </div>

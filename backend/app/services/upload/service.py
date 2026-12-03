@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Batch, BatchFile, BatchProduct, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
 from app.errors import AppError
 from app.schemas.auth import Role
-from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, ResumeRequest, UploadFileResponse
+from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, UploadFileResponse
 from app.services.admin.company_map import match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
 from app.services.features.jobs import paused_ai_feature
@@ -812,28 +812,94 @@ class UploadService:
             self._log(session, batch, "确认开始 AI 处理", "uploader", host)
             return self._snapshot(session, batch)
 
-    def resume(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str) -> BatchResponse:
-        with self._batch_transfer(batch_id), self._transfer(login, host) as session:
-            batch = self._batch(session, batch_id, login.user)
-            self._check_login(session, login)
-            if batch.status not in (UPLOADING, INTERRUPTED):
-                raise AppError("invalid_batch_state", "该批次不能继续上传", 409)
-            if batch.status == UPLOADING and batch.upload_session_id != login.session_id:
-                raise AppError("upload_session_mismatch", "批次正在其他设备上传，请先在原设备暂停", 409)
-            if body.folder_name not in (batch.payload["folder_name"], batch.payload["original_folder_name"]):
-                raise AppError("folder_mismatch", "请重新拖入同一个项目文件夹", 422)
+    def _resumable(self, session: Session, batch_id: int, body: ResumeRequest, login: LoginContext) -> Batch:
+        batch = self._batch(session, batch_id, login.user)
+        self._check_login(session, login)
+        if batch.status not in (UPLOADING, INTERRUPTED):
+            raise AppError("invalid_batch_state", "该批次不能继续上传", 409)
+        if batch.status == UPLOADING and batch.upload_session_id != login.session_id:
+            raise AppError("upload_session_mismatch", "批次正在其他设备上传，请先在原设备暂停", 409)
+        if body.folder_name not in (batch.payload["folder_name"], batch.payload["original_folder_name"]):
+            raise AppError("folder_mismatch", "请重新拖入同一个项目文件夹", 422)
+        return batch
+
+    @staticmethod
+    def _read_prefix(fs: NasFs, path: str, length: int) -> HashState | None:
+        if not fs.exists(path):
+            return None
+        digest = hashlib.sha256()
+        with fs.open_read(path) as stream:
+            while length:
+                block = stream.read(min(length, 1024 * 1024))
+                if not block:
+                    return None
+                length -= len(block)
+                digest.update(block)
+        return digest
+
+    def _resume_differences(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str) -> dict[str, list[str]]:
+        reads: list[tuple[BatchFile, str, PrefixProof]] = []
+        changed: list[str] = []
+        with self._transfer(login, host) as session:
+            batch = self._resumable(session, batch_id, body, login)
             project = project_for_supplement(session, batch.project_id) if batch.kind == "supplement" else None
             preflight = self._validate(body, body.acks, batch.id, project)
             acks = {issue.rule_code for issue in preflight.issues if issue.level == "warn"}
             self.log_precheck(session, preflight, login.user, host, batch_id=batch.id, acks=acks)
             old = {file.rel_path: file for file in session.scalars(select(BatchFile).where(BatchFile.batch_id == batch.id))}
             new = {file.rel_path: file for file in body.files if not file.is_dir and not ignored(file)}
+            for path in old.keys() & new.keys():
+                file = old[path]
+                proof = body.prefixes.get(path)
+                if file.size != new[path].size or file.mtime != new[path].mtime:
+                    changed.append(path)
+                elif file.bytes_received:
+                    if proof is None or proof.length != file.bytes_received:
+                        changed.append(path)
+                    elif file.upload_status == "done" and descriptions.valid_fingerprint(file):
+                        if proof.sha256 != file.fingerprint:
+                            changed.append(path)
+                    else:
+                        reads.append((file, self._file_path(batch, file), proof))
+            directories = sorted(item.rel_path for item in body.files if item.is_dir)
             differences = {"added": sorted(new.keys() - old.keys()), "missing": sorted(old.keys() - new.keys()),
-                           "changed": sorted(path for path in old.keys() & new.keys() if old[path].size != new[path].size or old[path].mtime != new[path].mtime),
-                           "directories": [] if sorted(batch.payload.get("directories", [])) == sorted(item.rel_path for item in body.files if item.is_dir) else ["空目录或目录清单变化"]}
-            if any(differences.values()) and not body.accept_changes:
-                return self._snapshot(session, batch, differences=differences)
+                           "changed": sorted(changed), "directories": [] if sorted(batch.payload.get("directories", [])) == directories
+                           else ["空目录或目录清单变化"]}
+            if not reads:
+                return differences
+            fs = self.auth.pool.pin(login.session_id)
+        # 大文件读取只占用本批次的锁；其他账号可以继续登录、保存和上传。
+        try:
+            for file, path, proof in reads:
+                digest = self._read_prefix(fs, path, proof.length)
+                if digest is None or digest.hexdigest() != proof.sha256:
+                    changed.append(file.rel_path)
+                elif file.upload_status != "done":
+                    with self.lock:
+                        self._hashes[(batch_id, file.id)] = (proof.length, digest)
+        except NasSessionExpired:
+            self.auth.disconnect(login.session_id, host)
+            raise
+        finally:
+            self.auth.pool.unpin(login.session_id)
+        differences["changed"] = sorted(changed)
+        return differences
+
+    def resume(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str) -> BatchResponse:
+        with self._batch_transfer(batch_id):
+            differences = self._resume_differences(batch_id, body, login, host)
+            return self._apply_resume(batch_id, body, login, host, differences)
+
+    def _apply_resume(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str,
+                      differences: dict[str, list[str]]) -> BatchResponse:
+        with self._transfer(login, host) as session:
+            batch = self._resumable(session, batch_id, body, login)
+            old = {file.rel_path: file for file in session.scalars(select(BatchFile).where(BatchFile.batch_id == batch.id))}
+            new = {file.rel_path: file for file in body.files if not file.is_dir and not ignored(file)}
             fs = self.auth.pool.get(login.session_id)
+            confirmation_changed = body.confirmed_differences is not None and body.confirmed_differences != differences
+            if any(differences.values()) and (not body.accept_changes or confirmation_changed):
+                return self._snapshot(session, batch, differences=differences)
             if any(differences.values()):
                 for path in differences["missing"] + differences["changed"]:
                     target = self._file_path(batch, old[path])

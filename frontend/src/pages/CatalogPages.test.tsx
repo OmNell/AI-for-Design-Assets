@@ -213,6 +213,22 @@ it('项目记录可翻到较早的一页并返回', async () => {
   await seen('最近记录')
 })
 
+it('关闭下载后历史图片仍可预览，历史 PDF 只显示文件信息', async () => {
+  const history = ['终稿.pdf', '样图.JPG'].map((name, index) => ({ id: index + 1, file_id: index + 50,
+    old_rel_path: name, new_rel_path: '历史/' + name, reason: '已替换', created_at: '2026-11-18', can_preview: index === 1 }))
+  mockFetch(url => url === '/api/projects/42' ? { project, products_list: [], folders: [], history, logs: [] } : [])
+  mount('/projects/42', <FeatureAvailability.Provider value={{ 'catalog.download': 'catalog.download' }}>
+    <ProjectPage /></FeatureAvailability.Provider>)
+  await seen('历史版本')
+  const button = (value: string) => [...host.querySelectorAll('button')].find(node => node.textContent === value)!
+  act(() => button('历史版本').click())
+  act(() => button('样图.JPG').click())
+  expect(button('预览图片')).toBeDefined()
+  act(() => button('终稿.pdf').click())
+  expect(host.textContent).toContain('已替换 · 终稿.pdf')
+  expect(button('预览图片')).toBeUndefined()
+})
+
 it('仅暂停下载时仍能从文件详情复制链接', async () => {
   const row = { ...file, category: '01定稿文件' }
   mount('/projects/42', <FeatureAvailability.Provider value={{ 'catalog.download': 'catalog.download' }}>

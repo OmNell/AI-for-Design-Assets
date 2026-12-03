@@ -6,6 +6,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AuditPage } from './AuditPage'
 import { QueuePage, formatWaiting } from './QueuePage'
+import { OperationPage } from './OperationPage'
 import { CompanyMapPage } from './CompanyMapPage'
 import { HomePage } from './HomePage'
 import { ReviewPage } from './ReviewPage'
@@ -41,7 +42,7 @@ function serve(routes: (url: string, method: string, body: unknown) => unknown) 
     if (url.includes('/thumbs/')) return response({ code: 'thumbnail_failed', message: '', detail: { retryable: false } }, 404)
     const body: unknown = typeof options.body === 'string' ? JSON.parse(options.body) : null
     if (method !== 'GET') calls.push({ url, method, body })
-    const result = routes(url, method, body)
+    const result = await routes(url, method, body)
     return result instanceof Response ? result : response(result)
   }))
 }
@@ -346,6 +347,64 @@ it.each(['first', 'final'] as const)('%s 队列说明本人提交的批次可以
   const [first, second] = host.querySelectorAll('tbody tr')
   expect(first.querySelector('a')?.textContent).toBe('进入审核')
   expect(second.querySelector('a')?.textContent).toBe('进入审核')
+})
+
+it('保存草稿时冻结改名输入，提交与预览使用同一方案', async () => {
+  login(['uploader'])
+  const before = { project: { id: 1, project_code: 'P1', project_name: '原名', company_name: '企业', won: true, status: 'active' },
+    products: [], files: [] }
+  const operation = { batch_id: 1, project_id: 1, kind: 'rename', editable: true, status: '待核对', before, params: {}, conflicts: [] }
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  serve(async (url, method) => {
+    if (url.endsWith('/products') || url.endsWith('/submit')) return reviewData('待初审')
+    if (method === 'PUT') await pending
+    if (url.endsWith('/preview')) return { ...operation, params: { project_name: '方案甲' },
+      after: { project: { project_name: { before: '原名', after: '方案甲' } } } }
+    return operation
+  })
+  mount(<Routes><Route path="/batches/:id/operation" element={<OperationPage />} />
+    <Route path="/batches/:id" element={<p>已提交</p>} /></Routes>, '/batches/1/operation')
+  await until(() => !!button('保存草稿并预览'))
+  const name = host.querySelector<HTMLInputElement>('label input')!
+  type(name, '方案甲 ')
+  act(() => button('保存草稿并预览').click())
+  expect(name.matches(':disabled')).toBe(true)
+  await act(async () => finish())
+  await until(() => !!button('提交初审'))
+  type(name, '方案乙')
+  expect(button('提交初审')).toBeUndefined()
+  type(name, '方案甲 ')
+  act(() => button('保存草稿并预览').click())
+  await until(() => !!button('提交初审'))
+  act(() => button('提交初审').click())
+  await until(() => host.textContent!.includes('已提交'))
+  expect(calls.at(-1)?.body).toMatchObject({ params: { project_name: '方案甲' } })
+})
+
+it('对照表保存期间锁定编辑，重新加载也保留尚未保存的输入', async () => {
+  login(['admin'])
+  let finish!: () => void
+  const pending = new Promise<void>(resolve => { finish = resolve })
+  let name = '酒业'
+  serve(async (_url, method) => {
+    if (method === 'PUT') { await pending; name = '食品' }
+    return { industries: [{ id: 1, name, seq: 1 }], companies: [] }
+  })
+  mount(<CompanyMapPage />, '/admin/company-map')
+  const input = () => host.querySelector<HTMLInputElement>('[aria-label="行业 1 名称"]')!
+  await until(() => !!input())
+  type(input(), '食品')
+  name = '饮料'
+  await act(async () => { await query.invalidateQueries({ queryKey: ['company-map'] }) })
+  expect(input().value).toBe('食品')
+  act(() => button('保存对照表').click())
+  expect(input().matches(':disabled')).toBe(true)
+  expect(button('新增企业').matches(':disabled')).toBe(true)
+  await act(async () => finish())
+  await until(() => host.textContent!.includes('对照表已保存'))
+  expect(input().matches(':disabled')).toBe(false)
+  expect(input().value).toBe('食品')
 })
 
 it('对照表页新增行业和企业，别名按顿号拆分后保存', async () => {

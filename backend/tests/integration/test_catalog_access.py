@@ -13,7 +13,7 @@ import pytest
 from sqlalchemy import select
 import uvicorn
 
-from app.db.models import AccessLog, Batch, CatalogFile, InspectionFinding, Link, Oplog, Product, ProductTag, Project
+from app.db.models import AccessLog, Batch, CatalogFile, HistoryVersion, InspectionFinding, Link, Oplog, Product, ProductTag, Project
 from app.services.auth.service import COOKIE_NAME
 from app.services.nas import Region
 from app.services.nas.factory import create_paths
@@ -71,6 +71,18 @@ def test_catalog_search_filters_and_detail(published):
         assert flow.call("one", "GET", "/api/projects").json()["total"] == 0
         assert flow.call("one", "GET", base).status_code == 404
         assert flow.call("one", "GET", f"/api/products/{products['item'].id}").status_code == 404
+
+
+def test_project_history_preview_uses_registered_file_type_and_availability(published):
+    flow, project, _, files, *_ = published
+    with flow.client.app.state.database.session() as session:
+        for path in ("05 详情页/辅图.png", "01定稿文件/中文设计.ai", "单品/杯.jpg"):
+            file = files[path]
+            session.add(HistoryVersion(project_id=project.id, file_id=file.id, old_fingerprint=file.fingerprint,
+                old_rel_path=path, new_rel_path="历史/" + path, reason="已替换", expected_missing=path.endswith("杯.jpg")))
+    history = flow.call("one", "GET", f"/api/projects/{project.id}").json()["history"]
+    assert {row["old_rel_path"]: row["can_preview"] for row in history} == {
+        "05 详情页/辅图.png": True, "01定稿文件/中文设计.ai": False, "单品/杯.jpg": False}
 
 
 def test_project_log_cursor_includes_older_batch_records_and_checks_access(published):

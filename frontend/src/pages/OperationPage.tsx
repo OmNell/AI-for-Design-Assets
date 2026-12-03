@@ -198,7 +198,8 @@ function LightDraft({ data }: { data: OperationData }) {
     setPreview(await previewOperation(id))
   }
   const submit = async () => {
-    const result = await submitOperation(id, { ...plan, ...(kind === 'purge' ? { confirm: code.trim() } : {}) }, description)
+    if (!preview) return
+    const result = await submitOperation(id, { ...preview.params, ...(kind === 'purge' ? { confirm: code.trim() } : {}) }, description)
     cache.setQueryData(['review', id], result)
     await Promise.all([['batches'], ['batch', id], ['project-operations', data.project_id], ['operation', id], ['todos']].map(queryKey => cache.invalidateQueries({ queryKey })))
     navigate(`/batches/${id}`)
@@ -218,7 +219,7 @@ function LightDraft({ data }: { data: OperationData }) {
       </div>
       {!!review.data?.history?.length && <RoundHistory history={review.data.history} />}
       {editable && (!hasAction || blockedDraft || !submitEnabled) && <UnderConstruction>仍可查看草稿与历史记录</UnderConstruction>}
-      {editable && hasAction && <>
+      {editable && hasAction && <fieldset disabled={busy} className="min-w-0 space-y-4">
         {kind === 'rename' && <NameForm manifest={before} plan={plan} change={set} />}
         {kind === 'retag' && <RetagForm batchId={id} manifest={before} plan={plan} initialProduct={entry?.productId ?? null} change={set} fields={fields} />}
         {['void', 'restore', 'purge'].includes(kind) && <ScopeForm data={data} plan={plan} change={set} />}
@@ -231,7 +232,7 @@ function LightDraft({ data }: { data: OperationData }) {
         {['void', 'restore', 'purge', 'move'].includes(kind) && <label className="block text-sm">操作原因
           <textarea className="field mt-1" rows={3} maxLength={500} value={plan.reason ?? ''} onChange={event => set({ reason: event.target.value })} /></label>}
         {!blockedDraft && <Button primary={false} disabled={!ready || busy} onClick={() => void run(save)}>保存草稿并预览</Button>}
-      </>}
+      </fieldset>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     </div></Panel>
     {(preview || !editable && (data.after || data.purge)) && <OperationDiff operation={preview ?? data} />}

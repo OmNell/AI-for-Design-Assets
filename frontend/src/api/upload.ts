@@ -14,7 +14,7 @@ export const createBatch = (body: SelectionBody & { won: boolean; historical_yea
 export const getBatches = (): Promise<Batch[]> => request('/api/batches')
 export const getBatch = (id: number): Promise<Batch> => request(`/api/batches/${id}`)
 export const getUploadState = (id: number, token?: string | null): Promise<Batch> => request(`/api/batches/${id}/upload-state`, { headers: headers(token) })
-export const resumeBatch = (id: number, body: SelectionBody & { acks: string[]; accept_changes: boolean }): Promise<Batch> => request(`/api/batches/${id}/resume`, { method: 'POST', body: JSON.stringify(body) })
+export const resumeBatch = (id: number, body: SelectionBody & { acks: string[]; accept_changes: boolean; confirmed_differences?: Record<string, string[]>; prefixes: Record<string, { length: number; sha256: string }> }): Promise<Batch> => request(`/api/batches/${id}/resume`, { method: 'POST', body: JSON.stringify(body) })
 export const sendChunk = (id: number, file: number, index: number, data: Blob, token: string, signal: AbortSignal): Promise<{ bytes_received: number }> => request(`/api/batches/${id}/files/${file}/chunks/${index}`, { method: 'PUT', body: data, headers: { ...headers(token), 'Content-Type': 'application/octet-stream' }, signal })
 export const completeFile = (id: number, file: number, token: string): Promise<Batch> => request(`/api/batches/${id}/files/${file}/complete`, { method: 'POST', headers: headers(token) })
 export const pauseBatch = (id: number, token?: string | null, keepalive = false): Promise<Batch> => request(`/api/batches/${id}/pause`, { method: 'POST', headers: headers(token), keepalive })

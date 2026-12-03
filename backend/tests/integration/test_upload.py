@@ -39,6 +39,10 @@ def body(folder: str = "P001_企业_项目", name: str = "单品/图片.JPG", si
     ]}
 
 
+def prefix(data: bytes) -> dict:
+    return {"prefixes": {"单品/图片.JPG": {"length": len(data), "sha256": hashlib.sha256(data).hexdigest()}}}
+
+
 def create(client: TestClient, payload: dict[str, object] | None = None) -> dict:
     response = client.post("/api/batches", json=payload or body())
     assert response.status_code == 200, response.text
@@ -152,7 +156,7 @@ def test_active_upload_survives_expiry_but_logout_requires_resume(upload_client:
     assert client.get('/api/batches').status_code == 401
     assert client.post('/api/auth/login', json={"username": "one", "password": "fake"}).status_code == 200
     assert client.get(f'/api/batches/{batch["id"]}').json()["status"] == "上传中断"
-    resumed = client.post(f'/api/batches/{batch["id"]}/resume', json=body()).json()
+    resumed = client.post(f'/api/batches/{batch["id"]}/resume', json={**body(), **prefix(b"abcd")}).json()
     assert resumed["files"][0]["bytes_received"] == 4
     assert chunk(client, resumed, 1, b"efgh").status_code == 200
 
@@ -222,7 +226,7 @@ def test_restart_relogin_resume_falls_back_to_stream_hash(upload_client: TestCli
         restarted.app.state.upload.chunk_bytes = 4
         assert restarted.post('/api/auth/login', json={"username": "one", "password": "fake"}).status_code == 200
         assert restarted.get('/api/batches').json()[0]["status"] == "上传中断"
-        resumed = restarted.post(f'/api/batches/{batch["id"]}/resume', json=body()).json()
+        resumed = restarted.post(f'/api/batches/{batch["id"]}/resume', json={**body(), **prefix(b"abcd")}).json()
         assert resumed["files"][0]["bytes_received"] == 4
         assert chunk(restarted, resumed, 1, b"efgh").status_code == 200
         assert chunk(restarted, resumed, 2, b"ij").status_code == 200
@@ -288,7 +292,7 @@ def test_resume_added_missing_and_done_files_are_preserved(upload_client: TestCl
     assert chunk(client, batch, 0, b"abcd").status_code == 200
     assert finish(client, batch).json()["files"][0]["upload_status"] == "done"
     client.post(f'/api/batches/{batch["id"]}/pause', headers=headers(batch))
-    changed = body(size=4)
+    changed = {**body(size=4), **prefix(b"abcd")}
     changed["files"].append({"rel_path": "02设计方案/新增.txt", "size": 1, "mtime": 2})
     preview = client.post(f'/api/batches/{batch["id"]}/resume', json=changed).json()
     assert preview["differences"]["missing"] == ["01定稿文件/待删除.txt"]
@@ -391,7 +395,7 @@ def test_nas_disconnect_pauses_and_requires_relogin_with_offset(upload_client: T
     assert file_path(client, batch).read_bytes() == b"abcd"
     assert chunk(client, batch, 1, b"efgh").status_code == 401
     assert client.post('/api/auth/login', json={"username": "one", "password": "fake"}).status_code == 200
-    resumed = client.post(f'/api/batches/{batch["id"]}/resume', json=body()).json()
+    resumed = client.post(f'/api/batches/{batch["id"]}/resume', json={**body(), **prefix(b"abcd")}).json()
     assert resumed["files"][0]["bytes_received"] == 4
     assert chunk(client, resumed, 1, b"efgh").status_code == 200
 
@@ -489,9 +493,39 @@ def test_logout_during_chunk_does_not_confirm_uncommitted_offset(upload_client: 
             release.set()
         assert receiving.result(timeout=5).status_code == 401
     assert client.post("/api/auth/login", json={"username": "one", "password": "fake"}).status_code == 200
-    resumed = client.post(f'/api/batches/{batch["id"]}/resume', json=body(size=8)).json()
+    resumed = client.post(f'/api/batches/{batch["id"]}/resume', json={**body(size=8), **prefix(b"abcd")}).json()
     assert resumed["files"][0]["bytes_received"] == 4
     assert file_path(client, batch).read_bytes() == b"abcd"
     assert chunk(client, resumed, 1, b"efgh").status_code == 200
     done = finish(client, resumed).json()
     assert done["files"][0]["fingerprint"] == hashlib.sha256(b"abcdefgh").hexdigest()
+
+
+@pytest.mark.parametrize("finished", [False, True])
+@pytest.mark.parametrize("provide_proof", [False, True])
+def test_resume_changed_bytes_require_restart(upload_client: TestClient, finished: bool, provide_proof: bool) -> None:
+    client = upload_client
+    payload = body(size=4 if finished else 8)
+    payload["files"].append({"rel_path": "01定稿文件/说明.txt", "size": 1, "mtime": 1})
+    batch = create(client, payload)
+    assert chunk(client, batch, 0, b"AAAA").status_code == 200
+    if finished:
+        assert finish(client, batch).status_code == 200
+    assert client.post(f'/api/batches/{batch["id"]}/pause', headers=headers(batch)).status_code == 200
+    url = f'/api/batches/{batch["id"]}/resume'
+    request = {**payload, **(prefix(b"BBBB") if provide_proof else {})}
+    preview = client.post(url, json=request).json()
+    assert preview["differences"]["changed"] == ["单品/图片.JPG"]
+    assert file_path(client, batch).read_bytes() == b"AAAA"
+    stale = client.post(url, json={**request, "accept_changes": True, "confirmed_differences": {}}).json()
+    assert stale["differences"] == preview["differences"] and stale["upload_token"] is None
+    assert file_path(client, batch).read_bytes() == b"AAAA"
+    resumed = client.post(url, json={**request, "accept_changes": True, "confirmed_differences": preview["differences"]}).json()
+    assert resumed["files"][0]["bytes_received"] == 0
+    assert chunk(client, resumed, 0, b"BBBB").status_code == 200
+    expected = b"BBBB"
+    if not finished:
+        assert chunk(client, resumed, 1, b"2222").status_code == 200
+        expected += b"2222"
+    assert finish(client, resumed).json()["files"][0]["fingerprint"] == hashlib.sha256(expected).hexdigest()
+    assert file_path(client, batch).read_bytes() == expected

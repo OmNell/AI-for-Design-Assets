@@ -133,7 +133,19 @@ class BulkTagConfirmation(BaseModel):
     status: Literal["confirmed_value", "pending"]
 
 
+class DraftValue(BaseModel):
+    value: str
+    status: Literal["pending", "confirmed_value", "confirmed_unknown"] | None = None
+
+
+class RecoveryExpected(BaseModel):
+    round: int
+    fingerprint: str | None
+    fields: dict[str, DraftValue]
+
+
 class ProductPatch(BaseModel):
+    recovery_expected: RecoveryExpected | None = None
     model_config = ConfigDict(extra="forbid")
     tags: dict[str, str] = Field(default_factory=dict)
     free_text: str | None = None

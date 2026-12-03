@@ -413,6 +413,49 @@ it('离开页面时断网的标签可在同轮次恢复，服务端确认后清�
   expect(Object.keys(localStorage).filter(key => key.startsWith('review-draft:'))).toEqual([])
 })
 
+it.each([true, false])('恢复草稿逐个选择冲突字段并保留无冲突修改，本机优先 %s', async local => {
+  const state = review([product(2, '杯子')])
+  serve(state)
+  const base = fetch
+  let offline = true
+  vi.stubGlobal('fetch', (url: string, options?: RequestInit) => offline && options?.method === 'PATCH'
+    ? Promise.reject(new Error('断网')) : base(url, options))
+  mount(); await ready()
+  type(input('category'), '本机品类')
+  type(input('material'), '本机材质')
+  state.products[0].tags.material = tag('远程材质')
+  remount()
+  await until(() => !!button('恢复并保存草稿'))
+  expect(button('恢复并保存草稿').disabled).toBe(true)
+  expect(host.textContent).toContain('使用本机值：本机材质')
+  expect(host.textContent).toContain('保留服务器值：远程材质')
+  offline = false
+  const options = host.querySelectorAll<HTMLInputElement>('input[type="radio"]')
+  expect(options).toHaveLength(2)
+  act(() => options[local ? 1 : 0].click())
+  act(() => button('恢复并保存草稿').click())
+  await ready()
+  expect(state.products[0].tags.material.value).toBe(local ? '本机材质' : '远程材质')
+  expect(state.products[0].tags.category.value).toBe('本机品类')
+  expect(Object.keys(localStorage).filter(key => key.startsWith('review-draft:'))).toEqual([])
+})
+
+it('旧版草稿缺少原始版本时，必须选择要保留的冲突值', async () => {
+  const state = review([product(2, '杯子')])
+  serve(state)
+  const key = 'review-draft:1:1:1:2:f'
+  localStorage.setItem(key, JSON.stringify({ key, productId: 2, revision: '旧版', patch: { tags: { material: '木材' } } }))
+  mount()
+  await until(() => !!button('恢复并保存草稿'))
+  expect(button('恢复并保存草稿').disabled).toBe(true)
+  act(() => host.querySelector<HTMLInputElement>('input[type="radio"]')!.click())
+  act(() => button('恢复并保存草稿').click())
+  await ready()
+  expect(input('material').value).toBe('陶瓷')
+  expect(calls.filter(call => call.method === 'PATCH')).toEqual([])
+  expect(localStorage.getItem(key)).toBeNull()
+})
+
 it('草稿合并保留最新文字，界面预览把人工修改标成已改', () => {
   expect(mergePatch({ tags: { a: '1', b: '2' }, free_text: '旧' }, { tags: { a: '3' }, confirmations: { c: 'confirmed_unknown' } })).toEqual({ tags: { a: '3', b: '2' }, free_text: '旧', confirmations: { c: 'confirmed_unknown' }, resolve_flags: [] })
   const preview = applyPatch(product(1, '杯子', 'item', { tags: { category: tag('无法判断', { flag: 'uncertain' }), material: tag('陶瓷') }, flags: ['multi_object'] }),

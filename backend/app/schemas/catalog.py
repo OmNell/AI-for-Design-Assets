@@ -48,6 +48,7 @@ class FolderCount(BaseModel):
 class HistoryRow(BaseModel):
     id: int
     file_id: int
+    can_preview: bool
     old_rel_path: str
     new_rel_path: str
     reason: str

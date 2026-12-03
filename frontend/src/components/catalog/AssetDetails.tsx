@@ -53,7 +53,7 @@ export function ProductDetails({ id }: { id: number }) {
   </div>
 }
 
-export function FileDetails({ id, row, history }: { id: number; row?: FileRow; history?: string }) {
+export function FileDetails({ id, row, history, historyPreviewable }: { id: number; row?: FileRow; history?: string; historyPreviewable?: boolean }) {
   const available = useFeatureVisibility()
   const canDownload = available('catalog.download')
   const canPreview = available('catalog.preview')
@@ -63,7 +63,7 @@ export function FileDetails({ id, row, history }: { id: number; row?: FileRow; h
   if (!canDownload) return <div className="space-y-3">
     {row && <><h3 className="break-words font-semibold">{row.name}</h3><p className="text-xs text-slate-500">{row.rel_path} · {formatBytes(row.size)}</p></>}
     {history && <p className="break-words text-xs text-slate-500">{history}</p>}
-    {canPreview && (row?.is_image || !row) && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
+    {canPreview && (row?.is_image ?? historyPreviewable) && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
     <CopyLink url={row?.link_url ?? null} />
     <UnderConstruction>下载功能</UnderConstruction>
     <Dialog open={preview && canPreview} title="文件预览" onClose={() => setPreview(false)}>

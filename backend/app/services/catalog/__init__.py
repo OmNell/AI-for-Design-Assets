@@ -193,13 +193,16 @@ class CatalogService:
             counts = dict(session.execute(select(CatalogFile.category, func.count()).where(
                 CatalogFile.project_id == project.id, CatalogFile.status == "active").group_by(CatalogFile.category)).all())
             log_page = self._log_page(session, project.id)
-            history = session.scalars(select(HistoryVersion).where(HistoryVersion.project_id == project.id).order_by(HistoryVersion.id.desc()))
+            history = session.execute(select(HistoryVersion, CatalogFile.rel_path, CatalogFile.status)
+                .join(CatalogFile, CatalogFile.id == HistoryVersion.file_id)
+                .where(HistoryVersion.project_id == project.id).order_by(HistoryVersion.id.desc()))
             return ProjectDetail(project=self._row(session, project), folder_name=project.folder_name, code_source=project.code_source,
                 link_id=self.link_id(session, "project", project.id),
                 products_list=[self._brief(session, row, relations[row.id]) for row in products],
                 folders=[FolderCount(name=name, count=counts.get(name, 0)) for name in REQUIRED],
                 history=[HistoryRow(id=row.id, file_id=row.file_id, old_rel_path=row.old_rel_path, new_rel_path=row.new_rel_path,
-                                    reason=row.reason, created_at=row.created_at) for row in history],
+                                    can_preview=is_image(path) and status in ("active", "replaced", "voided") and not row.expected_missing,
+                                    reason=row.reason, created_at=row.created_at) for row, path, status in history],
                 logs=log_page.items, log_total=log_page.total, log_next_before_id=log_page.next_before_id)
 
     def files(self, project_id: int, category: str | None, login: LoginContext, host: str) -> list[FileRow]:

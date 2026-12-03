@@ -42,7 +42,7 @@ function serve(state: PreDescriptionData) {
 function mount() {
   act(() => root.render(<QueryClientProvider client={cache}><MemoryRouter initialEntries={['/batches/1/pre-descriptions']}>
     <Routes><Route path="/batches/:id/pre-descriptions" element={<PreDescriptionPage />} />
-      <Route path="/batches/:id" element={<p>已启动识别</p>} /></Routes>
+      <Route path="/batches/:id" element={<p>已启动识别</p>} /><Route path="/batches/:id/review" element={<p>已返回人工核对</p>} /></Routes>
   </MemoryRouter></QueryClientProvider>))
 }
 
@@ -65,6 +65,8 @@ function type(value: string) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.open = true } })
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.open = false } })
   cache = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement('div')
   document.body.append(host)
@@ -103,6 +105,35 @@ it('按主图分开保存，从未完成名单移除，并在刷新后用服务�
   act(() => button('确认全部描述并开始 AI').click())
   await until(() => host.textContent!.includes('已启动识别'))
   expect(writes.at(-1)?.url).toBe('/api/batches/1/confirm')
+})
+
+it.each(['返回人工核对', '识别这张图'])('执行%s前需处理其他主图的草稿，部分保存失败可重试', async action => {
+  const products = ['音箱', '茶具', '相框'].map((name, index) => ({
+    ...blank(index + 1, name, 'item'), state: 'ready' as const, description: '原有描述',
+  }))
+  const writes = serve({ batch_id: 1, status: '待核对', kind: 'ingest', folder_name: '项目', editable: true, products })
+  mount(); await until(() => !!text())
+  type('新音箱描述')
+  act(() => button('下一张').click())
+  type('字')
+  act(() => button('下一张').click())
+  const dialogButton = (name: string) => [...document.querySelectorAll('dialog button')].find(node => node.textContent === name) as HTMLButtonElement
+  act(() => button(action).click())
+  expect(document.querySelector('dialog')?.textContent).toContain('音箱、茶具')
+  act(() => dialogButton('留在本页').click())
+  expect(writes).toHaveLength(0)
+  act(() => button(action).click())
+  act(() => dialogButton('保存后继续').click())
+  await until(() => !!host.querySelector('[role=alert]'))
+  expect(writes.map(row => row.body?.description)).toEqual(['新音箱描述'])
+  expect(text().value).toBe('字')
+  type('新茶具描述')
+  act(() => button('下一张').click())
+  act(() => button(action).click())
+  act(() => dialogButton('保存后继续').click())
+  await until(() => host.textContent!.includes('已返回人工核对'))
+  expect(writes.filter(row => row.body).map(row => row.body?.description)).toEqual(['新音箱描述', '新茶具描述'])
+  expect(writes.filter(row => !row.body).map(row => row.url)).toEqual(action === '识别这张图' ? ['/api/batches/1/products/3/retry-ai'] : [])
 })
 
 it('主图指纹变化后显示待重新确认，可以主动为当前图复用原文', async () => {

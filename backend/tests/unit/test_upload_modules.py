@@ -9,7 +9,7 @@ from app.services.upload.fingerprint import fingerprint
 from app.config import DevUser, Settings
 from app.db.database import Database
 from app.db.models import Batch, Oplog
-from app.schemas.upload import CreateBatchRequest, ResumeRequest
+from app.schemas.upload import CreateBatchRequest, PrefixProof, ResumeRequest
 from app.services.auth.service import AuthService
 from app.services.nas import NasSessionExpired
 from app.services.nas.factory import create_session_pool
@@ -84,7 +84,9 @@ def test_idle_upload_releases_own_session_and_resumes_durably(database: Database
                 assert '上传中断' in list(session.scalars(select(Oplog.action)))
             _, token, _ = auth.login('one', 'fake', '本机')
             login = auth.context(token, '本机')
-            resumed = upload.resume(batch.id, ResumeRequest(folder_name=body.folder_name, files=body.files, acks=body.acks), login, '本机')
+            request = ResumeRequest(folder_name=body.folder_name, files=body.files, acks=body.acks,
+                                    prefixes={'单品/主图.jpg': PrefixProof(length=1, sha256=hashlib.sha256(b'X').hexdigest())})
+            resumed = upload.resume(batch.id, request, login, '本机')
             assert resumed.files[0].bytes_received == 1
             assert upload.complete(batch.id, batch.files[0].id, login, '本机').status == '已暂存'
         finally:

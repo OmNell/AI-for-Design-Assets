@@ -12,7 +12,7 @@ export interface ProductBrief {
 export interface ProjectDetail {
   project: ProjectRow; folder_name: string; products_list: ProductBrief[]
   folders: { name: string; count: number }[]
-  history: { id: number; file_id: number; old_rel_path: string; new_rel_path: string; reason: string; created_at: string }[]
+  history: { id: number; file_id: number; can_preview: boolean; old_rel_path: string; new_rel_path: string; reason: string; created_at: string }[]
   log_total?: number; log_next_before_id?: number | null
   logs: { id?: number; ts: string; user: string; action: string; result: string }[]
 }
