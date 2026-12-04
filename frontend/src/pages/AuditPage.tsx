@@ -40,6 +40,7 @@ export function AuditPage() {
   const [editingPath, setEditingPath] = useState(false)
   const [rejecting, setRejecting] = useState(false)
   const [comment, setComment] = useState('')
+  const [deleteCode, setDeleteCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [done, setDone] = useState('')
@@ -51,7 +52,7 @@ export function AuditPage() {
   const allProductsConfirmed = remainingProducts.length === 0
   // 服务端的暂存钉点只在首次加载和换批次时灌入本地，之后以本地编辑为准。
   const loaded = data ? `${data.review.batch.id}:${data.review.batch.round}:${data.stage}:${data.claimed_by_me}:${data.version}` : ''
-  useEffect(() => { setChecks({}); setRejecting(false); setComment(''); setEditingPath(false); if (data) setPins(data.pins.map(pin => ({ batch_product_id: pin.batch_product_id, x: pin.x, y: pin.y, text: pin.text }))) }, [loaded])
+  useEffect(() => { setChecks({}); setRejecting(false); setComment(''); setDeleteCode(''); setEditingPath(false); if (data) setPins(data.pins.map(pin => ({ batch_product_id: pin.batch_product_id, x: pin.x, y: pin.y, text: pin.text }))) }, [loaded])
   useEffect(() => { setSelectingAll(false) }, [loaded, reviewPaused, allProductsConfirmed])
   useEffect(() => { if (!allProductsConfirmed) setChecks({}) }, [allProductsConfirmed])
 
@@ -76,13 +77,16 @@ export function AuditPage() {
   const items = products.filter(product => product.kind === 'item')
   const mine = data.claimed_by_me
   const pathPaused = !!data.pauses?.path || !available('audit.destination_edit') || !!operation && !available('postop.move')
+  const immediateDelete = operation?.kind === 'void' && !!operation.params.immediate_delete
+  const confirmDelete = immediateDelete && stage === 'final'
+  const confirmLabel = operation?.purge?.confirm_label
   const passPaused = !!data.pauses?.pass || stage === 'final' && (operation
-    ? operation.kind === 'purge' && !available('postop.purge')
+    ? (operation.kind === 'purge' || immediateDelete) && !available('postop.purge')
     : !available('ingest.publish'))
   const checklist = Object.entries(data.checklist)
   const allChecked = checklist.every(([item]) => checks[item])
   const canSelectAll = !!stage && mine && !reviewPaused && !busy && allProductsConfirmed && !allChecked
-  const reviewScope = operation ? '本次审核覆盖本批次的变更清单。' : `本次审核覆盖本批次全部 ${products.length} 张主图及资料。`
+  const reviewScope = immediateDelete ? '本次申请包含立即物理删除，请核对删除清单、历史副本及操作原因。' : operation ? '本次审核覆盖本批次的变更清单。' : `本次审核覆盖本批次全部 ${products.length} 张主图及资料。`
   const pathBlocked = stage === 'final' && !path.effective && !data.operation
   const pinCounts = pins.reduce<Record<number, number>>((counts, pin) => ({ ...counts, [pin.batch_product_id]: (counts[pin.batch_product_id] ?? 0) + 1 }), {})
   const run = async (action: () => Promise<AuditData>, after?: (result: AuditData) => void) => {
@@ -199,10 +203,17 @@ export function AuditPage() {
               <input type="checkbox" checked={!!checks[item]} disabled={busy || !allProductsConfirmed}
                 onChange={event => setChecks(current => ({ ...current, [item]: event.target.checked }))} />{label}</label>)}</div>
             {pathBlocked && <p data-testid="path-blocked" className="mt-3 text-xs text-amber-900">{pathPaused ? '位置待定，核定位置后才能通过。' : path.company_in_tree ? '位置待定：请先点上方「修改」从目录树选择存放位置。' : '位置待定：等待管理员在对照表中录入该企业。'}</p>}
+            {confirmDelete && !passPaused && <label className="mt-3 block rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
+              输入编号 <strong>{confirmLabel}</strong> 确认终审通过后立即物理删除
+              <input className="field mt-2" value={deleteCode} disabled={busy} onChange={event => setDeleteCode(event.target.value)} autoComplete="off" />
+            </label>}
             {passPaused ? <UnderConstruction>已保留审核状态</UnderConstruction> :
-            <div className="mt-3 flex gap-3"><Button disabled={busy || !allProductsConfirmed || !allChecked || pathBlocked}
+            <div className="mt-3 flex gap-3"><Button disabled={busy || !allProductsConfirmed || !allChecked || pathBlocked || confirmDelete && (!confirmLabel || deleteCode.trim() !== confirmLabel)}
               title={!allProductsConfirmed ? '请逐张确认主图' : !allChecked ? '审核清单未全部勾选' : undefined}
-              onClick={() => void run(() => passAudit(id, data.version, checks), () => { setChecks({}); setDone(stage === 'final' ? '终审已通过，已安排入库。' : '初审已通过，批次进入「待终审」。') })}>整批通过</Button>
+              onClick={() => void run(() => passAudit(id, data.version, checks, confirmDelete ? deleteCode.trim() : undefined), () => {
+                setChecks({})
+                setDone(confirmDelete ? '终审已通过，物理删除已提交执行。' : stage === 'final' ? '终审已通过，已安排入库。' : '初审已通过，批次进入「待终审」。')
+              })}>{confirmDelete ? '终审通过并执行物理删除' : '整批通过'}</Button>
             </div>}</section>}
           </div>}</div>
       </div></div>

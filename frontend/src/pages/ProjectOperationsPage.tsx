@@ -61,7 +61,7 @@ export function ProjectOperationsPage() {
           : <div className="grid grid-cols-3 gap-3">{kinds.map(kind => <div key={kind} className="rounded-xl bg-slate-50 p-4">
             {kind === 'supplement' ? <Link className={linkClass} to={`/upload?project=${id}${replaceEnabled && target?.status === 'active' ? `&replace=${target.id}` : ''}`}>{replaceEnabled && target?.status === 'active' ? '替换主图' : operationLabels[kind]}</Link>
               : <Button primary={false} disabled={busy} onClick={() => void start(kind)}>{kind === 'purge' ? '申请物理删除' : operationLabels[kind]}</Button>}
-            <p className="mt-2 text-sm text-slate-600">{kind === 'supplement' ? replaceEnabled ? '可仅补资料，也可上传新商品或替换现有主图。' : '可补资料或上传新商品。' : summaries[kind]}</p>
+            <p className="mt-2 text-sm text-slate-600">{kind === 'supplement' ? replaceEnabled ? '可仅补资料，也可上传新商品或替换现有主图。' : '可补资料或上传新商品。' : kind === 'void' && final && available('postop.purge') ? '可选择普通作废，或一并申请审核通过后立即物理删除。' : summaries[kind]}</p>
           </div>)}</div>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     </div></Panel>

@@ -45,7 +45,7 @@ export interface OperationInput {
   project_name?: string
   products?: { id: number; name?: string; rename_file?: boolean }[] | RetagPlan[] | { id: number; existing_product_id: number | null }[]
   project?: boolean; product_ids?: number[]; file_ids?: number[]
-  reason?: string; confirm?: string; company_id?: number; won?: boolean
+  immediate_delete?: boolean; reason?: string; confirm?: string; company_id?: number; won?: boolean
   files?: { id: number; choice: 'replace' | 'keep_both' }[]
   relation_reviews?: Record<string, number[]>
   batch_set_items?: Record<string, number[]>
@@ -65,7 +65,7 @@ export interface PurgePreview {
   relationships?: string[]
 }
 export interface DraftPurgePreview {
-  project_code: string; confirm_label: string; eligible: boolean; earliest_allowed: string
+  project_code: string; confirm_label: string; eligible: boolean; earliest_allowed: string | null
   files: (Omit<PurgeFile, 'history'> & { historical?: boolean })[]
   products: { id: number; product_code: string }[]
   history: { file_id: number }[]
@@ -82,6 +82,7 @@ export interface OperationData extends FrozenOperation {
   conflicts: SupplementFile[]; blockers?: string[]; fields?: ReviewField[]; required_relation_reviews?: number[]
 }
 export interface OperationExecution extends Omit<PurgePreview, 'confirmation_code'> {
+  immediate_delete?: boolean
   status: string; step: number; step_name: string; error: string | null; can_resume: boolean
   confirmation_code: string | null
 }

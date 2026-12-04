@@ -106,20 +106,9 @@ def _target_scope(data: archive.Manifest, params: Row, status: str, *, historic_
     return selected_products, selected_files
 
 
-def _purge_preview(session: Session, data: archive.Manifest, params: Row, now: datetime) -> Row:
-    project = data["project"]
-    whole_project = params.get("project", False)
-    if not params.get("reason", "").strip():
-        raise _error("operation_reason_required", "请填写物理删除原因")
-    if whole_project and project.get("status") != "voided":
-        raise _error("purge_requires_void", "项目必须先作废才能物理删除")
-    if not whole_project and project.get("status", "active") != "active":
-        raise _error("purge_requires_void", "作废项目请提交整项目删除申请")
-    products, files = _target_scope(data, params, "voided")
-    if any(row["status"] != "voided" for row in [*products, *files]):
-        raise _error("purge_requires_void", "清单包含尚未作废的正式资产")
+def _purge_allowed_at(session: Session, assets: list[Row]) -> datetime:
     dates = []
-    for row in [*([project] if whole_project else []), *products, *files]:
+    for row in assets:
         if not row.get("voided_at"):
             raise _error("purge_void_time_missing", "部分资产没有可信的作废时间，无法物理删除")
         started = _utc(row["voided_at"])
@@ -133,7 +122,31 @@ def _purge_preview(session: Session, data: archive.Manifest, params: Row, now: d
         raise _error("purge_void_time_missing", "没有可核对的作废资产")
     runtime = session.scalar(select(Setting).where(Setting.key == "system_runtime"))
     cooling_days = runtime.value["cooling_days"] if runtime else COOLING_PERIOD.days
-    earliest = max(dates) + timedelta(days=max(COOLING_PERIOD.days, cooling_days))
+    return max(dates) + timedelta(days=max(COOLING_PERIOD.days, cooling_days))
+
+
+def _purge_preview(session: Session, data: archive.Manifest, params: Row, now: datetime, *, immediate: bool) -> Row:
+    project = data["project"]
+    whole_project = params.get("project", False)
+    if not params.get("reason", "").strip():
+        raise _error("operation_reason_required", "请填写物理删除原因")
+    if immediate:
+        if project.get("status", "active") != "active":
+            raise _error("operation_project_state", "只能在活动项目的本次作废申请中选择立即删除")
+        products, files = _target_scope(data, params, "active", historic_void=True)
+        if any(row["status"] != "active" for row in products) or any(row["status"] not in {"active", "replaced"} for row in files):
+            raise _error("operation_scope_state", "范围内含此前已作废的资产，请单独按冷静期规则申请删除")
+        earliest = None
+    else:
+        if whole_project and project.get("status") != "voided":
+            raise _error("purge_requires_void", "项目必须先作废才能物理删除")
+        if not whole_project and project.get("status", "active") != "active":
+            raise _error("purge_requires_void", "作废项目请提交整项目删除申请")
+        products, files = _target_scope(data, params, "voided")
+        if any(row["status"] != "voided" for row in [*products, *files]):
+            raise _error("purge_requires_void", "清单包含尚未作废的正式资产")
+        earliest = _purge_allowed_at(session, [*([project] if whole_project else []), *products, *files])
+    cooling = earliest is not None and now < earliest
     paths = physical_paths(data)
     file_ids = {row["id"] for row in files}
     project_path = _path(project["current_path"])
@@ -152,15 +165,16 @@ def _purge_preview(session: Session, data: archive.Manifest, params: Row, now: d
         "history": [row for row in data["history"] if row["file_id"] in file_ids],
         "relations": [row for row in data["relations"]
                       if row["set_product_id"] in product_ids or row["item_product_id"] in product_ids],
-        "earliest_allowed": archive.utc_text(earliest), "in_cooling": now < earliest, "eligible": now >= earliest,
+        "earliest_allowed": archive.utc_text(earliest) if earliest else None, "in_cooling": cooling, "eligible": not cooling,
+        "immediate_delete": immediate,
         "link_status": "deleted",
     }
 
 
-def purge_preview(session: Session, project: Project, params: Row, now: datetime | None = None) -> Row:
+def purge_preview(session: Session, project: Project, params: Row, now: datetime | None = None, *, immediate: bool = False) -> Row:
     before = _physical_baseline(session, project.id, archive.from_catalog(session, project))
     before["project"]["status"] = project.status
-    return _historic_purge(session, project.id, _purge_preview(session, before, params, _utc(now) or utcnow()))
+    return _historic_purge(session, project.id, _purge_preview(session, before, params, _utc(now) or utcnow(), immediate=immediate))
 
 
 def _frozen(session: Session, batch: Batch, snapshot: ReviewSnapshot) -> tuple[archive.Manifest, Row]:
@@ -354,8 +368,10 @@ class _ManifestChange:
         if self.project.get("status", "active") != (expected if whole_project else "active"):
             raise _error("operation_project_state", "项目当前状态不允许该操作")
         selected_products, selected_files = _target_scope(self.data, params, expected, historic_void=kind == "void")
-        if kind == "purge":
-            preview = _historic_purge(self.session, self.project["id"], _purge_preview(self.session, self.before, params, self.now))
+        immediate = kind == "void" and params.get("immediate_delete", False)
+        if kind == "purge" or immediate:
+            preview = _historic_purge(self.session, self.project["id"],
+                                     _purge_preview(self.session, self.before, params, self.now, immediate=immediate))
             if preview["in_cooling"]:
                 raise _error("purge_cooling", "距离最近一次有效作废尚未满 30 天", preview)
             if params.get("confirm") != preview["confirm_label"]:
@@ -376,7 +392,7 @@ class _ManifestChange:
         if kind == "void":
             for file in selected_files:
                 file["void_prior_status"] = file["status"]
-                if not whole_project:
+                if not whole_project and not immediate:
                     self.history(file, "voided", owners.get(file["id"]))
             for row in [*selected_products, *selected_files, *([self.project] if whole_project else [])]:
                 row.update(status="voided", voided_at=self.stamp, void_reason=reason, void_batch_id=self.batch.id)
@@ -387,7 +403,7 @@ class _ManifestChange:
                 void_sources = {row["file_id"]: row["old_rel_path"] for row in self.data["history"] if row["reason"] == "voided"}
                 for file in selected_files:
                     file["physical_rel_path"] = void_sources.get(file["id"], file["rel_path"])
-        else:
+        if kind == "purge" or immediate:
             for row in [*selected_products, *selected_files, *([self.project] if whole_project else [])]:
                 row.update(status="deleted", deleted_at=self.stamp, delete_reason=reason)
             for history in self.data["history"]:
@@ -398,14 +414,14 @@ class _ManifestChange:
             set_id, item_id = relation["set_product_id"], relation["item_product_id"]
             if not ({set_id, item_id} & selected_ids):
                 continue
-            if kind == "void" and relation["status"] == "active":
+            if kind == "void" and not immediate and relation["status"] == "active":
                 relation.update(status="inactive", inactive_reason="project_void" if whole_project else
                                 ("item_void" if item_id in selected_ids else "set_void"),
                                 relation_version=relation["relation_version"] + 1)
             elif kind == "restore" and relation["inactive_reason"] in AUTOMATIC_DEACTIVATION:
                 if all(self.products[key]["status"] == "active" for key in (set_id, item_id)):
                     relation.update(status="active", inactive_reason=None, relation_version=relation["relation_version"] + 1)
-            elif kind == "purge" and relation["inactive_reason"] != "purged":
+            elif (kind == "purge" or immediate) and relation["inactive_reason"] != "purged":
                 relation.update(status="inactive", inactive_reason="purged", relation_version=relation["relation_version"] + 1)
 
     def supplement(self, params: Row) -> None:
@@ -672,7 +688,7 @@ def _prepared(session: Session, batch: Batch, snapshot: ReviewSnapshot, target_p
         handlers = {"rename": change.rename, "retag": change.retag, "supplement": change.supplement}
         if batch.kind != "move":
             handlers[batch.kind](params)
-    if batch.kind == "purge":
+    if batch.kind == "purge" or batch.kind == "void" and params.get("immediate_delete"):
         freeze = snapshot.content["operation"].get("purge")
         if reviewed and (not freeze or freeze["files"] != change.purge):
             raise _error("purge_whitelist_changed", "执行前的实际删除清单与已审批的清单不一致")

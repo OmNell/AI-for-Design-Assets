@@ -12,8 +12,8 @@ export function operationFeatures(kind: OperationKind, wholeProject = false): st
 
 export function draftFeatures(kind: OperationKind, input: OperationInput): string[] {
   if (kind === 'void') {
-    if (input.project) return ['postop.void_project']
-    return input.product_ids?.length || input.file_ids?.length ? ['postop.void_item'] : []
+    const scope = input.project ? ['postop.void_project'] : input.product_ids?.length || input.file_ids?.length ? ['postop.void_item'] : []
+    return input.immediate_delete ? [...scope, 'postop.purge'] : scope
   }
   if (kind === 'rename') return [
     ...(input.project_name ? ['postop.rename_project'] : []),

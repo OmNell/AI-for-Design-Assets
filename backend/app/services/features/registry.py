@@ -55,7 +55,7 @@ FEATURES: dict[str, Feature] = {
     "postop.void_item": Feature("postop.void_item", "作废商品或文件", 12, "按申请对象和范围匹配。各操作继续强制双审，作废套装继续按现有规则处理关系。"),
     "postop.void_project": Feature("postop.void_project", "作废整项目", 12, "按申请对象和范围匹配。各操作继续强制双审，作废套装继续按现有规则处理关系。"),
     "postop.restore": Feature("postop.restore", "恢复作废资产", 12, "按申请对象和范围匹配。各操作继续强制双审，作废套装继续按现有规则处理关系。"),
-    "postop.purge": Feature("postop.purge", "物理删除", 12, "暂停新申请、终审通过及开始执行。运行中的任务在下一次允许停下的删除检查点暂停。"),
+    "postop.purge": Feature("postop.purge", "物理删除", 12, "同时控制普通物理删除及作废时申请的立即物理删除。暂停后拦截新申请和终审执行，正在删除的任务在检查点暂停。"),
     "ops.inspection_schedule": Feature("ops.inspection_schedule", "自动巡检", 13, "自动与手动分别控制，单项目和批量修复使用同一开关。历史报告和异常查看继续按原角色授权。"),
     "ops.inspection_manual": Feature("ops.inspection_manual", "手动巡检", 13, "自动与手动分别控制，单项目和批量修复使用同一开关。历史报告和异常查看继续按原角色授权。"),
     "ops.findings_ack": Feature("ops.findings_ack", "确认巡检异常", 13, "自动与手动分别控制，单项目和批量修复使用同一开关。历史报告和异常查看继续按原角色授权。"),

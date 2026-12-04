@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.db.models import BackupRecord, Batch, ExpectedDeletion, Job, PostopPlan, ReviewSnapshot
 
 from . import BUSINESS, operation_keys
-from .jobs import job_features, job_rules
+from .jobs import batch_deletion_keys, deletion_batches, job_features, job_rules
 
 BACKUP_TASK_KEYS = {"ops.backup_schedule", "ops.backup_manual", "ops.backup_on_publication"}
 
@@ -33,15 +33,14 @@ def impact_counts(session: Session) -> tuple[Counter, Counter, Counter]:
                 keys.add("audit.destination_edit")
             if batch.kind == "ingest":
                 keys.add("ingest.publish")
-            if batch.kind == "purge":
-                keys.add("postop.purge")
+            keys.update(batch_deletion_keys(batch))
         if batch.kind != "ingest" and batch.status in ("已暂存", "待核对", "已驳回"):
             keys.update(operation_keys(batch.kind, batch.payload.get("operation", {})))
         batches.update(keys)
     return waiting, running, batches
 
 
-def deletion_scope(session: Session) -> list[dict]:
+def deletion_scope(session: Session, key: str) -> list[dict]:
     completed = (select(ExpectedDeletion.batch_id, func.count().label("files"))
                  .where(ExpectedDeletion.completed_at.is_not(None))
                  .group_by(ExpectedDeletion.batch_id).subquery())
@@ -53,7 +52,7 @@ def deletion_scope(session: Session) -> list[dict]:
         .outerjoin(ReviewSnapshot, and_(ReviewSnapshot.batch_id == Batch.id, ReviewSnapshot.round == Batch.round,
             ReviewSnapshot.digest == Batch.review_snapshot_hash, Batch.status.in_(("待初审", "待终审"))))
         .outerjoin(completed, completed.c.batch_id == Batch.id)
-        .where(Batch.kind == "purge", Batch.lock_active.is_(True)).order_by(Batch.id))
+        .where(deletion_batches(key), Batch.lock_active.is_(True)).order_by(Batch.id))
     return [{"batch_no": number, "status": status, "completed_files": done,
              "remaining_files": max(0, files - done) if files is not None else None}
             for number, status, files, done in session.execute(query)]

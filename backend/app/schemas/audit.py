@@ -175,6 +175,7 @@ class PathRequest(BaseModel):
 class PassRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     checklist: dict[str, StrictBool]
+    confirm: str | None = Field(default=None, max_length=200)
 
 
 class ProductConfirmationRequest(BaseModel):

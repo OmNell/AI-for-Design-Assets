@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { AuditPage } from './AuditPage'
 import { QueuePage, formatWaiting } from './QueuePage'
 import { OperationPage } from './OperationPage'
+import { OperationExecution } from '../components/ops/OperationExecution'
 import { CompanyMapPage } from './CompanyMapPage'
 import { HomePage } from './HomePage'
 import { ReviewPage } from './ReviewPage'
@@ -477,4 +478,78 @@ it('等待正式向量时显示入库异常，终审继续后显示已入库', a
   await until(() => host.textContent!.includes('正式向量 3 / 3'))
   expect(host.textContent).toContain('已入库')
   expect(button('继续入库')).toBeUndefined()
+})
+
+const immediateProject = { id: 1, project_code: 'P123', company_name: '企业', project_name: '样品', status: 'active', won: true }
+const immediatePurge = {
+  project_code: 'P123', confirm_label: 'P123', eligible: true, earliest_allowed: null,
+  files: [{ file_id: 32, path: '资料/样品.jpg', size: 120, fingerprint: 'f'.repeat(64) }],
+  products: [], relations: [], history: [],
+}
+const immediateDraft = { kind: 'void' as const, before: { project: immediateProject, files: [], products: [] },
+  params: { project: true, reason: '样品撤销', immediate_delete: true }, purge: immediatePurge }
+
+it('作废默认保留文件，选择立即删除后需预览清单并输入编号才能送审', async () => {
+  login(['final_reviewer'])
+  const original = { batch_id: 1, project_id: 1, kind: 'void', status: '待核对', editable: true,
+    before: immediateDraft.before, params: {}, conflicts: [] }
+  serve((url, method) => {
+    if (url.endsWith('/products') || url.endsWith('/submit')) return reviewData('待初审')
+    if (url.endsWith('/preview') || method === 'PUT') return { ...original, ...immediateDraft }
+    return original
+  })
+  mount(<Routes><Route path="/batches/:id/operation" element={<OperationPage />} />
+    <Route path="/batches/:id" element={<p>已提交</p>} /></Routes>, '/batches/1/operation')
+  await until(() => !!button('保存草稿并预览'))
+  const modes = host.querySelectorAll<HTMLInputElement>('input[name="void-mode"]')
+  expect(modes[0].checked).toBe(true)
+  act(() => modes[1].click())
+  act(() => host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
+  type(host.querySelector('textarea')!, '样品撤销')
+  act(() => button('保存草稿并预览').click())
+  await until(() => !!button('提交初审'))
+  expect(calls.find(call => call.method === 'PUT')?.body).toMatchObject({ params: immediateDraft.params })
+  expect(host.textContent).toContain('资料/样品.jpg')
+  expect(button('提交初审').disabled).toBe(true)
+  type(host.querySelector<HTMLInputElement>('input[autocomplete="off"]')!, 'P123')
+  act(() => button('提交初审').click())
+  await until(() => host.textContent!.includes('已提交'))
+  expect(calls.at(-1)?.body).toMatchObject({ params: { ...immediateDraft.params, confirm: 'P123' } })
+})
+
+it('终审通过立即删除时，审核清单全选后仍须输入冻结清单的确认编号', async () => {
+  login(['final_reviewer'])
+  const final = auditData({ stage: 'final', review: reviewData('待终审', { products: [] }), operation: immediateDraft })
+  serve(() => final)
+  audit()
+  await until(() => !!button('终审通过并执行物理删除'))
+  expect(host.textContent).toContain('变更前后对比 · 作废并立即物理删除')
+  expect(host.textContent).toContain('资料/样品.jpg')
+  for (const check of host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] input[type="checkbox"]')) {
+    act(() => check.click())
+  }
+  expect(button('终审通过并执行物理删除').disabled).toBe(true)
+  const number = host.querySelector<HTMLInputElement>('[data-testid="audit-info"] input[autocomplete="off"]')!
+  type(number, '错误')
+  expect(button('终审通过并执行物理删除').disabled).toBe(true)
+  type(number, 'P123')
+  act(() => button('终审通过并执行物理删除').click())
+  await until(() => calls.some(item => item.url.endsWith('/pass')))
+  expect(calls.at(-1)?.body).toMatchObject({ confirm: 'P123' })
+})
+
+it('立即删除中断时显示原清单，终审人重新核对编号后可继续执行', async () => {
+  login(['final_reviewer'])
+  const state = { status: '入库异常', step: 2, step_name: '删除文件', error: '连接中断', can_resume: true,
+    immediate_delete: true, confirmation_code: 'P123', purge_files: immediatePurge.files }
+  serve((_url, method) => method === 'POST' ? { ...state, status: '入库中', can_resume: false, error: null } : state)
+  mount(<OperationExecution batchId={1} kind="void" projectId={1} />, '/batches/1')
+  await until(() => !!button('确认执行物理删除'))
+  expect(button('从检查点继续执行')).toBeUndefined()
+  expect(button('确认执行物理删除').disabled).toBe(true)
+  expect(host.textContent).toContain('资料/样品.jpg')
+  type(host.querySelector<HTMLInputElement>('input')!, 'P123')
+  act(() => button('确认执行物理删除').click())
+  await until(() => calls.some(call => call.url === '/api/operations/1/execute'))
+  expect(calls.at(-1)?.body).toEqual({ confirm_code: 'P123' })
 })

@@ -1,7 +1,7 @@
 """入库后操作请求和审核前预览。"""
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 LightKind = Literal["rename", "retag", "void", "restore", "move", "purge", "archive_repair"]
 OperationKind = Literal["supplement", "rename", "retag", "void", "restore", "move", "purge", "archive_repair"]
@@ -45,6 +45,10 @@ class TargetParams(OperationModel):
     file_ids: list[int] = Field(default_factory=list, max_length=2000)
     reason: str = Field(min_length=1, max_length=500)
     confirm: str | None = Field(default=None, max_length=200)
+
+
+class VoidParams(TargetParams):
+    immediate_delete: StrictBool = False
 
 
 class MoveParams(OperationModel):

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Batch, BatchFile, CatalogFile, CompanyIndustryMap, Product, Project, ReviewSnapshot, User, utcnow
 from app.errors import AppError
 from app.schemas.postops import (LightKind, MoveParams, OperationBody, OperationFile, OperationKind, OperationResponse,
-                                 ProjectOperations, RenameParams, RetagParams, SupplementParams, TargetParams, OperationModel)
+                                 ProjectOperations, RenameParams, RetagParams, SupplementParams, TargetParams, VoidParams, OperationModel)
 from app.schemas.review import ReviewResponse
 from app.schemas.upload import PrecheckRequest, PrecheckResponse
 from app.services import archive
@@ -28,7 +28,7 @@ from .supplement import active_batch_id, catalog_files, project_for_supplement
 
 DRAFT = "待核对"
 LIGHT_KINDS = {"rename", "retag", "void", "restore", "move", "purge", "archive_repair"}
-PARAMS = {"rename": RenameParams, "retag": RetagParams, "move": MoveParams, "void": TargetParams,
+PARAMS = {"rename": RenameParams, "retag": RetagParams, "move": MoveParams, "void": VoidParams,
           "restore": TargetParams, "purge": TargetParams, "supplement": SupplementParams, "archive_repair": OperationModel}
 
 
@@ -105,6 +105,8 @@ class DraftService:
     def _review_permission(self, project: Project, batch: Batch, user: User, params: dict) -> None:
         if batch.kind not in self._kinds(project, user):
             raise AppError("forbidden", "当前账号不能发起此项目操作", 403)
+        if batch.kind == "void" and params.get("immediate_delete") and "final_reviewer" not in user.roles:
+            raise AppError("forbidden", "只有终审角色可以申请物理删除", 403)
         if batch.kind == "void" and params.get("project") and "final_reviewer" not in user.roles:
             raise AppError("forbidden", "只有终审角色可以发起整项目作废", 403)
 
@@ -224,9 +226,10 @@ class DraftService:
             required = self._required_relations(session, batch, operation["before"])
         purge = operation.get("purge")
         after = operation.get("after", {})
-        if preview and batch.kind == "purge" and params and purge is None:
-            purge = purge_preview(session, project, params)
-        if preview and batch.kind in LIGHT_KINDS - {"purge"} and params and "after" not in operation:
+        immediate = batch.kind == "void" and params.get("immediate_delete", False)
+        if preview and (batch.kind == "purge" or immediate) and params and purge is None:
+            purge = purge_preview(session, project, params, immediate=immediate)
+        if preview and not purge and batch.kind in LIGHT_KINDS and params and "after" not in operation:
             content = {"submitted_by": user.id, "operation": operation, "files": []}
             after = self._difference(prevalidate(session, batch, content))
         return OperationResponse(id=batch.id, batch_id=batch.id, project_id=project.id, kind=batch.kind,
@@ -311,11 +314,12 @@ class DraftService:
             params = self._parse(batch.kind, body.params or self._changes(batch), strict=True)
             self._validate_light(session, batch, project, user, params)
             operation = self._freeze(session, project, params)
-            if batch.kind == "purge":
-                operation["purge"] = purge_preview(session, project, params)
+            immediate = batch.kind == "void" and params.get("immediate_delete", False)
+            if batch.kind == "purge" or immediate:
+                operation["purge"] = purge_preview(session, project, params, immediate=immediate)
                 if not operation["purge"]["eligible"] or params.get("confirm") != operation["purge"]["confirm_label"]:
-                    raise AppError("purge_confirmation_required", "删除清单须满足冷静期并准确输入确认编号", 409,
-                                   operation["purge"])
+                    message = "请核对立即删除清单并准确输入确认编号" if immediate else "删除清单须满足冷静期并准确输入确认编号"
+                    raise AppError("purge_confirmation_required", message, 409, operation["purge"])
             view = self.review._response(session, batch, user)
             view.batch.round += int(batch.status == REJECTED)
             view.batch.status, view.batch.editable = SUBMITTED, False

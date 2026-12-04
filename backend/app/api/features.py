@@ -12,6 +12,7 @@ from app.db.models import BackupRecord, Oplog, Setting
 from app import __version__
 from app.services.auth.service import AuthService, COOKIE_NAME, LoginContext
 from app.services.features import KEY
+from app.services.features.jobs import DELETION_FEATURES
 from app.services.features.impact import BACKUP_TASK_KEYS, backup_task_scope, deletion_scope, impact_counts
 from app.services.features.registry import FEATURES
 from app.services.maintenance.settings import PUBLICATION_BACKUP_PENDING
@@ -128,8 +129,8 @@ def preview(body: ProposedChanges, request: Request, login: Login) -> list[Previ
             if row.enabled == before.get(row.key, True) and row.blocked_by == auth.features.blocker(before, row.key):
                 continue
             item = PreviewRow(**row.model_dump())
-            if row.key == "postop.purge":
-                item.deletions = [DeletionImpact(**scope) for scope in deletion_scope(session)]
+            if row.key in DELETION_FEATURES:
+                item.deletions = [DeletionImpact(**scope) for scope in deletion_scope(session, row.key)]
             if row.key in BACKUP_TASK_KEYS:
                 item.backup = BackupImpact(**backup_task_scope(session, row.key))
                 if row.key == "ops.backup_schedule":

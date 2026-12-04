@@ -41,7 +41,7 @@ export function OperationDiff({ operation }: { operation: FrozenOperation }) {
   const rows = Object.entries(after ?? {}).flatMap(([group, changes]) => Object.entries(changes ?? {}).map(([id, change]) => ({ group, id, ...change })))
   const codes = new Map(before.products.map(row => [row.id, row.product_code]))
   return <Panel><div className="space-y-4">
-    <div><h2 className="text-xl font-semibold">变更前后对比 · {operationLabels[operation.kind]}</h2>
+    <div><h2 className="text-xl font-semibold">变更前后对比 · {operation.kind === 'void' && params.immediate_delete ? '作废并立即物理删除' : operationLabels[operation.kind]}</h2>
       {params.reason && <p className="mt-2 whitespace-pre-wrap break-all text-sm text-slate-700">操作原因　{params.reason}</p>}</div>
     {!!rows.length && <div className="max-h-[30rem] overflow-auto"><table className="w-full table-fixed text-left text-sm">
       <thead className="sticky top-0 bg-white"><tr><th className="w-1/5 p-2">变更项</th><th className="w-2/5 p-2">当前版本</th><th className="w-2/5 p-2">拟发布版本</th></tr></thead>

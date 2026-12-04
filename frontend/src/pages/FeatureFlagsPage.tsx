@@ -154,7 +154,7 @@ export function FeatureFlagsPage() {
     })}</div>
     <Panel className="space-y-2 text-sm text-slate-600">
       <h2 className="font-semibold text-slate-900">常驻与部署能力</h2>
-      <p>健康检查、退出登录、已有批次状态、受控续传、审计记录和开关恢复始终保留。双审、完整指纹、必要向量和删除冷静期继续执行原校验。</p>
+      <p>健康检查、退出登录、已有批次状态、受控续传、审计记录和开关恢复始终保留。普通物理删除遵守冷静期。随作废申请立即删除须通过双审并核对文件指纹。</p>
       <p>工作台 {data.version}{data.read_only_recovery ? ' · 只读恢复模式' : ''}。Windows 安装、升级和离线还原通过部署工具执行。</p>
     </Panel>
     <Panel className="space-y-3">

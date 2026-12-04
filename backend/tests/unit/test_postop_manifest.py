@@ -137,6 +137,19 @@ def test_purge_bans_active_and_freezes_exact_cooldown_and_historical_copies(init
         assert session.get(CatalogFile, 102).status == "active"
 
 
+def test_project_immediate_deletion_cannot_include_assets_voided_by_an_earlier_request(initial):
+    with initial.session() as session:
+        change(session, "void", {"product_ids": [110], "reason": "普通作废"}, STAMP)
+        project = session.get(Project, 100)
+        for scope in ({"project": True}, {"product_ids": [110]}):
+            with pytest.raises(AppError) as rejected:
+                manifest.purge_preview(session, project, {**scope, "reason": "立即删除"}, STAMP, immediate=True)
+            assert rejected.value.code == "operation_scope_state"
+        allowed = manifest.purge_preview(session, project, {"file_ids": [103], "reason": "立即删除"}, STAMP, immediate=True)
+        assert allowed["eligible"] and {row["file_id"] for row in allowed["files"]} == {103}
+        assert session.get(Product, 110).status == "voided"
+
+
 def test_replacement_retains_original_product_identity_and_old_image_link(initial):
     file = {"id": 301, "rel_path": "单品/单品一.jpg", "size": 7, "mtime": 1,
             "fingerprint": NEW_SHA, "fingerprint_kind": "full", "conflict_choice": "replace"}

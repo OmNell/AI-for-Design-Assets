@@ -1,13 +1,16 @@
 """LocalFs 上核对工作台公开版本、向量门禁和受控删除。"""
+from contextlib import contextmanager
 from datetime import timedelta
 from threading import Event
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import Batch, CatalogFile, EmbeddingIndex, ExpectedDeletion, HistoryVersion, Link, PostopPlan, Product, ProductEmbedding, ProductEmbeddingHistory, Project, utcnow
+from app.db.models import Batch, CatalogFile, EmbeddingIndex, ExpectedDeletion, HistoryVersion, Link, PostopPlan, Product, ProductEmbedding, ProductEmbeddingHistory, Project, Setting, utcnow
 from app.services import archive
 from app.services.ai.client import AiCallError, FakeAiClient
+from app.services.features import KEY
 from app.services.jobs import JobFailure
 from app.services.nas import LocalFs, Region
 from app.services.nas.factory import create_paths
@@ -166,6 +169,9 @@ def test_purge_requires_cooling_and_two_confirmations_and_removes_approved_copie
         rejected = flow.call(actor, "POST", f"/api/batches/{draft}/operation/submit",
                              {"params": {**params, "confirm": product.product_code}})
         assert rejected.status_code == 409
+        bypass = flow.call(actor, "POST", f"/api/batches/{draft}/operation/submit",
+                           {"params": {**params, "confirm": product.product_code, "immediate_delete": True}})
+        assert bypass.status_code in (409, 422)
         with app.state.database.session() as session:
             # 仅测试时钟推进，不修改同一批生产资产。
             for row in (session.get(Product, product.id), session.get(CatalogFile, product.file_id)):
@@ -217,6 +223,143 @@ def test_purge_requires_cooling_and_two_confirmations_and_removes_approved_copie
             assert all(not fs.exists(paths.join(Region.FORMAL, r.path)) for r in records)
             assert fs.exists(paths.join(Region.FORMAL, current.current_path, "01定稿文件/保留.ai"))
             assert archive.verify(session, current, fs, paths.join(Region.FORMAL, current.current_path)) == []
+
+
+@contextmanager
+def paused_feature(app, feature):
+    with app.state.database.session() as session:
+        setting = Setting(key=KEY, value={"revision": 1, "flags": {feature: False}}, encrypted=False)
+        session.add(setting)
+        session.flush()
+        identifier = setting.id
+    try:
+        yield
+    finally:
+        with app.state.database.session() as session:
+            session.delete(session.get(Setting, identifier))
+
+
+def test_immediate_product_delete_freezes_scope_and_resumes_after_interruption(settings, tmp_path, monkeypatch):
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        flow, project, product, link = initialized(client, ["单品/杯.jpg", "01定稿文件/保留.ai"])
+        # 已发布的前一版与当前版本都持有主图，两个副本应列入同一份审核清单。
+        edit = {"products": [{"id": product.id, "name": "新杯"}]}
+        prior = create(flow, project, "retag", edit)
+        submit(flow, prior, edit)
+        approve(flow)
+        assert app.state.jobs.wait_idle(8)
+        assert state(flow, prior)["status"] == "已入库"
+
+        params = {"product_ids": [product.id], "reason": "撤销授权", "immediate_delete": True}
+        batch = create(flow, project, "void", params)
+        base = f"/api/batches/{batch}/operation"
+        preview = flow.call("one", "GET", base + "/preview")
+        assert preview.status_code == 200, preview.text
+        purge = preview.json()["purge"]
+        assert purge["eligible"] and purge["confirm_label"] == product.product_code
+        files = purge["files"]
+        assert len(files) == 2 and {f["historical"] for f in files} == {False, True}
+        assert {f["file_id"] for f in files} == {product.file_id}
+        assert flow.call("one", "POST", base + "/submit", {"params": params}).status_code in (409, 422)
+        submit(flow, batch, {**params, "confirm": product.product_code})
+        first = flow.audit("first", "claim").json()
+        assert first["operation"]["params"]["immediate_delete"] is True
+        assert first["operation"]["purge"]["files"] == files
+        assert flow.audit("first", "pass", ALL).status_code == 200
+        claimed = flow.audit("final", "claim").json()
+        assert claimed["operation"]["purge"]["files"] == files
+        flow.confirm_products("final", claimed)
+        assert flow.audit("final", "pass", {**ALL, "confirm": "其他商品"}).status_code in (409, 422)
+        assert flow.audit("final", "pass", ALL).status_code in (409, 422)
+        assert flow.call("other", "GET", "/l/" + link).json()["status"] == "active"
+
+        for flag in ("postop.void_item", "postop.purge"):
+            with paused_feature(app, flag):
+                blocked = flow.audit("final", "pass", {**ALL, "confirm": product.product_code})
+                assert blocked.status_code == 403 and blocked.json()["code"] == "feature_disabled"
+        with app.state.database.session() as session:
+            assert session.scalar(select(ExpectedDeletion.id).where(ExpectedDeletion.batch_id == batch)) is None
+
+        delete = LocalFs.delete
+
+        def interrupted(fs, path, recursive=False):
+            delete(fs, path, recursive=recursive)
+            if "/删除-" in path:
+                raise JobFailure("模拟删除第一份副本后中断", retryable=False)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(LocalFs, "delete", interrupted)
+            approved = flow.audit("final", "pass", {**ALL, "confirm": product.product_code})
+            assert approved.status_code == 200, approved.text
+            assert app.state.jobs.wait_idle(8)
+        progress = state(flow, batch)
+        assert progress["status"] == "入库异常" and progress["can_resume"]
+        assert progress["confirmation_code"] == product.product_code
+        resume = f"/api/operations/{batch}/execute"
+        confirmation = {"confirm_code": product.product_code}
+        assert flow.call("first", "POST", resume, confirmation).status_code == 403
+        assert flow.call("final", "POST", resume, {}).status_code == 422
+        with paused_feature(app, "postop.purge"):
+            assert flow.call("final", "POST", resume, confirmation).status_code == 403
+        resumed = flow.call("final", "POST", resume, confirmation)
+        assert resumed.status_code == 200, resumed.text
+        assert app.state.jobs.wait_idle(8)
+        assert state(flow, batch)["status"] == "已入库"
+        deleted = flow.call("other", "GET", "/l/" + link).json()
+        assert deleted["status"] == "deleted" and deleted["delete_reason"] == params["reason"]
+        with app.state.database.session() as session:
+            records = list(session.scalars(select(ExpectedDeletion).where(ExpectedDeletion.batch_id == batch)))
+            assert {row.path for row in records} == {f["path"] for f in files}
+            assert all(row.completed_at for row in records)
+            fs = app.state.auth.pool.system()
+            paths = create_paths(settings)
+            assert all(not fs.exists(paths.join(Region.FORMAL, row.path)) for row in records)
+            current = session.get(Project, project.id)
+            assert current.status == "active"
+            assert fs.exists(paths.join(Region.FORMAL, current.current_path, "01定稿文件/保留.ai"))
+            assert archive.verify(session, current, fs, paths.join(Region.FORMAL, current.current_path)) == []
+
+
+@pytest.mark.parametrize("whole_project", [False, True], ids=["file", "whole-project"])
+def test_immediate_void_removes_approved_file_or_project_on_final_pass(settings, tmp_path, whole_project):
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        flow, project, product, link = initialized(client, ["单品/杯.jpg", "01定稿文件/设计.ai"])
+        with app.state.database.session() as session:
+            file_id = session.scalar(select(CatalogFile.id).where(
+                CatalogFile.project_id == project.id, CatalogFile.rel_path == "01定稿文件/设计.ai"))
+        target = {"project": True} if whole_project else {"file_ids": [file_id]}
+        params = {**target, "immediate_delete": True, "reason": "申请立即删除"}
+        endpoint = f"/api/projects/{project.id}/ops/void"
+        flow.roles("one", ["uploader"])
+        assert flow.call("one", "POST", endpoint, {"params": params}).status_code == 403
+        flag = "postop.void_project" if whole_project else "postop.void_item"
+        for key in (flag, "postop.purge"):
+            with paused_feature(app, key):
+                denied = flow.call("admin", "POST", endpoint, {"params": params})
+                assert denied.status_code == 403 and denied.json()["code"] == "feature_disabled"
+        batch = create(flow, project, "void", params, "admin")
+        submit(flow, batch, {**params, "confirm": project.project_code}, "admin")
+        assert flow.audit("first", "claim").status_code == 200
+        assert flow.audit("first", "pass", ALL).status_code == 200
+        assert flow.audit("first", "claim").status_code in (403, 409)
+        final = flow.audit("final", "claim").json()
+        flow.confirm_products("final", final)
+        passed = flow.audit("final", "pass", {**ALL, "confirm": project.project_code})
+        assert passed.status_code == 200, passed.text
+        assert app.state.jobs.wait_idle(8)
+        assert state(flow, batch)["status"] == "已入库"
+        assert flow.call("other", "GET", "/l/" + link).json()["status"] == ("deleted" if whole_project else "active")
+        with app.state.database.session() as session:
+            assert session.get(Project, project.id).status == ("deleted" if whole_project else "active")
+            assert session.get(CatalogFile, file_id).status == "deleted"
+            records = list(session.scalars(select(ExpectedDeletion).where(ExpectedDeletion.batch_id == batch)))
+            assert {row.file_id for row in records} == ({product.file_id, file_id} if whole_project else {file_id})
+            assert all(row.completed_at for row in records)
+            paths = create_paths(settings)
+            fs = app.state.auth.pool.system()
+            assert all(not fs.exists(paths.join(Region.FORMAL, row.path)) for row in records)
 
 
 def test_move_preserves_identity_and_reuses_vectors(settings, tmp_path, monkeypatch):

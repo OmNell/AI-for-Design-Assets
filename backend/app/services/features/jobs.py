@@ -19,6 +19,29 @@ def maintenance_feature(kind: str, *, scheduled: bool, source: str | None = None
     return f"ops.{kind}_{suffix}"
 
 
+DELETION_FEATURES = ("postop.purge", "postop.void_project", "postop.void_item")
+
+
+def deletion_keys(kind: str, params: dict) -> tuple[str, ...]:
+    if kind == "purge":
+        return ("postop.purge",)
+    if kind == "void" and params.get("immediate_delete") is True:
+        return ("postop.void_project" if params.get("project") else "postop.void_item", "postop.purge")
+    return ()
+
+
+def batch_deletion_keys(batch: Batch) -> tuple[str, ...]:
+    return deletion_keys(batch.kind, batch.payload.get("operation", {}))
+
+
+def deletion_batches(key: str) -> ColumnElement[bool]:
+    immediate = and_(Batch.kind == "void", func.json_extract(Batch.payload, "$.operation.immediate_delete") == 1)
+    if key == "postop.purge":
+        return or_(Batch.kind == "purge", immediate)
+    whole = func.coalesce(func.json_extract(Batch.payload, "$.operation.project"), 0)
+    return and_(immediate, whole == int(key == "postop.void_project"))
+
+
 def job_rules() -> dict[str, ColumnElement[bool]]:
     payload = Job.payload
     parent = aliased(Job)
@@ -28,13 +51,14 @@ def job_rules() -> dict[str, ColumnElement[bool]]:
     single = payload["single"].as_string().is_not(None)
     scheduled = payload["slot"].as_string().is_not(None)
     publication = func.coalesce(payload["source"].as_string(), "") == "publication"
-    purge = select(Batch.id).where(Batch.id == payload["batch_id"].as_integer(),
-                                 Batch.kind == "purge").correlate(Job).exists()
+    deletion_rules = {key: and_(Job.kind == "postop", select(Batch.id).where(
+        Batch.id == payload["batch_id"].as_integer(), deletion_batches(key)).correlate(Job).exists())
+        for key in DELETION_FEATURES}
     return {
         **{key: Job.kind == kind for kind, key in SIMPLE.items() if kind != "ai_tag_batch"},
         "ai.batch_tag": or_(Job.kind == "ai_tag_batch", and_(Job.kind == "ai_tag_product", or_(single, not_(admitted)))),
         "ai.retry": and_(Job.kind == "ai_tag_product", single),
-        "postop.purge": and_(Job.kind == "postop", purge),
+        **deletion_rules,
         "ops.inspection_schedule": and_(Job.kind == "inspection", scheduled),
         "ops.inspection_manual": and_(Job.kind == "inspection", not_(scheduled)),
         "ops.backup_schedule": and_(Job.kind == "backup", not_(publication), scheduled),
@@ -65,7 +89,7 @@ def job_features(session: Session, job: Job) -> tuple[str, ...]:
             keys = ["ai.batch_tag"] if blocked_by_parent else []
     elif job.kind == "postop":
         batch = session.get(Batch, payload["batch_id"]) if payload.get("batch_id") else None
-        keys = ["postop.purge"] if batch is not None and batch.kind == "purge" else []
+        keys = list(batch_deletion_keys(batch)) if batch else []
     elif job.kind in ("backup", "inspection"):
         keys = [maintenance_feature(job.kind, scheduled=bool(payload.get("slot")), source=payload.get("source"))]
     elif job.kind == "asset_recovery" and payload.get("action") in ("stage", "scan"):

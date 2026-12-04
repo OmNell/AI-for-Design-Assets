@@ -51,6 +51,7 @@ function mount(path: string, view: ReactNode) {
     <Routes>
       <Route path="/l/:linkId" element={view} />
       <Route path="/projects" element={view} />
+      <Route path="/projects/:id/operations" element={<p>已进入项目资产变更</p>} />
       <Route path="/projects/:id" element={path.startsWith('/l/') ? <p>已打开项目详情</p> : view} />
       <Route path="/products/:id" element={path.startsWith('/l/') ? <p>已打开商品详情</p> : view} />
     </Routes>
@@ -76,6 +77,23 @@ it('项目列表和详情在当前工作台打开永久链接，支持排序', a
   const sorting = host.querySelector<HTMLSelectElement>('select[aria-label="排序"]')!
   act(() => { sorting.value = 'code'; sorting.dispatchEvent(new Event('change', { bubbles: true })) })
   expect(fetcher.mock.calls.some(([url]) => url.includes('sort=code'))).toBe(true)
+})
+
+it.each([true, false])('资产变更可从页首进入指定项目（已选中 %s）', async selected => {
+  useAuthStore.getState().setUser({ id: 2, username: 'demo', display_name: null, roles: ['uploader'], enabled: true })
+  mockFetch(url => url === '/api/catalog/tree' ? [] : { items: [project], total: 1, page: 1, page_size: 20 })
+  mount('/projects', <ProjectsPage />)
+  await seen('节日礼盒')
+  const choose = () => [...host.querySelectorAll<HTMLButtonElement>('tbody button')].find(button => button.textContent?.includes('节日礼盒'))!.click()
+  if (selected) act(choose)
+  const entry = [...host.querySelectorAll<HTMLElement>('header a,header button')].find(node => node.textContent === '资产变更')!
+  if (selected) expect(entry.getAttribute('href')).toBe('/projects/42/operations')
+  act(() => entry.click())
+  if (!selected) {
+    await seen('点击要变更的项目')
+    act(choose)
+  }
+  await seen('已进入项目资产变更')
 })
 
 it('项目页能进入资料夹、查看文件详情、选择文件并切换商品和历史', async () => {

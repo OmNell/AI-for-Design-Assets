@@ -44,5 +44,5 @@ export const savePins = (id: number, version: string, pins: PinInput[]): Promise
 export const changePath = (id: number, version: string, won: boolean, company_id: number): Promise<AuditData> => request(`/api/review/${id}/path`, write(version, 'PUT', { won, company_id }))
 export const confirmAuditProduct = (id: number, version: string, productId: number, confirmed: boolean): Promise<AuditData> =>
   request(`/api/review/${id}/products/${productId}/confirmation`, write(version, 'PUT', { confirmed }))
-export const passAudit = (id: number, version: string, checklist: Record<string, boolean>): Promise<AuditData> => request(`/api/review/${id}/pass`, write(version, 'POST', { checklist }))
+export const passAudit = (id: number, version: string, checklist: Record<string, boolean>, confirm?: string): Promise<AuditData> => request(`/api/review/${id}/pass`, write(version, 'POST', { checklist, confirm }))
 export const rejectAudit = (id: number, version: string, comment: string, pins: PinInput[]): Promise<AuditData> => request(`/api/review/${id}/reject`, write(version, 'POST', { comment, pins }))

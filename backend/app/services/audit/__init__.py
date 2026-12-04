@@ -18,6 +18,7 @@ from app.schemas.audit import (CHECKLIST, CHECKLIST_LABELS, AuditResponse, Audit
                                PinInput, QueueItem, RelationSummary)
 from app.services.admin.company_map import batch_company, company_path, match_company, recommend
 from app.services.features import BUSINESS
+from app.services.features.jobs import deletion_keys
 from app.services.features.registry import FEATURES
 from app.services.auth.service import AuthService, LoginContext
 from app.services.upload.service import UploadService
@@ -269,8 +270,8 @@ class AuditService:
                 gated_actions["path"] = ("audit.destination_edit", "postop.move") if batch.project_id else ("audit.destination_edit",)
                 if batch.kind == "ingest":
                     gated_actions["pass"] = ("ingest.publish",)
-                elif batch.kind == "purge":
-                    gated_actions["pass"] = ("postop.purge",)
+                elif keys := deletion_keys(batch.kind, snapshot.content.get("operation", {}).get("params", {})):
+                    gated_actions["pass"] = keys
             for action, keys in gated_actions.items():
                 cause = next((unavailable[key] for key in keys if key in unavailable), None)
                 if cause:
@@ -468,7 +469,8 @@ class AuditService:
         elif batch.kind != "purge":
             self.postop.enqueue(session, batch, reviewer.id, login_id)
 
-    def approve(self, batch_id: int, checklist: dict[str, bool], login: LoginContext, host: str, version: str) -> AuditResponse:
+    def approve(self, batch_id: int, checklist: dict[str, bool], login: LoginContext, host: str, version: str,
+                confirm: str | None = None) -> AuditResponse:
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             UploadService._check_login(session, login)
@@ -485,9 +487,19 @@ class AuditService:
                 raise AppError("review_products_pending", "请逐张确认主图后再提交整批审核", 409,
                                {"product_ids": sorted(unconfirmed)})
             if stage == "final":
-                gate = {"ingest": "ingest.publish", "purge": "postop.purge"}.get(batch.kind)
-                if gate:
-                    self.auth.features.require(session, gate)
+                params = self._operation_params(session, batch)
+                keys = ("ingest.publish",) if batch.kind == "ingest" else deletion_keys(batch.kind, params)
+                if keys:
+                    self.auth.features.require(session, *keys)
+                if batch.kind == "void" and params.get("immediate_delete"):
+                    snapshot = self.review.submitted_snapshot(session, batch)
+                    label = snapshot.content["operation"]["purge"]["confirm_label"]
+                    if not confirm or confirm != label:
+                        raise AppError("purge_confirmation_required", "请核对删除清单并输入指定编号以通过终审", 422)
+                    batch.payload = {**batch.payload, "immediate_delete_approval": {
+                        "reviewer_id": user.id, "snapshot": snapshot.digest, "confirm": confirm}}
+                    self._log(session, user, "终审确认作废并立即物理删除", batch, None,
+                              batch.payload["immediate_delete_approval"], host)
                 if batch.project_id is not None and row.path_change:
                     self.auth.features.require(session, "postop.move")
                 path = self._path(session, batch).effective

@@ -81,7 +81,7 @@ def confirm_product(batch_id: int, product_id: int, body: ProductConfirmationReq
 
 @router.post("/review/{batch_id}/pass", response_model=AuditResponse)
 def approve(batch_id: int, body: PassRequest, request: Request, version: str = Header(alias="X-Review-Version"), login: LoginContext = Depends(require_login_context)) -> AuditResponse:
-    return request.app.state.audit.approve(batch_id, body.checklist, login, client_host(request), version)
+    return request.app.state.audit.approve(batch_id, body.checklist, login, client_host(request), version, body.confirm)
 
 
 @router.post("/review/{batch_id}/reject", response_model=AuditResponse)

@@ -125,6 +125,7 @@ function ScopeForm({ data, plan, change }: { data: OperationData; plan: Operatio
   const { before, kind } = data
   const available = useFeatureVisibility()
   const projectAllowed = kind === 'purge' ? before.project.status === 'voided' : !!user?.roles.includes('final_reviewer') && (kind !== 'void' || available('postop.void_project'))
+  const canRequestImmediate = user?.roles.includes('final_reviewer') && available('postop.purge')
   const expected = kind === 'void' ? 'active' : 'voided'
   const wholeRequired = before.project.status === 'voided' && kind !== 'void'
   const mainIds = new Set(before.products.filter(row => row.status !== 'deleted').map(row => row.file_id))
@@ -144,6 +145,16 @@ function ScopeForm({ data, plan, change }: { data: OperationData; plan: Operatio
           onChange={event => change({ file_ids: event.target.checked ? [...(plan.file_ids ?? []), row.id] : plan.file_ids?.filter(id => id !== row.id) })} />{row.rel_path}</label>)}
         {!files.length && <p className="text-sm text-slate-500">暂无可选文件。</p>}</fieldset>
     </div>}
+    {kind === 'void' && (canRequestImmediate || plan.immediate_delete) && <fieldset className="space-y-2 rounded-xl border border-slate-200 p-4">
+      <legend className="px-1 font-semibold">作废后的处理方式</legend>
+      <label className="flex items-center gap-2 text-sm"><input type="radio" name="void-mode" checked={!plan.immediate_delete}
+        onChange={() => change({ immediate_delete: false })} />普通作废，保留文件</label>
+      <p className="ml-5 text-xs text-slate-600">冷静期至少 30 天，期满可另行申请物理删除。</p>
+      <label className="flex items-center gap-2 text-sm font-medium text-red-800"><input type="radio" name="void-mode"
+        checked={!!plan.immediate_delete} disabled={!canRequestImmediate}
+        onChange={() => change({ immediate_delete: true })} />申请作废并立即物理删除</label>
+      <p className="ml-5 text-xs text-red-800">初审和终审通过后，将直接删除清单内的 NAS 文件，包含列出的历史副本。</p>
+    </fieldset>}
     {kind === 'void' && <p className="text-sm text-slate-600">作废套装只影响该套装及有效关联，其单品仍保持有效。</p>}
     {kind === 'restore' && plan.project && <p className="text-sm text-slate-600">默认恢复原位置。原位置无法使用时由终审选择新目录。</p>}
   </div>
@@ -182,7 +193,9 @@ function LightDraft({ data }: { data: OperationData }) {
   const [error, setError] = useState('')
   const [showPath, setShowPath] = useState(kind === 'move' && !plan.company_id)
   const hasAction = operationFeatures(kind, user?.roles.includes('final_reviewer')).some(key => available(key))
-  const blockedDraft = draftFeatures(kind, plan).some(key => !available(key))
+  const blockedDraft = draftFeatures(kind, plan).some(key => !available(key)) ||
+    (kind === 'void' && !!plan.immediate_delete && !user?.roles.includes('final_reviewer'))
+  const deleting = kind === 'purge' || kind === 'void' && !!preview?.params.immediate_delete
   const submitEnabled = available('review.submit')
   const fields = review.data?.fields ?? Object.entries(fieldLabels).map(([key, label]) => ({ key, label, hint: '' }))
   const set = (patch: OperationInput) => { setPlan(current => ({ ...current, ...patch })); setPreview(null); setCode('') }
@@ -199,7 +212,7 @@ function LightDraft({ data }: { data: OperationData }) {
   }
   const submit = async () => {
     if (!preview) return
-    const result = await submitOperation(id, { ...preview.params, ...(kind === 'purge' ? { confirm: code.trim() } : {}) }, description)
+    const result = await submitOperation(id, { ...preview.params, ...(deleting ? { confirm: code.trim() } : {}) }, description)
     cache.setQueryData(['review', id], result)
     await Promise.all([['batches'], ['batch', id], ['project-operations', data.project_id], ['operation', id], ['todos']].map(queryKey => cache.invalidateQueries({ queryKey })))
     navigate(`/batches/${id}`)
@@ -229,7 +242,7 @@ function LightDraft({ data }: { data: OperationData }) {
             onSave={(won, company_id) => { set({ won, company_id }); setShowPath(false) }} onCancel={() => setShowPath(false)} />
             : <p className="text-sm">{plan.company_id && (plan.won ? '已中标' : '未中标')} <button type="button" className={linkClass} onClick={() => setShowPath(true)}>选择目标目录</button></p>}
         </>}
-        {['void', 'restore', 'purge', 'move'].includes(kind) && <label className="block text-sm">操作原因
+        {['void', 'restore', 'purge', 'move'].includes(kind) && <label className="block text-sm">{kind === 'void' && plan.immediate_delete ? '作废并立即物理删除的原因' : '操作原因'}
           <textarea className="field mt-1" rows={3} maxLength={500} value={plan.reason ?? ''} onChange={event => set({ reason: event.target.value })} /></label>}
         {!blockedDraft && <Button primary={false} disabled={!ready || busy} onClick={() => void run(save)}>保存草稿并预览</Button>}
       </fieldset>}
@@ -238,11 +251,12 @@ function LightDraft({ data }: { data: OperationData }) {
     {(preview || !editable && (data.after || data.purge)) && <OperationDiff operation={preview ?? data} />}
     {editable && !blockedDraft && submitEnabled && preview && <Panel><div className="space-y-3">
       <label className="block text-sm">给审核的备注<textarea rows={2} className="field mt-1" maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} /></label>
-      {kind === 'purge' && preview.purge && (preview.purge.eligible
+      {deleting && preview.purge && (preview.purge.eligible
         ? <label className="block text-sm">输入编号 <strong>{preview.purge.confirm_label}</strong> 确认提交
           <input className="field mt-1 max-w-sm" value={code} onChange={event => setCode(event.target.value)} autoComplete="off" /></label>
-        : <p className="text-sm text-amber-900">冷静期尚未结束。最早可申请时间为 {new Date(preview.purge.earliest_allowed).toLocaleString('zh-CN')}。</p>)}
-      <Button disabled={busy || kind === 'purge' && (!preview.purge?.eligible || code.trim() !== preview.purge.confirm_label)}
+        : <p className="text-sm text-amber-900">{preview.purge.earliest_allowed
+          ? `冷静期尚未结束。最早可申请时间为 ${new Date(preview.purge.earliest_allowed).toLocaleString('zh-CN')}。` : '当前范围无法申请物理删除。'}</p>)}
+      <Button disabled={busy || deleting && (!preview.purge?.eligible || code.trim() !== preview.purge.confirm_label)}
         onClick={() => void run(submit)}>提交初审</Button>
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     </div></Panel>}

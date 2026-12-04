@@ -286,7 +286,7 @@ function ParametersForm({ initial }: { initial: SystemParameters }) {
   const [value, setValue] = useState(initial)
   const cache = useQueryClient()
   const save = useMutation({ mutationFn: saveSystem, onSuccess: result => { setValue(result); cache.setQueryData(['maintenance', 'system'], result) } })
-  const counters = { session_hours: '登录会话小时数', chunk_mb: '分片大小（MiB）', parallel_files: '上传并行文件数', overdue_days: '审核超期工作日', cooling_days: '物理删除冷静期（天）' } as const
+  const counters = { session_hours: '登录会话小时数', chunk_mb: '分片大小（MiB）', parallel_files: '上传并行文件数', overdue_days: '审核超期工作日', cooling_days: '普通作废后删除的冷静期（天）' } as const
   return <form className="grid grid-cols-3 gap-4" onSubmit={event => { event.preventDefault(); save.mutate(value) }}>
     {(Object.keys(counters) as Array<keyof typeof counters>).map(key => <label className="text-sm" key={key}>{counters[key]}
       <input disabled={!canEdit} className="field mt-1" min={key === 'cooling_days' ? 30 : 1} required type="number" value={value[key]}

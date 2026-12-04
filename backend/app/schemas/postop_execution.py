@@ -20,6 +20,7 @@ class OperationExecution(BaseModel):
     step_name: str
     error: str | None
     can_resume: bool
+    immediate_delete: bool = False
     confirmation_code: str | None = None
     purge_files: list[DeleteFileView] = Field(default_factory=list)
     product_codes: list[str] = Field(default_factory=list)

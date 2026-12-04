@@ -11,7 +11,7 @@ from app.db.models import Job, Setting, User, UserSession, utcnow
 from app.errors import AppError
 from app.services.oplog import OplogService
 
-from .jobs import job_rules
+from .jobs import DELETION_FEATURES, deletion_keys, job_rules
 from .registry import DEPENDENCIES, FEATURES
 
 if TYPE_CHECKING:
@@ -135,12 +135,14 @@ class FeatureFlags:
         log.write(actor.id, "admin", "修改功能开关", "settings", KEY,
             {"revision": revision, "flags": {key: before.get(key, True) for key in delta}},
             {"revision": value["revision"], "flags": delta, "reason": reason}, "成功", host)
-        if delta.get("postop.purge") is False:
-            queued = select(Job).where(Job.status == "queued", job_rules()["postop.purge"])
+        for key in DELETION_FEATURES:
+            if delta.get(key) is not False:
+                continue
+            queued = select(Job).where(Job.status == "queued", job_rules()[key])
             for job in session.scalars(queued):
                 job.status = "paused"
-                job.error = "物理删除已暂停，重新开启后需由本轮终审确认"
-                job.payload = {**job.payload, "waiting_feature": "postop.purge"}
+                job.error = f"{FEATURES[key].label}已暂停，重新开启后需由本轮终审确认"
+                job.payload = {**job.payload, "waiting_feature": key}
                 log.write(actor.id, "admin", "暂停物理删除任务", "job", str(job.id),
                           {"status": "queued"}, {"status": job.status}, "成功", host)
         session.flush()
@@ -148,6 +150,8 @@ class FeatureFlags:
 
 def operation_keys(kind: str, params: dict) -> tuple[str, ...]:
     """同一批次类型可包含多个独立能力。"""
+    if keys := deletion_keys(kind, params):
+        return keys
     if kind == "rename":
         return tuple(key for key, changed in (
             ("postop.rename_project", params.get("project_name")),
@@ -166,7 +170,7 @@ def operation_keys(kind: str, params: dict) -> tuple[str, ...]:
         return ("postop.supplement", "postop.replace") if replaces else ("postop.supplement",)
     key = {
         "void": "postop.void_project" if params.get("project") else "postop.void_item",
-        "move": "postop.move", "restore": "postop.restore", "purge": "postop.purge",
+        "move": "postop.move", "restore": "postop.restore",
         "archive_repair": "ops.archive_repair",
     }.get(kind)
     return (key,) if key else ()
