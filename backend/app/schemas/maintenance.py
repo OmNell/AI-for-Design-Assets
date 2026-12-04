@@ -60,6 +60,8 @@ class CleanupTarget(BaseModel):
     status: str
     eligible: bool
     files: int
+    directories: int
+    last_cleanup_at: datetime | None
     size: int
     created_at: datetime | None
     updated_at: datetime | None
@@ -67,6 +69,7 @@ class CleanupTarget(BaseModel):
 
 class CleanupFile(BaseModel):
     path: str
+    kind: Literal["file", "directory"] = "file"
     size: int
     mtime: float
     fingerprint: str

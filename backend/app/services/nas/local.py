@@ -64,6 +64,12 @@ class LocalFs(BaseFs):
     def _replace(self, source: str, target: str) -> None:
         self._path(source).replace(self._path(target))
 
+    def _rmdir(self, path: str) -> None:
+        self._path(path).rmdir()
+
+    def _unlink(self, path: str) -> None:
+        self._path(path).unlink()
+
     def _delete(self, path: str, recursive: bool) -> None:
         target = self._path(path)
         if target.is_dir():

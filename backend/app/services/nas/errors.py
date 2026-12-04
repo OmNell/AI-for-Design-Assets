@@ -26,6 +26,14 @@ class NasUnavailable(NasError):
     pass
 
 
+class NasDirectoryNotEmpty(NasUnavailable):
+    pass
+
+
+class NasPathTypeMismatch(NasUnavailable):
+    pass
+
+
 class NasLoginError(NasUnavailable):
     def __init__(self, code: str, message: str, status_code: int) -> None:
         super().__init__(message)
@@ -44,6 +52,10 @@ def translate(error: Exception) -> NasError:
     number = getattr(error, "errno", None)
     if isinstance(error, SMBAuthenticationError):
         return NasPermissionDenied("SMB 身份验证失败")
+    if status in (0xC0000103, 0xC00000BA) or number in (errno.ENOTDIR, errno.EISDIR):
+        return NasPathTypeMismatch("文件或目录类型已变化")
+    if status == 0xC0000101 or number == errno.ENOTEMPTY:
+        return NasDirectoryNotEmpty("目录仍有内容，请重新核对清单")
     if status is not None:
         # SMB 的共享冲突也可能映射到 EPERM，必须优先按 NTSTATUS 分类。
         if status in (0xC0000022, 0xC0000061, 0xC000006D, 0xC0000121):

@@ -249,7 +249,10 @@ def test_cleanup_rechecks_active_batch_and_keeps_audit(maintained):
     row = next(item for item in listed if item["batch_id"] == flow.bid)
     route = f"/api/admin/temp-cleanup/preview/{row['key']}"
     plan = flow.call("admin", "POST", route).json()
-    assert len(plan["entries"]) == 1
+    files = [entry for entry in plan["entries"] if entry["kind"] == "file"]
+    assert len(files) == 1 and files[0]["path"].endswith("/临时留存.ai")
+    directories = {entry["path"] for entry in plan["entries"] if entry["kind"] == "directory"}
+    assert row["label"] in directories and row["directories"] == len(directories) - 1
     endpoint = f"/api/admin/temp-cleanup/execute/{plan['id']}"
     assert flow.call("admin", "POST", endpoint, {"confirmation": "错误"}).status_code == 422
     with app.state.database.session() as session:
@@ -259,11 +262,96 @@ def test_cleanup_rechecks_active_batch_and_keeps_audit(maintained):
     with app.state.database.session() as session:
         session.get(Batch, flow.bid).status = "已入库"
     assert flow.call("admin", "POST", endpoint, {"confirmation": row["label"]}).status_code == 200
-    assert not target.exists()
+    assert not (settings.paths.dev_nas_dir / paths.join(Region.TEMP, row["label"])).exists()
     with app.state.database.session() as session:
         assert session.get(Batch, flow.bid).status == "已入库"
     logs = flow.call("admin", "GET", "/api/admin/oplog?action=完成临时区清理")
     assert logs.status_code == 200 and logs.json()["total"] == 1
+    result = logs.json()["items"][0]["after"]
+    assert result["deleted_files"] == 1
+    assert result["deleted_directories"] == row["directories"]
+    assert result["root_removed"] and result["verified_absent"]
+
+
+@pytest.fixture
+def empty_batch(maintained, tmp_path):
+    flow, _, settings, _ = maintained
+    with flow.client.app.state.database.session() as session:
+        batch_no = session.get(Batch, flow.bid).batch_no
+    paths = create_paths(settings)
+    root = settings.paths.dev_nas_dir / paths.join(Region.TEMP, batch_no)
+    if root.exists():
+        root.rename(tmp_path / "previous-test-tree")
+    (root / "项目").mkdir(parents=True)
+    for i in range(7):
+        (root / "项目" / f"空目录{i}").mkdir()
+    return flow, root
+
+
+def test_historical_empty_batch_can_be_previewed_and_removed(empty_batch):
+    flow, root = empty_batch
+    listed = flow.call("admin", "GET", "/api/admin/temp-cleanup").json()
+    row = next(item for item in listed if item["label"] == root.name)
+    assert row["eligible"] and row["files"] == 0 and row["size"] == 0 and row["directories"] == 8
+    route = f"/api/admin/temp-cleanup/preview/{row['key']}"
+    with flow.client.app.state.database.session() as session:
+        session.get(Batch, flow.bid).status = "已暂存"
+    assert flow.call("admin", "POST", route).status_code == 409
+    with flow.client.app.state.database.session() as session:
+        session.get(Batch, flow.bid).status = "已终止"
+    plan = flow.call("admin", "POST", route).json()
+    assert len(plan["entries"]) == 9 and all(entry["kind"] == "directory" for entry in plan["entries"])
+    assert root.exists()
+    response = flow.call("admin", "POST", f"/api/admin/temp-cleanup/execute/{plan['id']}", {"confirmation": root.name})
+    assert response.status_code == 200, response.text
+    assert not root.exists() and root.parent.is_dir()
+    assert all(item["label"] != root.name for item in flow.call("admin", "GET", "/api/admin/temp-cleanup").json())
+
+
+@pytest.mark.parametrize("change", ["new-file", "replace-directory"])
+def test_cleanup_preserves_file_inserted_during_directory_removal(empty_batch, monkeypatch, change):
+    from app.services.nas import LocalFs
+
+    flow, root = empty_batch
+    row = next(item for item in flow.call("admin", "GET", "/api/admin/temp-cleanup").json() if item["label"] == root.name)
+    route = f"/api/admin/temp-cleanup/preview/{row['key']}"
+    plan = flow.call("admin", "POST", route).json()
+    original = LocalFs.rmdir
+    removed, inserted = [], []
+
+    def race(fs, path):
+        directory = fs.root / path
+        if len(removed) == 1 and not inserted:
+            if change == "replace-directory":
+                directory.rmdir()
+                new_file = directory
+            else:
+                new_file = directory / "新增.txt"
+            new_file.write_bytes(b"keep")
+            inserted.append(new_file)
+        original(fs, path)
+        removed.append(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalFs, "rmdir", race)
+        result = flow.call("admin", "POST", f"/api/admin/temp-cleanup/execute/{plan['id']}", {"confirmation": root.name})
+    assert result.status_code == 409, result.text
+    detail = result.json()["detail"]
+    assert detail["remaining_files"] == 1 and detail["reason"]
+    assert detail["remaining_directories"] == (7 if change == "new-file" else 6)
+    assert len(removed) == 1 and not removed[0].exists()
+    assert inserted[0].read_bytes() == b"keep"
+    logged = flow.call("admin", "GET", "/api/admin/oplog?action=临时区清理中断").json()["items"][0]["after"]
+    assert logged["deleted_files"] == 0 and logged["deleted_directories"] == 1
+    assert logged["root_removed"] is False and root.is_dir()
+    assert flow.call("admin", "GET", "/api/admin/oplog?action=完成临时区清理").json()["total"] == 0
+    row = next(item for item in flow.call("admin", "GET", "/api/admin/temp-cleanup").json() if item["label"] == root.name)
+    assert row["files"] == 1 and row["last_cleanup_at"]
+    assert flow.call("admin", "POST", route).status_code == 409
+    inserted[0].unlink()  # 外部新增文件经人工移走后，可重新核对剩余目录。
+    retry = flow.call("admin", "POST", route).json()
+    result = flow.call("admin", "POST", f"/api/admin/temp-cleanup/execute/{retry['id']}", {"confirmation": root.name})
+    assert result.status_code == 200 and not root.exists()
 
 
 def test_admin_settings_log_export_and_thumbnail(maintained):
@@ -432,17 +520,17 @@ def test_orphan_cleanup_needs_personal_nas_write_permission(maintained, monkeypa
     listed = flow.call("admin", "GET", "/api/admin/temp-cleanup").json()
     row = next(entry for entry in listed if entry["label"] == target.name)
     plan = flow.call("admin", "POST", f"/api/admin/temp-cleanup/preview/{row['key']}").json()
-    original = LocalFs.delete
+    original = LocalFs.unlink
     observed = []
 
-    def denied(fs, path, recursive=False):
+    def denied(fs, path):
         observed.append(fs)
         if path.endswith(target.name):
             raise NasPermissionDenied("个人 NAS 无删除权限")
-        return original(fs, path, recursive)
+        return original(fs, path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(LocalFs, "delete", denied)
+        patch.setattr(LocalFs, "unlink", denied)
         result = flow.call("admin", "POST", f"/api/admin/temp-cleanup/execute/{plan['id']}", {"confirmation": target.name})
         assert result.status_code == 403
     assert len(observed) == 1 and observed[0] is not flow.client.app.state.auth.pool.system() and target.exists()

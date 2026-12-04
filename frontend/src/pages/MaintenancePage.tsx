@@ -1,6 +1,6 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { changeIndex, searchModeLabels } from '../api/search'
-import { Button, Panel, Table as DataTable } from '../components/ui'
+import { Button, Dialog, Panel, Table as DataTable } from '../components/ui'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
@@ -138,6 +138,13 @@ function Backups() {
     </Load></div>
 }
 
+function cleanupSummary(plan: CleanupPreview) {
+  const directories = plan.entries.filter(row => row.kind === 'directory')
+  const files = plan.entries.length - directories.length
+  const hasRoot = directories.some(row => row.path === plan.target)
+  return hasRoot ? `${files} 个文件、${directories.length - 1} 个子目录及批次目录` : `${files} 个文件`
+}
+
 function Cleanup() {
   const available = useFeatureVisibility()
   const cache = useQueryClient()
@@ -145,27 +152,49 @@ function Cleanup() {
   const [plan, setPlan] = useState<CleanupPreview | null>(null)
   const targets = useQuery({ queryKey: ['maintenance', 'cleanup'], queryFn: getCleanup })
   const preview = useMutation({ mutationFn: previewCleanup, onSuccess: value => { setCode(''); setPlan(value) } })
-  const execute = useMutation({ mutationFn: () => executeCleanup(plan!.id, code), onSuccess: () => {
-    setPlan(null); setCode(''); void cache.invalidateQueries({ queryKey: ['maintenance', 'cleanup'] })
-  } })
+  const execute = useMutation({
+    mutationFn: (confirmed: CleanupPreview) => executeCleanup(confirmed.id, code),
+    onSettled: () => {
+      setPlan(null)
+      setCode('')
+      void cache.invalidateQueries({ queryKey: ['maintenance', 'cleanup'] })
+      void cache.invalidateQueries({ queryKey: ['maintenance', 'oplog'] })
+    },
+  })
   return <div className="space-y-4">
-    <Quiet>只清理终态批次或已核实的孤儿文件，按当前管理员的 NAS 权限执行。</Quiet>
-    <Load loading={targets.isPending} error={targets.error}><Table columns={['批次／文件', '项目及责任人', '状态', '占用', '最后活动', '操作']}>
-      {targets.data?.map(row => <tr key={row.key}><td>{row.label}<br /><span className="text-xs text-slate-600">{row.kind}</span></td>
-        <td>{row.project_code ?? '—'} · {row.owner ?? '—'}</td><td>{row.status}</td><td>{row.files} 个 · {formatBytes(row.size)}</td><td>{time(row.updated_at)}</td>
-        <td><Button primary={false} disabled={!row.eligible || preview.isPending || execute.isPending} onClick={() => { execute.reset(); preview.mutate(row.key) }}>核对清单</Button></td>
-      </tr>)}</Table>
-      {targets.data?.length === 0 && <Quiet>临时区没有可显示的文件。</Quiet>}
+    <Quiet>终态批次可清理清单内的文件、子目录及批次目录。孤儿文件按单个文件核对，使用当前管理员的 NAS 权限执行。</Quiet>
+    {execute.isSuccess && <p role="status" className="text-sm text-emerald-800">{execute.data.target} 清理完成。已移除{cleanupSummary(execute.data)}。</p>}
+    {execute.error && <p role="alert" className="text-red-800">{execute.variables?.target} · {message(execute.error)}</p>}
+    {preview.error && <p role="alert" className="text-red-800">{message(preview.error)}</p>}
+    <Load loading={targets.isPending} error={targets.error}><Table columns={['批次／文件', '项目及责任人', '状态', '占用', '批次最后活动', '最近清理时间', '操作']}>
+      {targets.data?.map(row => {
+        const emptyBatch = row.batch_id != null && row.files === 0
+        return <tr key={row.key}><td>{row.label}<br /><span className="text-xs text-slate-600">{row.kind}</span></td>
+          <td>{row.project_code ?? '—'} · {row.owner ?? '—'}</td><td>{row.status}</td>
+          <td>{emptyBatch ? '仅剩空目录' : `${row.files} 个文件 · ${formatBytes(row.size)}`}
+            {row.batch_id != null && <small className="block">{row.directories} 个子目录</small>}</td>
+          <td>{time(row.updated_at)}</td><td>{time(row.last_cleanup_at)}</td>
+          <td><Button primary={false} disabled={!row.eligible || preview.isPending || execute.isPending} onClick={() => {
+            execute.reset()
+            preview.mutate(row.key)
+          }}>{emptyBatch && available('ops.cleanup_execute', false) ? '清理空目录' : '核对清单'}</Button></td>
+        </tr>
+      })}</Table>
+      {targets.data?.length === 0 && <Quiet>临时区没有可显示的批次或文件。</Quiet>}
     </Load>
-    {plan && <section className="space-y-3 rounded-xl border border-red-200 bg-red-50 p-4">
-      <h2 className="font-semibold">清理清单 · {plan.entries.length} 个文件 · {formatBytes(plan.entries.reduce((sum, row) => sum + row.size, 0))}</h2>
-      <ul className="max-h-56 overflow-auto break-all text-sm">{plan.entries.map(row => <li key={row.path}>{row.path} · {formatBytes(row.size)}</li>)}</ul>
-      {available('ops.cleanup_execute', false) ? <><label className="block text-sm">输入 <strong>{plan.target}</strong> 二次确认<input className="field mt-2" value={code} onChange={event => setCode(event.target.value)} /></label>
-      <Button disabled={code !== plan.target || execute.isPending} onClick={() => execute.mutate()}>确认清理</Button></> : <UnderConstruction>仍可核对清单</UnderConstruction>}
-      <button className={linkClass + ' ml-3'} onClick={() => setPlan(null)}>取消</button>
-    </section>}
-    {execute.isSuccess && <p role="status" className="text-sm">确认的临时文件已清理。</p>}
-    {(preview.error || execute.error) && <p role="alert" className="text-red-800">{message(preview.error ?? execute.error)}</p>}
+    {plan && <Dialog open title="核对临时区清理清单" closeLabel="关闭" onClose={() => setPlan(null)}
+      action={available('ops.cleanup_execute', false) && <Button disabled={code !== plan.target} loading={execute.isPending}
+        onClick={() => execute.mutate(plan)}>确认清理</Button>}>
+      <p className="break-all font-semibold">{plan.target}</p>
+      <p className="my-2 text-sm">将移除{cleanupSummary(plan)}，文件合计 {formatBytes(plan.entries.reduce((total, row) => total + row.size, 0))}。</p>
+      <ul className="max-h-56 overflow-auto rounded border p-2 text-sm">{plan.entries.map(row =>
+        <li key={row.path} className="flex gap-2 py-1"><span className="shrink-0 text-slate-600">
+          {row.kind === 'directory' ? row.path === plan.target ? '批次目录' : '子目录' : '文件'}</span>
+          <span className="break-all">{row.path}{row.kind !== 'directory' && ` · ${formatBytes(row.size)}`}</span></li>)}</ul>
+      {available('ops.cleanup_execute', false) ? <label className="mt-4 block text-sm">输入 <strong>{plan.target}</strong> 二次确认
+        <input className="field mt-2" value={code} disabled={execute.isPending} onChange={event => setCode(event.target.value)} /></label>
+        : <UnderConstruction>仍可核对清单</UnderConstruction>}
+    </Dialog>}
   </div>
 }
 

@@ -30,6 +30,8 @@ class NasFs(Protocol):
     def rename(self, source: str, target: str) -> None: ...
     def check_write_directory(self, path: str) -> None: ...
     def replace(self, source: str, target: str) -> None: ...
+    def unlink(self, path: str) -> None: ...
+    def rmdir(self, path: str) -> None: ...
     def delete(self, path: str, recursive: bool = False) -> None: ...
     def close(self) -> None: ...
 
@@ -193,6 +195,12 @@ class BaseFs:
     def _replace(self, source: str, target: str) -> None:
         raise NotImplementedError
 
+    def unlink(self, path: str) -> None:
+        self._run(lambda: self._call(lambda: self._unlink(self._check(path, True, True))))
+
+    def rmdir(self, path: str) -> None:
+        self._run(lambda: self._call(lambda: self._rmdir(self._check(path, True, True))))
+
     def delete(self, path: str, recursive: bool = False) -> None:
         # 删除与 rename 不自动重放；服务端是否已提交可能不确定。
         self._run(lambda: self._call(lambda: self._delete(self._check(path, True, True), recursive)))
@@ -229,6 +237,12 @@ class BaseFs:
         raise NotImplementedError
 
     def _rename(self, source: str, target: str) -> None:
+        raise NotImplementedError
+
+    def _unlink(self, path: str) -> None:
+        raise NotImplementedError
+
+    def _rmdir(self, path: str) -> None:
         raise NotImplementedError
 
     def _delete(self, path: str, recursive: bool) -> None:

@@ -227,6 +227,12 @@ class SmbFs(BaseFs):
     def _replace(self, source: str, target: str) -> None:
         smbclient.replace(self._unc(source), self._unc(target), **self._options())
 
+    def _rmdir(self, path: str) -> None:
+        smbclient.rmdir(self._unc(path), **self._options())
+
+    def _unlink(self, path: str) -> None:
+        smbclient.remove(self._unc(path), **self._options())
+
     def _delete(self, path: str, recursive: bool) -> None:
         target = self._unc(path)
         info = smbclient.stat(target, follow_symlinks=False, **self._options())

@@ -32,10 +32,12 @@ export interface BackupSchedule {
 }
 export interface CleanupTarget {
   key: string; label: string; kind: string; batch_id: number | null; project_code: string | null; owner: string | null
+  directories: number; last_cleanup_at: string | null
   eligible: boolean; status: string; created_at: string | null; updated_at: string | null; size: number; files: number
 }
 export interface CleanupPreview {
-  id: number; target: string; entries: { path: string; size: number; fingerprint: string }[]
+  id: number; batch_id: number | null; target: string
+  entries: { path: string; kind: 'file' | 'directory'; size: number; fingerprint: string }[]
 }
 export interface ErrorItem {
   kind: string; reason: string; object_id: number; batch_id: number | null; job_id: number | null

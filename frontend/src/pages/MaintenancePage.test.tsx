@@ -13,6 +13,8 @@ let root: ReturnType<typeof createRoot>
 let cache: QueryClient
 
 beforeEach(() => {
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  HTMLDialogElement.prototype.close ??= function () { this.open = false }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   container = document.createElement('div')
   document.body.append(container)
@@ -44,7 +46,7 @@ function mount(path: string, repairs = false, paused?: Record<string, string>) {
 }
 
 function button(text: string) {
-  return [...container.querySelectorAll('button')].find(node => node.textContent === text)
+  return [...document.querySelectorAll('button')].find(node => node.textContent === text)
 }
 
 it('核对临时文件后需要逐项清单和二次确认', async () => {
@@ -60,9 +62,61 @@ it('核对临时文件后需要逐项清单和二次确认', async () => {
   await until(() => !!button('核对清单'))
   act(() => button('核对清单')?.click())
   await until(() => !!button('确认清理'))
-  expect(container.textContent).toContain('正式终止/资料.ai')
+  expect(document.querySelector('dialog')?.textContent).toContain('正式终止/资料.ai')
+  expect(document.querySelector('dialog')?.textContent).toContain('文件合计 512 B')
   expect(button('确认清理')?.disabled).toBe(true)
   expect(calls.filter(method => method === 'POST')).toHaveLength(1)
+})
+
+it('历史空目录清理中断后刷新余量并重新核对，成功后移出列表', async () => {
+  const target = 'B20261120-000005'
+  let directories = 1
+  let previews = 0
+  let attempts = 0
+  const manifest = () => ({ id: previews, target, batch_id: 5, entries: [target, ...(directories ? [target + '/子目录'] : [])]
+    .map(path => ({ path, kind: 'directory', size: 0, fingerprint: '' })) })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.includes('/preview/')) {
+      previews++
+      return response(manifest())
+    }
+    if (url.includes('/execute/')) {
+      expect(url).toMatch(new RegExp('/execute/' + previews + '$'))
+      expect(JSON.parse(String(options?.body))).toEqual({ confirmation: target })
+      attempts++
+      if (attempts === 1) {
+        directories = 0
+        return new Response(JSON.stringify({ message: '已删除 1 个子目录，批次目录仍存在' }), { status: 409 })
+      }
+      return response(manifest())
+    }
+    return response(attempts === 2 ? [] : [{ key: 'old', label: target, batch_id: 5, files: 0, directories,
+      size: 0, status: '已终止', eligible: true, last_cleanup_at: '2026-12-04T09:11:43+08:00' }])
+  }))
+  mount('/admin/maintenance?tab=cleanup')
+  await until(() => !!button('清理空目录'))
+  expect(container.textContent).toContain('仅剩空目录')
+  expect(container.textContent).toContain('2026/12/4')
+
+  for (let index = 0; index < 2; index++) {
+    act(() => button('清理空目录')!.click())
+    await until(() => !!document.querySelector('dialog input'))
+    expect(button('确认清理')!.disabled).toBe(true)
+    const input = document.querySelector<HTMLInputElement>('dialog input')!
+    expect(input.value).toBe('')
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, target)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    act(() => button('确认清理')!.click())
+    await until(() => !document.querySelector('dialog'))
+    if (index === 0) {
+      await until(() => container.textContent!.includes('0 个子目录'))
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain('批次目录仍存在')
+    }
+  }
+  await until(() => !button('清理空目录'))
+  expect(container.querySelector('[role="status"]')?.textContent).toContain('已移除0 个文件、0 个子目录及批次目录')
 })
 
 it('全部档案维修建立独立草稿并指向审核入口', async () => {

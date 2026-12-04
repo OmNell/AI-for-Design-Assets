@@ -1,24 +1,38 @@
 """以管理员个人 NAS 会话预览和确认临时区清理。"""
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 from datetime import timedelta
+from itertools import chain
 import hashlib
 from typing import Iterator
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Batch, BatchFile, CleanupPlan, Job, PostopPlan, User, utcnow
+from app.db.models import Batch, BatchFile, CleanupPlan, Job, Oplog, PostopPlan, User, utcnow
 from app.errors import AppError
 from app.services.auth.service import AuthService, LoginContext
 from app.services.inspection import walk
 from app.services.nas import NasFs, Region, safe_join
+from app.services.nas.errors import (NasDirectoryNotEmpty, NasError, NasNotFound, NasPathTypeMismatch,
+                                     NasPermissionDenied, NasSessionExpired)
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
 from app.services.upload.fingerprint import fingerprint
 from app.services.upload.service import UploadService
 
 TERMINAL = {"已入库", "已终止", "已撤回"}
+
+
+@dataclass
+class CleanupResult:
+    deleted_files: int = 0
+    deleted_directories: int = 0
+    root_removed: bool | None = None
+    verified_absent: bool = False
+    remaining_files: int | None = None
+    remaining_directories: int | None = None
 
 
 class CleanupService:
@@ -66,7 +80,11 @@ class CleanupService:
                 yield relative, batch
             elif batch is None:
                 # 未登记目录中的每个文件也须单独核对，目录本身不做递归清理。
-                if fs.stat(self.paths.join(Region.TEMP, relative)).is_dir:
+                try:
+                    info = fs.stat(self.paths.join(Region.TEMP, relative))
+                except NasNotFound:
+                    continue
+                if info.is_dir:
                     for path, info in walk(fs, base, relative):
                         if not info.is_dir:
                             yield path, None
@@ -87,27 +105,38 @@ class CleanupService:
             if folder.split("/")[0] != target or not stat.is_dir:
                 raise AppError("cleanup_unproven", "临时位置与批次登记不一致", 409)
             registered = {safe_join(folder, row) for row in session.scalars(select(BatchFile.rel_path).where(BatchFile.batch_id == batch.id))}
-            records = [(name, info) for name, info in walk(fs, root, target) if not info.is_dir]
+            records = chain([(target, stat)], walk(fs, root, target))
         manifest = []
         for path, stat in records:
-            if digest and path not in registered:
+            if digest and not stat.is_dir and path not in registered:
                 raise AppError("cleanup_unproven", "存在未登记的临时文件，已停止清理", 409)
-            sha = fingerprint(fs, self.paths.join(Region.TEMP, path), stat.size) if digest else ""
-            manifest.append({"path": path, "size": stat.size, "mtime": stat.mtime, "fingerprint": sha})
+            sha = fingerprint(fs, self.paths.join(Region.TEMP, path), stat.size) if digest and not stat.is_dir else ""
+            manifest.append({"path": path, "kind": "directory" if stat.is_dir else "file",
+                             "size": 0 if stat.is_dir else stat.size, "mtime": stat.mtime, "fingerprint": sha})
         return sorted(manifest, key=lambda entry: entry["path"])
 
     def listing(self, login: LoginContext) -> list[dict]:
         with self.auth.database.session() as session:
             fs = self._actor(session, login)
+            logged_target = func.json_extract(Oplog.after, "$.target")
+            last_cleanup = dict(session.execute(select(logged_target, func.max(Oplog.ts)).where(
+                Oplog.object_type == "cleanup", Oplog.action.in_(("完成临时区清理", "临时区清理中断"))
+            ).group_by(logged_target)).all())
             entries = []
             for target, batch in self._targets(session, fs):
-                files = self._entries(fs, session, target, batch, digest=False)
+                try:
+                    manifest = self._entries(fs, session, target, batch, digest=False)
+                except NasNotFound:
+                    continue  # 其他管理员可能已经完成了本项目的清理。
+                files = [entry for entry in manifest if entry["kind"] == "file"]
                 owner = session.get(User, batch.owner_id) if batch else None
                 entries.append({"key": self._key(target), "label": target, "batch_id": batch.id if batch else None,
                     "project_code": batch.project_code if batch else None, "kind": batch.kind if batch else "orphan",
                     "status": batch.status if batch else "待确认孤儿文件", "owner": (owner.display_name or owner.username) if owner else None,
                     "created_at": batch.created_at if batch else None, "updated_at": batch.updated_at if batch else None,
-                    "eligible": bool(files) and not self._busy(session, target, batch), "files": len(files),
+                    "eligible": not self._busy(session, target, batch), "files": len(files),
+                    "directories": len(manifest) - len(files) - int(batch is not None),
+                    "last_cleanup_at": last_cleanup.get(target),
                     "size": sum(row["size"] for row in files)})
             return entries
 
@@ -122,8 +151,6 @@ class CleanupService:
             if self._busy(session, target, batch):
                 raise AppError("cleanup_active", "活动或异常待恢复批次禁止清理", 409)
             entries = self._entries(fs, session, target, batch, digest=True)
-            if not entries:
-                raise AppError("cleanup_empty", "没有可清理的临时文件", 409)
             row = CleanupPlan(user_id=login.user.id, session_id=login.session_id,
                               batch_id=batch.id if batch else None, target=target, entries=entries)
             session.add(row)
@@ -132,9 +159,80 @@ class CleanupService:
             return row
 
     @staticmethod
-    def _log(session: Session, login: LoginContext, action: str, plan: CleanupPlan, result: str, host: str) -> None:
+    def _log(session: Session, login: LoginContext, action: str, plan: CleanupPlan, result: str, host: str,
+             details: dict | None = None) -> None:
         OplogService(session).write(login.user.id, "admin", action, "cleanup", str(plan.id), None,
-            {"batch_id": plan.batch_id, "target": plan.target, "entries": plan.entries}, result, host)
+            {"batch_id": plan.batch_id, "target": plan.target, "entries": plan.entries, **(details or {})}, result, host)
+
+    def _remove(self, fs: NasFs, plan: CleanupPlan, result: CleanupResult) -> None:
+        directories = []
+        for entry in plan.entries:
+            path = self.paths.join(Region.TEMP, entry["path"])
+            if entry["kind"] == "directory":
+                directories.append(entry["path"])
+                continue
+            info = fs.stat(path)
+            if info.is_dir or (info.size, info.mtime) != (entry["size"], entry["mtime"]) or (
+                    fingerprint(fs, path, info.size) != entry["fingerprint"]):
+                raise AppError("cleanup_stale", "文件已变化，已停止删除", 409)
+            fs.unlink(path)
+            result.deleted_files += 1
+        for relative in sorted(directories, key=lambda path: path.count("/"), reverse=True):
+            # NAS 的 rmdir 只接受空目录；新增文件或类型替换均会令操作失败。
+            fs.rmdir(self.paths.join(Region.TEMP, relative))
+            if relative != plan.target:
+                result.deleted_directories += 1
+        if fs.exists(self.paths.join(Region.TEMP, plan.target)):
+            raise AppError("cleanup_incomplete", "复查时目标仍在临时区", 409)
+        result.verified_absent = True
+        result.root_removed = True if plan.batch_id is not None else None
+        result.remaining_directories = result.remaining_files = 0
+
+    def _inspect_remainder(self, fs: NasFs, plan: CleanupPlan, result: CleanupResult) -> None:
+        base = self.paths.root(Region.TEMP)
+        try:
+            info = fs.stat(self.paths.join(Region.TEMP, plan.target))
+        except NasNotFound:
+            result.verified_absent = True
+            result.root_removed = True if plan.batch_id is not None else None
+            result.remaining_directories = result.remaining_files = 0
+            return
+        result.root_removed = False if plan.batch_id is not None else None
+        if not info.is_dir:
+            result.remaining_files, result.remaining_directories = 1, 0
+            return
+        files = directories = 0
+        for _, child in walk(fs, base, plan.target):
+            if child.is_dir:
+                directories += 1
+            else:
+                files += 1
+        result.remaining_files, result.remaining_directories = files, directories
+
+    @staticmethod
+    def _failure(error: Exception, result: CleanupResult) -> AppError:
+        if isinstance(error, AppError):
+            status, code, reason = error.status_code, error.code, error.message
+        elif isinstance(error, NasDirectoryNotEmpty):
+            status, code, reason = 409, "cleanup_stale", "目录出现额外内容，请重新核对"
+        elif isinstance(error, NasPermissionDenied):
+            status, code, reason = 403, "nas_permission_denied", "当前 NAS 账号没有操作权限"
+        elif isinstance(error, NasSessionExpired):
+            status, code, reason = 401, "nas_session_expired", "NAS 会话已过期，请重新登录"
+        elif isinstance(error, (NasNotFound, NasPathTypeMismatch)):
+            status, code, reason = 409, "cleanup_stale", "确认清单中的路径已变化，请重新核对"
+        elif isinstance(error, NasError):
+            status, code, reason = 503, "nas_unavailable", "NAS 操作失败，请检查连接后重新核对"
+        else:
+            status, code, reason = 500, "cleanup_interrupted", "清理执行中断，请重新核对"
+        message = f"{reason}。已删除 {result.deleted_files} 个文件、{result.deleted_directories} 个子目录。"
+        if result.remaining_files is None:
+            message += "剩余内容待复查。"
+        else:
+            message += f"剩余 {result.remaining_files} 个文件、{result.remaining_directories} 个子目录。"
+            if result.root_removed is False:
+                message += "批次目录仍在。"
+        return AppError(code, message, status, {**asdict(result), "reason": reason})
 
     def execute(self, plan_id: int, confirmation: str, login: LoginContext, host: str) -> CleanupPlan:
         with self.auth.lock:
@@ -154,27 +252,31 @@ class CleanupService:
                 if referenced != batch or self._busy(session, row.target, batch):
                     raise AppError("cleanup_active", "当前状态或文件归属已变化，禁止清理", 409)
                 if self._entries(fs, session, row.target, batch, digest=True) != row.entries:
-                    raise AppError("cleanup_stale", "实际文件与确认清单不一致，请重新预览", 409)
+                    raise AppError("cleanup_stale", "实际文件或目录与确认清单不一致，请重新预览", 409)
                 row.confirmed_at = utcnow()
                 self._log(session, login, "确认临时区清理", row, "成功", host)
-            try:
-                with self.auth.database.session() as session:
-                    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                    fs = self._actor(session, login)
+            result = CleanupResult()
+            failure = None
+            with self.auth.database.session() as session:
+                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                actor = None
+                try:
+                    actor = self._actor(session, login)
+                    self.auth.features.require(session, "ops.cleanup_execute")
                     batch = session.get(Batch, row.batch_id) if row.batch_id else None
                     if self._batches(session).get(row.target.split("/", 1)[0].casefold()) != batch or self._busy(session, row.target, batch):
                         raise AppError("cleanup_active", "清理前批次状态或文件引用已变化", 409)
-                    for entry in row.entries:
-                        path = self.paths.join(Region.TEMP, entry["path"])
-                        info = fs.stat(path)
-                        if info.is_dir or (info.size, info.mtime) != (entry["size"], entry["mtime"]) or (
-                                fingerprint(fs, path, entry["size"]) != entry["fingerprint"]):
-                            raise AppError("cleanup_stale", "实际文件已变化，停止删除", 409)
-                        fs.delete(path)
-            except Exception:
-                with self.auth.database.session() as session:
-                    self._log(session, login, "临时区清理中断", row, "失败", host)
-                raise
-            with self.auth.database.session() as session:
-                self._log(session, login, "完成临时区清理", row, "成功", host)
+                    self._remove(actor, row, result)
+                except Exception as error:
+                    if actor is not None:
+                        try:
+                            self._inspect_remainder(actor, row, result)
+                        except NasError:
+                            pass  # 连接或权限不足时，保留未知的剩余数量。
+                    failure = self._failure(error, result)
+                    self._log(session, login, "临时区清理中断", row, "失败", host, failure.detail)
+                else:
+                    self._log(session, login, "完成临时区清理", row, "成功", host, asdict(result))
+            if failure:
+                raise failure
         return row
