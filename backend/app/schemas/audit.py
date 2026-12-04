@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
@@ -196,9 +196,24 @@ class TodoBatch(BaseModel):
     link: str
 
 
+NoticeKind = Literal["ingested", "inspection_report", "maintenance_failures"]
+
+
+class TodoEvent(BaseModel):
+    token: str
+    label: str
+    link: str
+
+
+class AcknowledgeNotices(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tokens: list[Annotated[str, Field(min_length=1, max_length=100)]] = Field(min_length=1)
+
+
 class TodoItem(BaseModel):
     key: str
     label: str
     count: int
     link: str
     batches: list[TodoBatch]
+    events: list[TodoEvent] = Field(default_factory=list)

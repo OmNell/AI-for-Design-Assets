@@ -12,8 +12,8 @@ from starlette.types import Message, Receive, Scope, Send
 
 from app.api.dependencies import client_host, feature_access, require_login_context
 from app.errors import AppError, error_response
-from app.schemas.catalog import (AssetFinding, DownloadItem, DownloadManyRequest, DownloadProgress, FileCheck, FileRow, ProductDetail,
-                                 ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage)
+from app.schemas.catalog import (AssetFinding, CatalogRevision, DownloadItem, DownloadManyRequest, DownloadProgress, FileCheck, FileRow,
+                                 ProductDetail, ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage, ProjectRow)
 from app.schemas.ingest import ResolvedLink
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import MediaService, NO_CACHE, RangeError, is_image, parse_range, public_error, stream_headers, transfer_chunks
@@ -28,6 +28,18 @@ Transfer = Annotated[str | None, Query(min_length=12, max_length=64, pattern=r"^
 def projects(request: Request, filters: Annotated[ProjectFilters, Query()], login: Login) -> ProjectPage:
     feature_access(request, "catalog.browse", business=True)
     return request.app.state.catalog.list(filters, login, client_host(request))
+
+
+@router.get("/api/projects/revision", response_model=CatalogRevision)
+def catalog_revision(request: Request, login: Login) -> CatalogRevision:
+    feature_access(request, "catalog.browse", business=True)
+    return request.app.state.catalog.revision(login)
+
+
+@router.get("/api/projects/recent", response_model=list[ProjectRow])
+def recent_projects(request: Request, login: Login) -> list[ProjectRow]:
+    feature_access(request, "catalog.browse", business=True)
+    return request.app.state.catalog.recent(login, client_host(request))
 
 
 @router.get("/api/projects/{project_id}", response_model=ProjectDetail)

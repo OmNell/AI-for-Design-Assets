@@ -280,7 +280,7 @@ def test_migrates_and_restores_p0_legacy_database(tmp_path):
     try:
         db.migrate()
         with db.engine.connect() as connection:
-            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0025_review_product_confirm"
+            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0026_todo_acknowledgements"
             assert connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
             assert any(row[2:5] == ("company_industry_map", "company_id", "id")
                        for row in connection.exec_driver_sql("PRAGMA foreign_key_list(projects)"))

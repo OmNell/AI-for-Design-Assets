@@ -9,7 +9,7 @@ import { QueuePage, formatWaiting } from './QueuePage'
 import { OperationPage } from './OperationPage'
 import { OperationExecution } from '../components/ops/OperationExecution'
 import { CompanyMapPage } from './CompanyMapPage'
-import { HomePage } from './HomePage'
+import { HomePage, TodosPage } from './HomePage'
 import { ReviewPage } from './ReviewPage'
 import { useAuthStore } from '../stores/auth'
 import type { AuditData } from '../api/audit'
@@ -435,11 +435,86 @@ it('对照表页新增行业和企业，别名按顿号拆分后保存', async (
 it('首页顶部待办条显示数量并直达对应页面', async () => {
   login(['uploader', 'first_reviewer'])
   serve((url) => url === '/api/todos' ? [{ key: 'rejected', label: '已驳回', count: 1, link: '/batches/5/review', batches: [{ id: 5, label: 'P_企业_项目' }] }, { key: 'first_review', label: '待初审', count: 3, link: '/first-review', batches: [] }] :
-    url === '/api/batches' ? [] : url.startsWith('/api/projects?') ? { items: [], total: 0, page: 1, page_size: 20 } : { version: '0.1.0', mode: 'dev', database_available: true })
+    url === '/api/batches/summary' || url === '/api/projects/recent' ? [] : url === '/api/projects/revision' ? { revision: '1' } : { version: '0.1.0', mode: 'dev', database_available: true })
   mount(<HomePage />, '/')
   await until(() => !!host.querySelector('[data-testid="todos"]'))
   const links = [...host.querySelectorAll<HTMLAnchorElement>('[data-testid="todos"] a')]
   expect(links.map(link => [link.getAttribute('href'), link.textContent])).toEqual([['/batches/5/review', '已驳回1'], ['/first-review', '待初审3']])
+})
+
+it('首页逐条或全部确认当前提醒，失败可重试，新到异常在首页与待办页保持未读', async () => {
+  login(['uploader', 'admin'])
+  const link = '/admin/maintenance?tab=errors'
+  const notice = (token: string) => ({ token, label: `备份失败 ${token}`, link })
+  let events = ['A', 'B', 'C'].map(notice)
+  let fail = true
+  const action = { key: 'first_review', label: '待初审', count: 1, link: '/first-review', batches: [] }
+  serve((url, method, body) => {
+    if (url === '/api/todos') return [action, { key: 'maintenance_failures', label: '巡检或备份任务异常', count: events.length, link, events, batches: [] }]
+    if (method === 'POST' && url === '/api/todos/maintenance_failures/acknowledge') {
+      const { tokens } = body as { tokens: string[] }
+      if (fail) { fail = false; return response({ message: '暂时无法确认' }, 503) }
+      if (tokens.length > 1) events.push(notice('D'))
+      events = events.filter(event => !tokens.includes(event.token))
+      return new Response(null, { status: 204 })
+    }
+    if (url === '/api/projects/revision') return { revision: '1' }
+    return []
+  })
+  mount(<Routes><Route path="/" element={<HomePage />} /><Route path="/todos" element={<TodosPage />} /></Routes>, '/')
+  await until(() => !!host.querySelector('[aria-label="确认已阅：备份失败 A"]'))
+  const panel = host.querySelector('[data-testid="todos"]')!
+  const readA = () => panel.querySelector<HTMLButtonElement>('[aria-label="确认已阅：备份失败 A"]')!
+  act(() => panel.querySelector('summary')!.click())
+  act(() => readA().click())
+  await until(() => panel.textContent!.includes('暂时无法确认'))
+  expect(readA()).not.toBeNull()
+  act(() => readA().click())
+  await until(() => !readA())
+  expect(host.querySelector('[data-testid="attention"]')?.textContent).not.toContain('备份失败 A')
+  act(() => button('全部标为已阅（2）', panel).click())
+  await until(() => panel.textContent!.includes('备份失败 D'))
+  expect(calls.at(-1)?.body).toEqual({ tokens: ['B', 'C'] })
+  expect(host.querySelector('[data-testid="attention"]')?.textContent).toContain('备份失败 D')
+  const all = host.querySelector<HTMLAnchorElement>('a[href="/todos"]')!
+  act(() => all.click())
+  await until(() => host.querySelector('h1')?.textContent === '我的待办')
+  expect(host.textContent).toContain('备份失败 D')
+  expect(host.textContent).not.toContain('备份失败 C')
+  expect(host.querySelector('[data-testid="todos"] a[href="/first-review"]')).not.toBeNull()
+})
+
+it('停留在首页时自动更新批次和提醒，仅目录版本变化才重读最近项目', async () => {
+  login(['uploader'])
+  vi.useFakeTimers()
+  let lifecycle = false
+  let recentReads = 0
+  let summaryReads = 0
+  const batch = { id: 7, batch_no: 'B7', folder_name: '项目上传记录', kind: 'ingest', status: '已入库',
+    queued: false, display_status: '已入库', updated_at: '2026-12-04T12:00:00Z' }
+  try {
+    serve(url => {
+      if (url === '/api/batches/summary') { summaryReads++; return [{ ...batch, asset_status: lifecycle ? '项目已物理删除' : null }] }
+      if (url === '/api/projects/revision') return { revision: lifecycle ? '2' : '1' }
+      if (url === '/api/projects/recent') { recentReads++; return lifecycle ? [] : [{ id: 7, project_name: '最近归档的项目', project_code: 'P001', company_name: '茅台' }] }
+      if (url === '/api/todos') return lifecycle ? [{ key: 'check', label: '待核对', link: '/batches/8/review', batches: [], count: 1 }] : []
+      return { version: '1', database_available: true }
+    })
+    const advance = async (ms: number) => { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
+    mount(<HomePage />, '/')
+    await advance(30); await advance(30)
+    expect(host.textContent).toContain('最近归档的项目')
+    await advance(5000)
+    expect(summaryReads).toBeGreaterThan(1)
+    expect(recentReads).toBe(1)
+    lifecycle = true
+    await advance(5000); await advance(30); await advance(30)
+    expect(recentReads).toBe(2)
+    expect(host.textContent).not.toContain('最近归档的项目')
+    expect(host.querySelector('tbody')?.textContent).toContain('资产现状项目已物理删除')
+    expect(host.querySelector('tbody')?.textContent).toContain('已入库')
+    expect(host.querySelector('[data-testid="todos"]')?.textContent).toContain('待核对')
+  } finally { vi.useRealTimers() }
 })
 
 it('核对页的驳回横幅显示总体意见，被钉的图有标记并可撤回、查看历次意见', async () => {

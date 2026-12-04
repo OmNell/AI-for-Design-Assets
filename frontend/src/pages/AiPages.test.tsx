@@ -120,6 +120,20 @@ it('字段版本冲突保留编辑内容并展示错误', async () => {
   expect(label.value).toBe('改过的提示')
 })
 
+it('从首页进入作废批次可看到立即删除结果及当前资产状态', async () => {
+  const value = { ...batch('已入库'), kind: 'void', display_status: '项目作废并物理删除完成', asset_status: '项目已物理删除' }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/execution')) return response({ status: '已入库', step: 9, step_name: '发布完成' })
+    if (url.endsWith('/operation')) return response({})
+    return response(value)
+  }))
+  detail()
+  await until(() => host.textContent!.includes('执行完成 · 发布完成'))
+  expect(host.textContent).toContain('项目作废并物理删除完成')
+  expect(host.textContent).toContain('项目已物理删除')
+  expect(host.textContent).not.toContain('作废 · 已入库')
+})
+
 it('详情只读显示进度、字段标黄、图级标黄与套装推荐关系', async () => {
   const value = { ...batch('待核对'), tag_labels: { custom: '新增字段' }, products: [
     { id: 1, batch_file_id: 1, kind: 'item', display_name: '杯子', ai_status: 'done', ai_error: null, tags: { category: { value: '无法判断', terms: ['无法判断'], source: 'ai', ai_value: '无法判断', flag: 'uncertain' }, custom: { value: '新值', terms: ['新值'], source: 'ai', ai_value: '新值', flag: null } }, free_text: '一张商品图片', flags: ['multi_object'], relation_items: [], relation_confirmed: false },

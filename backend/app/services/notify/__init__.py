@@ -5,17 +5,19 @@ from collections.abc import Mapping
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.orm import Session
 
-from app.db.models import AiAlert, Batch, InspectionFinding, InspectionRun, Job, User, utcnow
+from app.db.models import AiAlert, Batch, InspectionFinding, TodoAcknowledgement, User, utcnow
 from app.errors import AppError
-from app.schemas.audit import TodoBatch, TodoItem
+from app.schemas.audit import NoticeKind, TodoBatch, TodoItem
 from app.services.admin.company_map import recommend, reviewed_path
 from app.services.ai.orchestrator import PROCESSING, ai_run_stalled
 from app.services.ai.settings import AiSettingsService
 from app.services.auth.service import AuthService
+from app.services.oplog import OplogService
 from app.services.review.policy import recused
+from .notices import unread_notices
 
 LOCAL = timezone(timedelta(hours=8))
 
@@ -53,6 +55,24 @@ class NotifyService:
     def send_dingtalk(self, event: str, batch_id: int) -> None:
         """钉钉发送预留：第一版不外发任何消息。"""
         return None
+
+    def acknowledge(self, actor: User, key: NoticeKind, tokens: list[str], host: str) -> None:
+        with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            user = session.get(User, actor.id)
+            if user is None or not user.enabled:
+                raise AppError("forbidden", "当前账号没有此操作权限", 403)
+            current = unread_notices(session, user, key)
+            if current is None:
+                return
+            requested = set(tokens)
+            visible = [event.token for event in current.events if event.token in requested]
+            if visible:
+                session.execute(insert(TodoAcknowledgement), [
+                    {"user_id": user.id, "event_token": token} for token in visible
+                ])
+                OplogService(session).write(user.id, ",".join(user.roles), "确认待办提醒", "todo", key,
+                                           None, {"tokens": visible}, "成功", host)
 
     def todos(self, actor: User, now: datetime | None = None) -> list[TodoItem]:
         now = now or utcnow()
@@ -119,14 +139,9 @@ class NotifyService:
                 "admin" in roles or ("final_reviewer" in roles and row.final_reviewer_id == user.id))]
             add("ingest", "入库未完成", unfinished, single(unfinished, "/review/{id}"))
 
-            recipients = [Batch.uploader_id == user.id]
-            if roles & {"first_reviewer", "admin"}:
-                recipients.append(Batch.first_reviewer_id == user.id)
-            if roles & {"final_reviewer", "admin"}:
-                recipients.append(Batch.final_reviewer_id == user.id)
-            completed = list(session.scalars(select(Batch).where(Batch.status == "已入库",
-                Batch.kind.in_(("ingest", "supplement")), or_(*recipients)).order_by(Batch.updated_at.desc(), Batch.id.desc())))
-            add("ingested", "入库完成", completed, single(completed, "/batches/{id}"))
+            completed = unread_notices(session, user, "ingested")
+            if completed:
+                items.append(completed)
 
             if "admin" in roles:
                 findings = session.scalar(select(func.count(InspectionFinding.id)).where(
@@ -134,15 +149,10 @@ class NotifyService:
                 if findings:
                     items.append(TodoItem(key="asset_findings", label="正式文件异常待处理", count=findings,
                                           link="/admin/maintenance?tab=inspection", batches=[]))
-                latest = session.scalar(select(InspectionRun).order_by(InspectionRun.id.desc()).limit(1))
-                if latest and latest.status == "done":
-                    items.append(TodoItem(key="inspection_report", label=f"最近巡检报告 · {latest.summary.get('count', 0)} 项异常",
-                                          count=1, link="/admin/maintenance", batches=[]))
-                failed = session.scalar(select(func.count(Job.id)).where(
-                    Job.kind.in_(("inspection", "backup")), Job.status == "failed"))
-                if failed:
-                    items.append(TodoItem(key="maintenance_failures", label="巡检或备份任务异常", count=failed,
-                                          link="/admin/maintenance", batches=[]))
+                for key in ("inspection_report", "maintenance_failures"):
+                    notice = unread_notices(session, user, key)
+                    if notice:
+                        items.append(notice)
             if "final_reviewer" in roles:
                 repairs = session.scalar(select(func.count(func.distinct(InspectionFinding.project_id))).where(
                     InspectionFinding.kind == "archive_broken", InspectionFinding.resolved_at.is_(None)))

@@ -7,7 +7,7 @@ from fastapi.responses import Response
 from app.api.dependencies import client_host, require_role, require_login, require_login_context
 from app.db.models import User
 from app.schemas.auth import Role
-from app.schemas.upload import BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionView, ResumeRequest, TerminateBatchRequest
+from app.schemas.upload import BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionView, ResumeRequest, TerminateBatchRequest
 from app.services.auth.service import COOKIE_NAME, UPLOAD_DEVICE_COOKIE, LoginContext
 
 router = APIRouter(prefix="/api/batches")
@@ -51,6 +51,11 @@ def create(body: CreateBatchRequest, request: Request, login: LoginContext = Dep
 def list_batches(request: Request, role: Role | None = None, status: str | None = Query(default=None, min_length=1, max_length=30),
                  user: User = Depends(require_login)) -> list[BatchResponse]:
     return request.app.state.upload.list(user, role, status)
+
+
+@router.get("/summary", response_model=list[BatchSummary])
+def batch_summaries(request: Request, user: User = Depends(require_login)) -> list[BatchSummary]:
+    return request.app.state.upload.summaries(user)
 
 
 @router.get("/{id}", response_model=BatchResponse)

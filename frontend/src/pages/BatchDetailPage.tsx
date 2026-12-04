@@ -1,5 +1,5 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
-import { Button, Card, Panel } from '../components/ui'
+import { Badge, Button, Card, Panel } from '../components/ui'
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -35,7 +35,7 @@ export function BatchDetailPage() {
   const replace = Number(params.get('replace')) || null
   const user = useAuthStore(state => state.user)
   const query = useQueryClient()
-  const batch = useQuery({ queryKey: ['batch', id], queryFn: () => getBatch(id), enabled: Number.isInteger(id) && id > 0, retry: false,
+  const batch = useQuery({ queryKey: ['batch', id], queryFn: () => getBatch(id), refetchOnWindowFocus: true, enabled: Number.isInteger(id) && id > 0, retry: false,
     refetchInterval: result => ['AI 处理中', '入库中'].includes(result.state.data?.status ?? '') ? 1000 : false,
   })
   const isOperation = !!batch.data?.kind && batch.data.kind !== 'ingest'
@@ -64,7 +64,12 @@ export function BatchDetailPage() {
   const canRetry = canOperate || !!user?.roles.includes('admin')
   const products = value.products ?? []
   return <div className="space-y-6"><Panel><div className="mb-6 flex items-start justify-between gap-6"><div><p className="text-xs text-slate-500">{value.batch_no}</p><h1 className="mt-3 break-all text-2xl font-semibold">{value.folder_name}</h1></div><Link className="shrink-0 text-sm text-blue-700 underline underline-offset-4" to="/">返回首页</Link></div>
-    <p className="text-sm text-emerald-800">{kind ? `${operationLabels[kind]} · ` : ''}{value.status}</p>
+    <div className="flex flex-wrap items-center gap-3 text-sm">
+      <span>{kind ? operationLabels[kind] : '首次入库'} · {value.display_status ?? value.status}</span>
+      {value.asset_status && <span className="flex items-center gap-1.5">资产现状
+        <Badge tone={value.asset_status.includes('物理删除') ? 'danger' : value.asset_status.includes('作废') ? 'warning' : 'info'}>{value.asset_status}</Badge>
+      </span>}
+    </div>
     {kind && value.project_id && <Link to={`/projects/${value.project_id}/operations`} className="mt-3 inline-block text-sm text-blue-700 underline">查看正式资产与操作</Link>}
     {!light && <p className="mt-4 break-all text-sm">推荐位置：{value.recommended_path || '位置待定'}</p>}
     {value.status === 'AI 处理中' && value.pause_reason && <UnderConstruction>{value.pause_reason}</UnderConstruction>}

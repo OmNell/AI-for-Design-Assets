@@ -46,6 +46,13 @@ class Setting(Record, Base):
     encrypted: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
+class TodoAcknowledgement(Base):
+    __tablename__ = "todo_acknowledgements"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    event_token: Mapped[str] = mapped_column(String(100), primary_key=True)
+    acknowledged_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Oplog(Record, Base):
     __tablename__ = "oplog"
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -73,6 +73,28 @@ def test_catalog_search_filters_and_detail(published):
         assert flow.call("one", "GET", f"/api/products/{products['item'].id}").status_code == 404
 
 
+def test_home_recent_checks_access_and_refreshes_after_lifecycle_changes(published, monkeypatch):
+    flow, project, *_ = published
+    url = "/api/projects/recent"
+    revision_url = "/api/projects/revision"
+    revision = flow.call("one", "GET", revision_url).json()["revision"]
+    assert [row["id"] for row in flow.call("one", "GET", url).json()] == [project.id]
+    assert flow.call("other", "GET", url).json() == []
+
+    def unexpected_nas_access(*args, **kwargs):
+        pytest.fail("检测目录版本和读取空列表不应访问任何 NAS 项目")
+
+    monkeypatch.setattr(flow.client.app.state.catalog, "authorize_project", unexpected_nas_access)
+    assert flow.call("one", "GET", revision_url).json() == {"revision": revision}
+    with flow.client.app.state.database.session() as session:
+        session.get(Project, project.id).status = "voided"
+    assert flow.call("one", "GET", revision_url).json()["revision"] != revision
+    assert flow.call("one", "GET", url).json() == []
+    flow.client.cookies.clear()
+    assert flow.client.get(revision_url).status_code == 401
+    assert flow.client.get(url).status_code == 401
+
+
 def test_project_history_preview_uses_registered_file_type_and_availability(published):
     flow, project, _, files, *_ = published
     with flow.client.app.state.database.session() as session:

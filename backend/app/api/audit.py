@@ -8,8 +8,8 @@ from app.api.dependencies import require_login_context
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import NO_CACHE
 from app.db.models import User
-from app.schemas.audit import (AuditResponse, CompanyMap, PassRequest, PathRequest, PinsRequest, ProductConfirmationRequest, QueueItem, RejectRequest,
-                               TodoItem, TreeRoot)
+from app.schemas.audit import (AcknowledgeNotices, AuditResponse, CompanyMap, NoticeKind, PassRequest, PathRequest,
+                               PinsRequest, ProductConfirmationRequest, QueueItem, RejectRequest, TodoItem, TreeRoot)
 from app.schemas.auth import Role
 
 router = APIRouter(prefix="/api")
@@ -32,8 +32,16 @@ def catalog_tree(request: Request, user: User = Depends(require_login)) -> list[
 
 
 @router.get("/todos", response_model=list[TodoItem])
-def todos(request: Request, user: User = Depends(require_login)) -> list[TodoItem]:
+def todos(request: Request, response: Response, user: User = Depends(require_login)) -> list[TodoItem]:
+    response.headers.update(NO_CACHE)
     return request.app.state.notify.todos(user)
+
+
+@router.post("/todos/{key}/acknowledge", status_code=204)
+def acknowledge(key: NoticeKind, body: AcknowledgeNotices, request: Request,
+                user: User = Depends(require_login)) -> Response:
+    request.app.state.notify.acknowledge(user, key, body.tokens, client_host(request))
+    return Response(status_code=204)
 
 
 @router.get("/review/queue", response_model=list[QueueItem])

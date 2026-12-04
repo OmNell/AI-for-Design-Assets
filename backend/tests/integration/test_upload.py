@@ -154,6 +154,7 @@ def test_active_upload_survives_expiry_but_logout_requires_resume(upload_client:
     assert chunk(client, batch, 1, b"efgh").status_code == 401
     assert client.get(f'/api/batches/{batch["id"]}/upload-state', headers=headers(batch)).status_code == 401
     assert client.get('/api/batches').status_code == 401
+    assert client.get('/api/batches/summary').status_code == 401
     assert client.post('/api/auth/login', json={"username": "one", "password": "fake"}).status_code == 200
     assert client.get(f'/api/batches/{batch["id"]}').json()["status"] == "上传中断"
     resumed = client.post(f'/api/batches/{batch["id"]}/resume', json={**body(), **prefix(b"abcd")}).json()

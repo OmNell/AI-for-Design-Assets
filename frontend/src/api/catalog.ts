@@ -43,6 +43,8 @@ export function getProjects({ q, won, industry, company, page, sort }: ProjectQu
   return request(`/api/projects?${params}`)
 }
 export const getProject = (id: number): Promise<ProjectDetail> => request(`/api/projects/${id}`)
+export const getRecentProjects = (): Promise<ProjectRow[]> => request('/api/projects/recent')
+export const getCatalogRevision = (): Promise<{ revision: string }> => request('/api/projects/revision')
 export const getProjectLogs = (id: number, beforeId: number): Promise<{ total: number; items: ProjectDetail['logs']; next_before_id: number | null }> =>
   request(`/api/projects/${id}/logs?before_id=${beforeId}`)
 export const getProjectFiles = (id: number, category?: string): Promise<FileRow[]> => request(`/api/projects/${id}/files${category ? `?category=${encodeURIComponent(category)}` : ''}`)

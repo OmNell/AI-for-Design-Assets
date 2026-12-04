@@ -59,6 +59,12 @@ def state(flow, batch_id, actor="final"):
     return response.json()
 
 
+def summaries(flow, actor="one"):
+    response = flow.call(actor, "GET", "/api/batches/summary")
+    assert response.status_code == 200, response.text
+    return {row["id"]: row for row in response.json()}
+
+
 def interrupt_after_install(patch):
     install = ShadowTree.install
 
@@ -119,6 +125,10 @@ def test_whole_project_void_then_restore_from_split_install(settings, tmp_path, 
     app = app_for(settings, tmp_path)
     with TestClient(app) as client:
         flow, project, product, link = initialized(client, ["单品/杯.jpg", "套装/组.jpg"])
+        entry = summaries(flow)[flow.bid]
+        assert entry["display_status"] == "入库完成" and entry["asset_status"] is None
+        assert "files" not in entry and "products" not in entry
+        assert summaries(flow, "other") == {}
         params = {"project": True, "reason": "退档"}
         batch_id = create(flow, project, "void", params)
         submit(flow, batch_id, params)
@@ -127,6 +137,8 @@ def test_whole_project_void_then_restore_from_split_install(settings, tmp_path, 
             approve(flow, first="one")
             assert app.state.jobs.wait_idle(8)
         assert state(flow, batch_id)["status"] == "入库异常"
+        failed = summaries(flow)[batch_id]
+        assert failed["display_status"] == "执行异常" and failed["asset_status"] is None
         assert flow.call("other", "GET", "/l/" + link).json()["status"] == "active"
         assert flow.call("final", "POST", f"/api/operations/{batch_id}/execute", {}).status_code == 200
         assert app.state.jobs.wait_idle(8)
@@ -135,6 +147,9 @@ def test_whole_project_void_then_restore_from_split_install(settings, tmp_path, 
         with app.state.database.session() as session:
             row = session.get(Project, project.id)
             assert row.current_path.startswith("_已作废项目/") and row.restore_path == project.current_path
+        rows = summaries(flow)
+        assert rows[batch_id]["display_status"] == "项目作废完成"
+        assert rows[flow.bid]["asset_status"] == rows[batch_id]["asset_status"] == "项目已作废"
         params["reason"] = "重新使用"
         batch_id = create(flow, project, "restore", params)
         submit(flow, batch_id, params)
@@ -152,6 +167,9 @@ def test_whole_project_void_then_restore_from_split_install(settings, tmp_path, 
             assert row.canonical_path == project.current_path and row.status == "active"
             assert session.get(Product, product.id).status == "active"
         assert flow.call("other", "GET", "/l/" + link).json()["status"] == "active"
+        rows = summaries(flow)
+        assert rows[batch_id]["display_status"] == "项目恢复完成"
+        assert rows[flow.bid]["asset_status"] == "项目已恢复"
 
 
 def test_purge_requires_cooling_and_two_confirmations_and_removes_approved_copies(settings, tmp_path, monkeypatch):
@@ -166,6 +184,8 @@ def test_purge_requires_cooling_and_two_confirmations_and_removes_approved_copie
         assert state(flow, batch_id)["status"] == "已入库"
         actor = "admin"
         draft = create(flow, project, "purge", params, actor)
+        pending = summaries(flow, actor)[draft]
+        assert pending["display_status"] == "待核对" and pending["asset_status"] == "部分资产已作废"
         rejected = flow.call(actor, "POST", f"/api/batches/{draft}/operation/submit",
                              {"params": {**params, "confirm": product.product_code}})
         assert rejected.status_code == 409
@@ -210,6 +230,9 @@ def test_purge_requires_cooling_and_two_confirmations_and_removes_approved_copie
                          {"confirm_code": product.product_code}).status_code == 200
         assert app.state.jobs.wait_idle(8)
         assert state(flow, draft)["status"] == "已入库"
+        purged = summaries(flow, actor)[draft]
+        assert purged["display_status"] == "所选商品物理删除完成"
+        assert purged["asset_status"] == summaries(flow)[flow.bid]["asset_status"] == "部分资产已物理删除"
         resolved = flow.call("other", "GET", "/l/" + link).json()
         assert resolved["status"] == "deleted" and resolved["delete_reason"] == "删除测试"
         with app.state.database.session() as session:
@@ -350,6 +373,15 @@ def test_immediate_void_removes_approved_file_or_project_on_final_pass(settings,
         assert passed.status_code == 200, passed.text
         assert app.state.jobs.wait_idle(8)
         assert state(flow, batch)["status"] == "已入库"
+        completed = summaries(flow, "admin")[batch]
+        assert completed["status"] == "已入库"
+        assert completed["display_status"] == ("项目" if whole_project else "所选文件") + "作废并物理删除完成"
+        assert completed["asset_status"] == summaries(flow)[flow.bid]["asset_status"] == (
+            "项目已物理删除" if whole_project else "部分资产已物理删除")
+        detail = flow.call("admin", "GET", f"/api/batches/{batch}").json()
+        for field in ("status", "display_status", "asset_status"):
+            assert detail[field] == completed[field]
+        assert flow.call("other", "GET", f"/api/batches/{batch}").status_code == 403
         assert flow.call("other", "GET", "/l/" + link).json()["status"] == ("deleted" if whole_project else "active")
         with app.state.database.session() as session:
             assert session.get(Project, project.id).status == ("deleted" if whole_project else "active")

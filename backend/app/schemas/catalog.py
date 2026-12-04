@@ -29,6 +29,10 @@ class ProjectPage(BaseModel):
     page_size: int
 
 
+class CatalogRevision(BaseModel):
+    revision: str
+
+
 class ProductBrief(BaseModel):
     id: int
     product_code: str

@@ -11,14 +11,14 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import contextmanager
 from weakref import WeakValueDictionary
 
-from sqlalchemy import func, or_, select, true
+from sqlalchemy import ColumnElement, func, or_, select, true
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from app.db.models import Batch, BatchFile, BatchProduct, CompanyIndustryMap, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
 from app.errors import AppError
 from app.schemas.auth import Role
-from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, UploadFileResponse
+from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, UploadFileResponse
 from app.services.admin.company_map import batch_affiliation, match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
 from app.services.features.jobs import paused_ai_feature
@@ -29,6 +29,7 @@ from app.services.oplog import OplogService
 from app.services.preflight import check, ignored
 from app.services.postops.supplement import active_batch_id, catalog_files, classify_file, project_for_supplement
 from .fingerprint import HashState, fingerprint
+from .summary import batch_summaries
 from app.services.thumbs import ThumbService, is_main_image
 from app.services.ai.orchestrator import AiService, active_products
 from app.services.ai import pre_descriptions as descriptions
@@ -262,6 +263,7 @@ class UploadService:
 
     def view(self, batch_id: int, actor: User) -> BatchResponse:
         with self.lock, self.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN")
             batch = session.get(Batch, batch_id)
             if batch is None:
                 raise AppError("batch_not_found", "批次不存在", 404)
@@ -270,7 +272,11 @@ class UploadService:
                 or user.id == batch.first_reviewer_id and "first_reviewer" in user.roles
                 or user.id == batch.final_reviewer_id and "final_reviewer" in user.roles):
                 raise AppError("forbidden", "无权查看该批次", 403)
-            return self._snapshot(session, batch)
+            detail = self._snapshot(session, batch)
+            summary = batch_summaries(session, Batch.id == batch_id)[0]
+            detail.display_status = summary.display_status
+            detail.asset_status = summary.asset_status
+            return detail
 
     @staticmethod
     def _description_batch(session: Session, batch_id: int, login: LoginContext) -> tuple[Batch, User]:
@@ -530,23 +536,31 @@ class UploadService:
                 self._activity[batch.id] = time.monotonic()
             return self._snapshot(session, batch)
 
+    @staticmethod
+    def _list_scope(session: Session, actor: User, role: Role | None = None) -> ColumnElement[bool]:
+        user = session.get(User, actor.id)
+        if user is None or not user.enabled:
+            raise AppError("forbidden", "当前账号没有此操作权限", 403)
+        roles = set(user.roles)
+        if roles & UPLOAD_ROLES:
+            roles.add(Role.UPLOADER)
+        selected = role or Role.UPLOADER
+        if selected not in roles:
+            raise AppError("forbidden", "当前账号没有所选角色", 403)
+        return {
+            Role.UPLOADER: or_(Batch.uploader_id == user.id, Batch.owner_id == user.id),
+            Role.FIRST_REVIEWER: Batch.first_reviewer_id == user.id,
+            Role.FINAL_REVIEWER: Batch.final_reviewer_id == user.id,
+            Role.ADMIN: true(),
+        }[selected]
+
+    def summaries(self, actor: User) -> list[BatchSummary]:
+        with self.lock, self.database.session() as session:
+            return batch_summaries(session, self._list_scope(session, actor))
+
     def list(self, actor: User, role: Role | None = None, status: str | None = None) -> list[BatchResponse]:
         with self.lock, self.database.session() as session:
-            user = session.get(User, actor.id)
-            if user is None or not user.enabled:
-                raise AppError("forbidden", "当前账号没有此操作权限", 403)
-            roles = set(user.roles)
-            if roles & UPLOAD_ROLES:
-                roles.add(Role.UPLOADER)
-            selected = role or Role.UPLOADER
-            if selected not in roles:
-                raise AppError("forbidden", "当前账号没有所选角色", 403)
-            scope = {
-                Role.UPLOADER: or_(Batch.uploader_id == user.id, Batch.owner_id == user.id),
-                Role.FIRST_REVIEWER: Batch.first_reviewer_id == user.id,
-                Role.FINAL_REVIEWER: Batch.final_reviewer_id == user.id,
-                Role.ADMIN: true(),
-            }[selected]
+            scope = self._list_scope(session, actor, role)
             query = select(Batch).where(scope)
             if status is not None:
                 query = query.where(Batch.status == status)

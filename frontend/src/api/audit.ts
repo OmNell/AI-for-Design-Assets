@@ -1,4 +1,4 @@
-import { request } from './client'
+import { request, requestResponse } from './client'
 import type { FrozenOperation, OperationKind } from './operations'
 import type { ReviewData, RoundView, PinView } from './review'
 
@@ -25,14 +25,18 @@ export interface AuditData { version: string; pauses?: Record<string, string>; o
   confirmed_product_ids: number[]
 }
 export interface PinInput { batch_product_id: number; x: number; y: number; text: string }
-export interface Todo { key: string; label: string; count: number; link: string; batches: { id: number; label: string; link: string }[] }
+export interface TodoEvent { token: string; label: string; link: string }
+export interface Todo { key: string; label: string; count: number; link: string; batches: { id: number; label: string; link: string }[]; events?: TodoEvent[] }
 export type Stage = 'first' | 'final'
 
 const json = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
 export const getCompanyMap = (): Promise<CompanyMap> => request('/api/admin/company-map')
 export const saveCompanyMap = (body: CompanyMap): Promise<CompanyMap> => request('/api/admin/company-map', json('PUT', body))
 export const getCatalogTree = (): Promise<TreeRoot[]> => request('/api/catalog/tree')
-export const getTodos = (): Promise<Todo[]> => request('/api/todos')
+export const getTodos = (signal?: AbortSignal): Promise<Todo[]> => request('/api/todos', { signal })
+export const acknowledgeTodos = async (key: string, tokens: string[]): Promise<void> => {
+  await requestResponse(`/api/todos/${encodeURIComponent(key)}/acknowledge`, json('POST', { tokens }))
+}
 export const getQueue = (stage: Stage): Promise<QueueItem[]> => request(`/api/review/queue?stage=${stage}`)
 export const getAudit = (id: number): Promise<AuditData> => request(`/api/review/${id}`)
 const write = (version: string, method: string, body: unknown): RequestInit => ({

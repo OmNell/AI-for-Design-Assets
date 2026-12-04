@@ -86,6 +86,18 @@ class UploadFileResponse(BaseModel):
     conflict_choice: str | None = None
 
 
+class BatchSummary(BaseModel):
+    id: int
+    batch_no: str
+    folder_name: str
+    kind: str
+    status: str
+    display_status: str
+    asset_status: str | None
+    queued: bool
+    updated_at: datetime
+
+
 class BatchResponse(BaseModel):
     id: int
     batch_no: str
@@ -96,6 +108,8 @@ class BatchResponse(BaseModel):
     folder_name: str
     original_folder_name: str
     status: str
+    display_status: str | None = None
+    asset_status: str | None = None
     queued: bool
     won: bool
     terminated_at: datetime | None = None

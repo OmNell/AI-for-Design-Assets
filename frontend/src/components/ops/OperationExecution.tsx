@@ -49,10 +49,11 @@ export function OperationExecution({ batchId, kind, projectId }: { batchId: numb
   if (execution.isPending) return <Panel><p role="status">正在获取执行进度…</p></Panel>
   if (execution.isError) return <Panel><p role="alert">{execution.error.message}</p></Panel>
   const value = execution.data
+  const workflowLabels: Record<string, string> = { 已入库: '执行完成', 入库中: '执行中', 入库异常: '执行异常' }
   return <Panel><div className="space-y-4">
     <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-xl font-semibold">操作执行进度</h2>
       {projectId && <Link to={`/projects/${projectId}/operations`} className="text-sm text-blue-700 underline">返回资产操作</Link>}</div>
-    <p role="status">{value.status} · {value.step_name || `第 ${value.step} 步`}</p>
+    <p role="status">{workflowLabels[value.status] ?? value.status} · {value.step_name || `第 ${value.step} 步`}</p>
     {purgePaused && ['入库中', '入库异常'].includes(value.status) && <UnderConstruction>仍可查看物理删除清单和进度</UnderConstruction>}
     {value.error && !purgePaused && <p className="rounded-xl bg-amber-100 p-3 text-sm text-amber-950">{value.error}</p>}
     {deleting && !!value.purge_files?.length && <PurgeList preview={value} />}

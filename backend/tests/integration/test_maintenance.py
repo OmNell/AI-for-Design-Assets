@@ -1,6 +1,7 @@
 """隔离工作台的只读巡检、双审修复、数据库备份及临时区清理。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from pathlib import Path
@@ -12,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import BackupRecord, Batch, BatchFile, CatalogFile, InspectionFinding, InspectionRun, Job, Link, PostopPlan, Product, Project
+from app.db.models import BackupRecord, Batch, BatchFile, CatalogFile, InspectionFinding, InspectionRun, Job, Link, Oplog, PostopPlan, Product, Project
 from app.main import create_app
 from app.services import archive
 from app.services.archive import publication
@@ -641,3 +642,70 @@ def test_error_list_retries_the_formal_product_and_hides_old_ai_alerts(maintaine
     assert retry.status_code == 200, retry.text
     assert app.state.jobs.wait_idle(8)
     assert all(item["kind"] != "embedding" for item in flow.call("admin", "GET", "/api/admin/maintenance/errors").json())
+
+
+def test_acknowledged_maintenance_notices_are_personal_and_versioned(maintained):
+    flow, _, _, _ = maintained
+    db = flow.client.app.state.database
+    flow.roles("other", ["admin"])
+
+    def notices(actor="admin"):
+        return {item["key"]: item for item in flow.call(actor, "GET", "/api/todos").json()}
+
+    def acknowledge(key, events, actor="admin"):
+        return flow.call(actor, "POST", f"/api/todos/{key}/acknowledge", {"tokens": [e["token"] for e in events]})
+
+    run, _ = inspect(flow)
+    stamp = datetime.now(timezone.utc)
+    with db.session() as session:
+        failure = Job(kind="inspection", status="failed", payload={}, error="读取报告失败", finished_at=stamp)
+        session.add(failure)
+    initial = notices()
+    old_report = initial["inspection_report"]["events"]
+    old_failure = initial["maintenance_failures"]["events"]
+    assert len(old_failure) == 1 and f"巡检任务 #{failure.id}" in old_failure[0]["label"]
+    assert old_failure[0]["link"].endswith("?tab=errors") and f"#{run['id']}" in old_report[0]["label"]
+    assert acknowledge("maintenance_failures", old_failure, "one").status_code == 403
+    assert acknowledge("first_review", old_failure).status_code == 422
+    with db.session() as session:
+        session.add(Job(kind="backup", status="failed", payload={}, error="备份失败", finished_at=stamp))
+    assert acknowledge("maintenance_failures", old_failure).status_code == 204
+    remaining = notices()["maintenance_failures"]
+    assert remaining["count"] == 1 and "备份任务" in remaining["events"][0]["label"]
+    assert notices("other")["maintenance_failures"]["count"] == 2
+    assert acknowledge("maintenance_failures", remaining["events"]).status_code == 204
+    assert "maintenance_failures" not in notices()
+    # 同一任务重试后再次失败，即使旧页面再次提交已阅，也只能影响上次失败的提醒。
+    with db.session() as session:
+        session.get(Job, failure.id).finished_at = stamp + timedelta(minutes=1)
+    assert acknowledge("maintenance_failures", old_failure).status_code == 204
+    assert notices()["maintenance_failures"]["count"] == 1
+    assert notices()["maintenance_failures"]["events"][0]["token"] != old_failure[0]["token"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        clicks = [pool.submit(acknowledge, "inspection_report", old_report) for _ in range(2)]
+        assert all(click.result().status_code == 204 for click in clicks)
+    assert "inspection_report" not in notices() and "inspection_report" in notices("other")
+    inspect(flow)
+    assert acknowledge("inspection_report", old_report).status_code == 204
+    assert notices()["inspection_report"]["count"] == 1
+    with db.session() as session:
+        assert session.get(Job, failure.id).status == "failed"
+        assert session.get(InspectionRun, run["id"]).status == "done"
+        assert len(list(session.scalars(select(Oplog).where(Oplog.action == "确认待办提醒")))) == 3
+
+
+def test_completion_acknowledgements_and_superseded_projects(maintained):
+    flow, project, _, _ = maintained
+    def completed(actor):
+        return next((row for row in flow.call(actor, "GET", "/api/todos").json() if row["key"] == "ingested"), None)
+    original = completed("one")
+    body = {"tokens": [event["token"] for event in original["events"]]}
+    url = "/api/todos/ingested/acknowledge"
+    assert completed("other") is None and flow.call("other", "POST", url, body).status_code == 204
+    assert completed("one")["count"] == 1
+    for _ in range(2):
+        assert flow.call("one", "POST", url, body).status_code == 204
+    assert completed("one") is None and completed("final")["count"] == 1
+    with flow.client.app.state.database.session() as session:
+        session.get(Project, project.id).status = "voided"
+    assert completed("final") is None

@@ -1,44 +1,26 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from 'react-router'
-import { getBatches } from '../api/upload'
+import { getBatchSummaries } from '../api/upload'
 import { operationHref, operationLabels } from '../api/operations'
 import { getHealth } from '../api/health'
-import { getTodos, type Todo } from '../api/audit'
-import { getProjects } from '../api/catalog'
+import { getCatalogRevision, getRecentProjects } from '../api/catalog'
 import { getRecovery } from '../api/recovery'
 import { roleLabels } from '../api/types'
 import { useAuthStore } from '../stores/auth'
 import { Badge, ContextPane, EmptyState, ErrorState, Icon, LoadingState, Panel, Table } from '../components/ui'
-import { canAccess, isVisible, navigation } from '../app/navigation'
+import { canAccess, navigation } from '../app/navigation'
 import { useFeatureVisibility } from '../components/FeatureVisibility'
+import { WorkbenchTodos, useWorkbenchTodos, workbenchUpdates } from '../components/WorkbenchTodos'
 
-function TodoLink({ item }: { item: Todo }) {
-  const count = <Badge tone={item.count ? 'info' : 'neutral'}>{item.count}</Badge>
-  const style = 'flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm hover:border-blue-200 hover:bg-blue-50'
-  const available = useFeatureVisibility()
-  const route = navigation.find(entry => entry.path === item.link)
-  const paused = route && !isVisible(route, available)
-  if (item.link !== '/') return paused && !item.count ? null
-    : <Link to={item.link} className={style}><span>{item.label}{paused && ' · 正在建设中'}</span>{count}</Link>
-  return <details><summary className={style}>{item.label}{count}</summary>
-    <ul className="space-y-1 px-2 py-2">{item.batches.map(batch =>
-      <li key={batch.id}><Link to={batch.link} className="ui-link break-words">{batch.label}</Link></li>)}</ul></details>
-}
-
-function useTodos() {
-  return useQuery({ queryKey: ['todos'], queryFn: getTodos, refetchInterval: 30000 })
-}
-
-function Todos({ data }: { data: ReturnType<typeof useTodos> }) {
-  if (data.isPending) return <LoadingState>正在读取待办…</LoadingState>
-  if (data.isError) return <ErrorState retry={() => void data.refetch()}>{data.error.message}</ErrorState>
-  return data.data.length ? <nav aria-label="待办" data-testid="todos" className="grid gap-2 sm:grid-cols-2">{data.data.map(item => <TodoLink key={item.key} item={item} />)}</nav> :
-    <EmptyState title="目前没有待办" />
+function statusTone(label: string, completed: boolean) {
+  if (/物理删除|失败|异常/.test(label)) return 'danger'
+  if (/作废|驳回/.test(label)) return 'warning'
+  return completed ? 'success' : 'info'
 }
 
 export function TodosPage() {
-  const todos = useTodos()
-  return <div className="space-y-4"><h1 className="text-2xl font-semibold">我的待办</h1><Panel><Todos data={todos} /></Panel></div>
+  const todos = useWorkbenchTodos()
+  return <div className="space-y-4"><h1 className="text-2xl font-semibold">我的待办</h1><Panel><WorkbenchTodos state={todos} /></Panel></div>
 }
 
 export function HomePage() {
@@ -51,10 +33,11 @@ export function HomePage() {
   const admin = user.roles.includes('admin')
   const health = useQuery({ queryKey: ['health'], queryFn: () => getHealth() })
   const recovery = useQuery({ queryKey: ['asset-recovery'], queryFn: getRecovery, enabled: admin })
-  const batches = useQuery({ queryKey: ['batches'], queryFn: getBatches, enabled: upload })
-  const recent = useQuery({ queryKey: ['projects', 'home-recent'], queryFn: () => getProjects({ q: '', won: '', industry: '', company: '', page: 1, sort: 'newest' }), enabled: catalog })
-  const todos = useTodos()
-  const attention = todos.data?.filter(item => item.count > 0) ?? []
+  const batches = useQuery({ queryKey: ['batches', 'summary', user.id], queryFn: ({ signal }) => getBatchSummaries(signal), enabled: upload, ...workbenchUpdates })
+  const revision = useQuery({ queryKey: ['catalog-revision', user.id], queryFn: () => getCatalogRevision(), enabled: catalog, ...workbenchUpdates })
+  const recent = useQuery({ queryKey: ['projects', 'home-recent', user.id, revision.data?.revision],
+    queryFn: () => getRecentProjects(), enabled: catalog && revision.data !== undefined, refetchOnWindowFocus: true })
+  const todos = useWorkbenchTodos()
   const results = batches.data ?? []
   return <div className="min-w-0 space-y-5">
     <header className="flex flex-wrap items-end justify-between gap-3">
@@ -71,21 +54,23 @@ export function HomePage() {
       <div className="min-w-0 space-y-5">
         <Panel><div className="mb-4 flex items-center justify-between gap-3">
           <h2 className="font-semibold">我的待办</h2><Link to="/todos" className="ui-link text-xs">查看全部待办</Link>
-        </div><Todos data={todos} /></Panel>
+        </div><WorkbenchTodos state={todos} /></Panel>
         {upload && <section className="ui-panel overflow-hidden">
           <h2 className="px-5 py-4 font-semibold">我的上传与操作批次</h2>
           {batches.isPending ? <LoadingState>正在加载批次…</LoadingState> : batches.isError ? <ErrorState retry={() => void batches.refetch()}>{batches.error.message}</ErrorState> : results.length ?
-            <Table label="我的批次"><thead><tr><th>批次</th><th>状态</th><th>最后更新</th><th>操作</th></tr></thead>
+            <Table label="我的批次"><thead><tr><th>批次</th><th>批次进度或结果</th><th>批次更新时间</th><th>操作</th></tr></thead>
               <tbody>{results.map(batch => <tr key={batch.id}><td className="min-w-0 max-w-[32rem]">
                 <p className="break-words font-medium">{batch.folder_name}</p><p className="mt-1 text-xs text-slate-500">{batch.batch_no}{batch.kind && batch.kind !== 'ingest' && ` · ${operationLabels[batch.kind]}`}</p>
-              </td><td><Badge tone={batch.status.includes('异常') || batch.status.includes('失败') ? 'danger' : batch.status === '已入库' ? 'success' : 'info'}>{batch.queued ? '排队中' : batch.status}</Badge></td>
+                {batch.asset_status && <p className="mt-2 text-xs font-medium"><span className="mr-1 text-slate-500">资产现状</span>
+                  <Badge tone={statusTone(batch.asset_status, false)}>{batch.asset_status}</Badge></p>}
+              </td><td><Badge tone={statusTone(batch.display_status, batch.status === '已入库')}>{batch.queued ? '排队中' : batch.display_status}</Badge></td>
                 <td className="whitespace-nowrap text-xs text-slate-500">{new Date(batch.updated_at).toLocaleString('zh-CN')}</td>
                 <td><Link to={operationHref(batch.id, batch.kind, batch.status)} className="ui-link whitespace-nowrap">{['上传中', '上传中断'].includes(batch.status) ? '继续上传' : ['待核对', '已驳回'].includes(batch.status) ? '去核对' : '查看详情'}</Link></td></tr>)}</tbody></Table> :
             <EmptyState title="暂无批次">{canUploadNew && <Link to="/upload" className="ui-link">上传项目文件夹</Link>}</EmptyState>}
         </section>}
         {catalog && <Panel><div className="mb-3 flex items-center justify-between gap-3"><h2 className="font-semibold">最近入库项目</h2><Link to="/projects" className="ui-link text-xs">浏览全部资产</Link></div>
-          {recent.isPending ? <LoadingState /> : recent.isError ? <ErrorState retry={() => void recent.refetch()}>{recent.error.message}</ErrorState> : recent.data.items.length ?
-            <ul className="divide-y divide-slate-100">{recent.data.items.slice(0, 5).map(item =>
+          {revision.isError ? <ErrorState retry={() => void revision.refetch()}>{revision.error.message}</ErrorState> : recent.isPending ? <LoadingState /> : recent.isError ? <ErrorState retry={() => void recent.refetch()}>{recent.error.message}</ErrorState> : recent.data.length ?
+            <ul className="divide-y divide-slate-100">{recent.data.map(item =>
               <li key={item.id}><Link to={`/projects/${item.id}`} className="flex items-center gap-3 py-2 hover:text-blue-700">
                 <span className="rounded-md bg-blue-50 p-2 text-blue-600"><Icon name="folder" /></span>
                 <span className="min-w-0 flex-1"><span className="block truncate font-medium">{item.project_name}</span><span className="text-xs text-slate-500">{item.project_code} · {item.company_name}</span></span>
@@ -104,8 +89,7 @@ export function HomePage() {
             {admin && <Link to="/admin/maintenance" className="ui-link mt-2 flex items-center gap-2"><Icon name="settings" />运营管理</Link>}
           </section>}
           <section className="py-4"><h3 className="mb-3 font-semibold">需要关注</h3>
-            {attention.length ? <div className="space-y-2">{attention.map(item => <TodoLink key={item.key} item={item} />)}</div> :
-              <p className="text-sm text-slate-500">{todos.isPending ? '正在读取…' : todos.isError ? '待办暂不可用' : '暂无待处理事项'}</p>}
+            <WorkbenchTodos state={todos} compact />
           </section>
           <section className="pt-4"><h3 className="mb-3 font-semibold">系统健康</h3>
             {health.isError ? <ErrorState>{health.error.message}</ErrorState> : health.isPending ? <LoadingState /> :

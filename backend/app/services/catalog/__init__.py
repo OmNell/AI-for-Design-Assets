@@ -1,13 +1,17 @@
 """正式卡片柜的只读项目、商品和资料列表。"""
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
+from hashlib import sha256
+from itertools import islice
+
 from sqlalchemy import Select, func, or_, select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 
 from app.db.models import (Batch, CatalogFile, CompanyIndustryMap, HistoryVersion, Industry, InspectionFinding, Link,
                            Oplog, Product, ProductRelation, ProductTag, Project, User)
 from app.errors import AppError
-from app.schemas.catalog import (AssetFinding, FileRow, FolderCount, HistoryRow, LogRow, ProductBrief, ProductDetail,
+from app.schemas.catalog import (AssetFinding, CatalogRevision, FileRow, FolderCount, HistoryRow, LogRow, ProductBrief, ProductDetail,
                                  ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage, ProjectRow, TagRow)
 from app.services.ai.field_catalog import FIXED_FIELDS, fixed_fields
 from app.services.auth.service import AuthService, LoginContext
@@ -112,22 +116,45 @@ class CatalogService:
     def selection(self, session: Session, filters: ProjectFilters) -> list[Project]:
         return list(session.scalars(self.selection_query(filters)))
 
-    def list(self, filters: ProjectFilters, login: LoginContext, host: str) -> ProjectPage:
-        with self.auth.database.session() as session:
-            self.media._check_login(session, login)
-            matching = self.selection(session, filters)
-        visible: dict[int, str] = {}
-        for project in matching:
+    def _visible_paths(self, projects: Iterable[Project], login: LoginContext, host: str) -> Iterator[tuple[int, str]]:
+        for project in projects:
             try:
                 self.authorize_project(project, login, host)
             except (NasNotFound, NasPermissionDenied):
                 continue
-            visible[project.id] = project.current_path
+            yield project.id, project.current_path
+
+    def _rows_at_paths(self, session: Session, paths: list[tuple[int, str]]) -> list[ProjectRow]:
+        return [self._row(session, row) for pid, path in paths
+                if (row := session.get(Project, pid)) and row.status == "active" and row.current_path == path]
+
+    def revision(self, login: LoginContext) -> CatalogRevision:
+        with self.auth.database.session() as session:
+            self.media._check_login(session, login)
+            count, updated = session.execute(select(func.count(Project.id), func.max(Project.updated_at))
+                                              .where(Project.status == "active")).one()
+            token = sha256(f"{count}:{updated}".encode()).hexdigest()
+            return CatalogRevision(revision=token)
+
+    def recent(self, login: LoginContext, host: str) -> list[ProjectRow]:
+        with self.auth.database.session() as session:
+            self.media._check_login(session, login)
+            query = self.selection_query(ProjectFilters()).options(load_only(Project.id, Project.current_path))
+            candidates = session.scalars(query.execution_options(yield_per=32))
+            visible = list(islice(self._visible_paths(candidates, login, host), 5))
+        with self.auth.database.session() as session:
+            self.media._check_login(session, login)
+            return self._rows_at_paths(session, visible)
+
+    def list(self, filters: ProjectFilters, login: LoginContext, host: str) -> ProjectPage:
+        with self.auth.database.session() as session:
+            self.media._check_login(session, login)
+            matching = self.selection(session, filters)
+        visible = list(self._visible_paths(matching, login, host))
         offset = (filters.page - 1) * filters.page_size
         with self.auth.database.session() as session:
             self.media._check_login(session, login)
-            rows = [self._row(session, row) for pid in list(visible)[offset:offset + filters.page_size]
-                    if (row := session.get(Project, pid)) and row.status == "active" and row.current_path == visible[pid]]
+            rows = self._rows_at_paths(session, visible[offset:offset + filters.page_size])
             OplogService(session).write(login.user.id, ",".join(login.user.roles), "查找项目", "project", None, None,
                                         {"filters": filters.model_dump(), "matches": len(visible)}, "成功", host)
             return ProjectPage(items=rows, total=len(visible), page=filters.page, page_size=filters.page_size)
