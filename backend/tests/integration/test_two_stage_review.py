@@ -260,6 +260,85 @@ def test_catalog_conflicts_sequences_and_queue_time(flow):
     assert f.todos("admin")["overdue"]==1
 
 
+def test_map_removal_requires_current_admin_revision_and_an_empty_industry(flow):
+    path = "/api/admin/company-map"
+    original = flow.call("admin", "PUT", path, CATALOG).json()
+    industry = original["industries"][0]
+    company = original["companies"][0]
+    removal = {"deleted_industry_ids": [industry["id"]], "revision": original["revision"]}
+    assert flow.call("other", "PUT", path, removal).status_code == 403
+    occupied = flow.call("admin", "PUT", path, {**removal, "industries": [{"name": "其他"}]})
+    assert occupied.status_code == 409 and occupied.json()["code"] == "industry_in_use"
+    assert flow.call("admin", "GET", path).json() == original
+
+    without_version = flow.call("admin", "PUT", path, {"deleted_company_ids": [company["id"]]})
+    assert without_version.status_code == 409 and without_version.json()["code"] == "company_map_changed"
+    updated = flow.call("admin", "PUT", path, {"companies": [{**company, "name": "酒厂"}]}).json()
+    assert updated["revision"] != original["revision"]
+    stale = flow.call("admin", "PUT", path, {**removal, "deleted_company_ids": [company["id"]]})
+    assert stale.status_code == 409 and stale.json()["code"] == "company_map_changed"
+    assert flow.call("admin", "GET", path).json() == updated
+
+    moved = flow.call("admin", "PUT", path, {
+        **removal, "revision": updated["revision"], "industries": [{"name": "食品"}],
+        "companies": [{"id": company["id"], "name": "酒厂", "industry_name": "食品"}],
+    })
+    assert moved.status_code == 200, moved.text
+    assert [row["name"] for row in moved.json()["industries"]] == ["食品"]
+    assert moved.json()["companies"][0]["industry_name"] == "食品"
+
+
+def test_removing_last_map_rows_never_reuses_ids_or_directory_numbers(flow):
+    path = "/api/admin/company-map"
+    original = flow.call("admin", "PUT", path, CATALOG).json()
+    industry = original["industries"][0]
+    company = original["companies"][0]
+    emptied = flow.call("admin", "PUT", path, {"revision": original["revision"], "deleted_company_ids": [company["id"]]})
+    assert emptied.status_code == 200 and emptied.json()["companies"] == []
+    # 本行业最后一家企业被删除后，同名与同别名可以重新录入。
+    replacement = flow.call("admin", "PUT", path, {"companies": CATALOG["companies"]}).json()
+    successor = replacement["companies"][0]
+    assert successor["id"] != company["id"] and successor["seq"] > company["seq"]
+    cleared = flow.call("admin", "PUT", path, {
+        "revision": replacement["revision"], "deleted_company_ids": [successor["id"]],
+        "deleted_industry_ids": [industry["id"]],
+    })
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["industries"] == cleared.json()["companies"] == []
+    assert all(not root["industries"] for root in flow.call("other", "GET", "/api/catalog/tree").json())
+    again = flow.call("admin", "PUT", path, CATALOG).json()
+    assert again["industries"][0]["id"] != industry["id"] and again["industries"][0]["seq"] > industry["seq"]
+    assert again["companies"][0]["id"] not in {company["id"], successor["id"]}
+
+
+def test_removing_company_invalidates_open_upload_and_review_destinations(flow):
+    from test_upload import body, chunk, create, finish
+
+    path = "/api/admin/company-map"
+    mapping = flow.call("admin", "PUT", path, CATALOG).json()
+    company = mapping["companies"][0]
+    staged = create(flow.client, {**body("P003_分部_待入库", size=1), "company_id": company["id"]})
+    assert chunk(flow.client, staged, 0, b"x").status_code == 200
+    assert finish(flow.client, staged).json()["status"] == "已暂存" and staged["recommended_path"]
+    assert flow.audit("first", "claim").status_code == 200
+    assert flow.audit("first", "pass", ALL).status_code == 200
+    assert flow.audit("final", "claim").status_code == 200
+    selected = flow.audit("final", "path", {"won": True, "company_id": company["id"]}).json()
+    assert selected["path"]["effective"]
+    assert flow.call("admin", "PUT", path, {
+        "revision": mapping["revision"], "deleted_company_ids": [company["id"]],
+    }).status_code == 200
+    current = flow.call("final", "GET", flow.base).json()
+    assert current["path"]["effective"] is None and current["version"] != selected["version"]
+    assert flow.call("one", "GET", f"/api/batches/{staged['id']}").json()["recommended_path"] is None
+    assert flow.audit("final", "pass", ALL, selected["version"]).status_code == 409
+    assert flow.audit("final", "pass", ALL).json()["code"] == "path_pending"
+    assert flow.audit("final", "path", {"won": True, "company_id": company["id"]}).json()["code"] == "company_not_found"
+    upload = body("P002_企业_新项目")
+    assert flow.call("one", "POST", "/api/batches/precheck", upload).json()["company_id"] is None
+    assert flow.call("one", "POST", "/api/batches", {**upload, "company_id": company["id"]}).json()["code"] == "company_not_found"
+
+
 def test_restart_preserves_claim_snapshot_and_draft(settings: Settings, tmp_path: Path):
     configure(settings, tmp_path)
     with TestClient(create_app(settings, log_dir=tmp_path / "logs")) as before:

@@ -41,6 +41,22 @@ def published(settings, tmp_path):
         yield flow, project, root, files, products, links
 
 
+def test_recreated_company_alias_only_matches_projects_with_its_own_identity(published):
+    flow, project, *_ = published
+    path = "/api/admin/company-map"
+    old_map = flow.call("admin", "GET", path).json()
+    old_company = old_map["companies"][0]
+    assert project.company_id == old_company["id"]
+    response = flow.call("admin", "PUT", path, {
+        "revision": old_map["revision"], "deleted_company_ids": [old_company["id"]],
+        "companies": [{"name": old_company["name"], "industry_id": old_company["industry_id"], "aliases": ["新总部"]}],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["companies"][0]["id"] != old_company["id"]
+    assert flow.call("one", "GET", "/api/projects?company=新总部").json()["total"] == 0
+    assert flow.call("one", "GET", "/api/projects?company=企业").json()["items"][0]["id"] == project.id
+
+
 def test_catalog_search_filters_and_detail(published):
     flow, project, _, files, products, _ = published
     for query in ("q=P001", "q=项目", "q=酒企", "q=企业", "company=酒企", "won=true&industry=酒业", "sort=code"):

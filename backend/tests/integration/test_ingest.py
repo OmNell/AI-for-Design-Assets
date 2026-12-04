@@ -119,6 +119,39 @@ def test_branch_name_survives_selected_parent_and_publication(settings, tmp_path
         assert saved["company_id"] == company["id"] and saved["archive_review"]["source_company"] == branch
 
 
+def test_retiring_company_and_industry_preserves_published_project(settings, tmp_path):
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        flow = Flow(client)
+        start(flow)
+        assert app.state.jobs.wait_idle(8)
+        assert progress(flow)["status"] == "已入库"
+        path = "/api/admin/company-map"
+        mapping = flow.call("admin", "GET", path).json()
+        company, industry = mapping["companies"][0], mapping["industries"][0]
+        approved = flow.call("final", "GET", flow.base).json()["path"]["effective"]
+        projects = flow.call("one", "GET", "/api/projects").json()["items"]
+        assert len(projects) == 1 and projects[0]["company_name"] == company["name"]
+        fs = next(fs for fs in app.state.auth.pool._sessions.values() if fs.permissions.get(Region.FORMAL) == "write")
+        with app.state.database.session() as session:
+            project = session.get(Project, projects[0]["id"])
+            source = create_paths(settings).join(Region.FORMAL, project.current_path)
+        before = archive.parse(fs, source)
+        removed = flow.call("admin", "PUT", path, {
+            "revision": mapping["revision"], "deleted_company_ids": [company["id"]],
+            "deleted_industry_ids": [industry["id"]],
+        })
+        assert removed.status_code == 200, removed.text
+        assert flow.call("one", "GET", "/api/projects").json()["items"] == projects
+        assert flow.call("final", "GET", flow.base).json()["path"]["effective"] == approved
+        assert archive.parse(fs, source) == before
+        with app.state.database.session() as session:
+            assert archive.verify(session, session.get(Project, projects[0]["id"]), fs, source) == []
+            entry = session.scalar(select(Oplog).where(Oplog.object_type == "company_map").order_by(Oplog.id.desc()))
+            assert entry.user_id == flow.users["admin"] and entry.before["companies"][0]["id"] == company["id"]
+            assert entry.after["companies"] == entry.after["industries"] == []
+
+
 def test_full_ingest_preserves_links_and_restores_from_nas(settings, tmp_path):
     app = app_for(settings, tmp_path)
     with TestClient(app) as client:

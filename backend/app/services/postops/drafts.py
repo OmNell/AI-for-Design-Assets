@@ -7,13 +7,14 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Batch, BatchFile, CatalogFile, CompanyIndustryMap, Product, Project, ReviewSnapshot, User, utcnow
+from app.db.models import Batch, BatchFile, CatalogFile, Product, Project, ReviewSnapshot, User, utcnow
 from app.errors import AppError
 from app.schemas.postops import (LightKind, MoveParams, OperationBody, OperationFile, OperationKind, OperationResponse,
                                  ProjectOperations, RenameParams, RetagParams, SupplementParams, TargetParams, VoidParams, OperationModel)
 from app.schemas.review import ReviewResponse
 from app.schemas.upload import PrecheckRequest, PrecheckResponse
 from app.services import archive
+from app.services.admin.company_map import active_company
 from app.services.archive import repair
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.services.ai.orchestrator import REVIEWING, active_products
@@ -146,7 +147,7 @@ class DraftService:
                     potential = {key for key, row in members.items() if row.kind == "item"}
                     if members[product["id"]].kind != "set" or set(explicit_items) - potential:
                         raise AppError("invalid_relation", "套装只能关联本项目内的有效单品", 422)
-        if batch.kind == "move" and session.get(CompanyIndustryMap, params["company_id"]) is None:
+        if batch.kind == "move" and active_company(session, params["company_id"]) is None:
             raise AppError("invalid_company", "请选择目录树中的有效企业", 422)
 
     @staticmethod

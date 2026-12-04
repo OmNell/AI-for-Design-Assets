@@ -230,8 +230,10 @@ class ReviewSnapshot(Base):
 
 class CompanyIndustryMap(Record, Base):
     __tablename__ = "company_industry_map"
-    __table_args__ = (Index("uq_company_directory_seq", "industry_seq", "company_seq", unique=True),)
-    company_name: Mapped[str] = mapped_column(String, unique=True)
+    __table_args__ = (Index("uq_company_directory_seq", "industry_seq", "company_seq", unique=True),
+                      Index("uq_active_company_name", "company_name", unique=True, sqlite_where=text("retired = 0")))
+    company_name: Mapped[str] = mapped_column(String)
+    retired: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     aliases: Mapped[list[str]] = mapped_column(JSON, default=list)
     company_seq: Mapped[int] = mapped_column(Integer)
     industry_name: Mapped[str] = mapped_column(String)
@@ -263,7 +265,9 @@ class AiAlert(Record, Base):
 
 class Industry(Record, Base):
     __tablename__ = "industries"
-    name: Mapped[str] = mapped_column(String, unique=True)
+    __table_args__ = (Index("uq_active_industry_name", "name", unique=True, sqlite_where=text("retired = 0")),)
+    name: Mapped[str] = mapped_column(String)
+    retired: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("0"))
     seq: Mapped[int] = mapped_column(Integer, unique=True)
     last_company_seq: Mapped[int] = mapped_column(Integer, default=0)
 

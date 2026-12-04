@@ -1,4 +1,5 @@
 """隔离模拟 NAS 和 SQLite 上演练 WP14 两种恢复。"""
+from contextlib import closing
 from pathlib import Path
 from time import perf_counter
 from zipfile import ZIP_DEFLATED, ZipFile
@@ -219,27 +220,36 @@ def test_archive_rebuild_preserves_confirmed_set_relations(published, settings, 
         assert {(r.kind, r.target_id): r.link_id for r in session.scalars(select(Link))} == links
 
 
-def test_upgrade_checkpoint_rollback_preserves_roles_and_vector_pointer(maintained, tmp_path):
+def test_upgrade_checkpoint_rollback_preserves_roles_and_vector_pointer(settings, tmp_path):
     from deploy.ops import rollback, snapshot
     from app.db.models import ReviewRound, ProductEmbedding, Setting
     from app.services.ingest.vectors import FORMAL_MODEL
-    flow, project, settings, config = maintained
-    assert settings.paths.data_dir == tmp_path / "data"
+    from test_ingest import app_for, start
+    from test_two_stage_review import Flow
+
+    (tmp_path / "config.yaml").write_text("mode: dev\n", encoding="utf-8")
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        flow = Flow(client)
+        start(flow)
+        assert app.state.jobs.wait_idle(8)
+        with app.state.database.session() as session:
+            project = session.get(Project, session.get(Batch, flow.bid).project_id)
+            assert project.status == "active"
+            baseline = session.scalar(select(Setting).where(Setting.key == FORMAL_MODEL)).value
+            roles = {u.id: u.roles for u in session.scalars(select(User))}
+            review_ids = list(session.scalars(select(ReviewRound.id)))
+            blob = session.scalar(select(ProductEmbedding)).embedding
+
+    # 与升级脚本一致，创建快照和回滚前都要先关闭工作台及其 SQLite 连接。
     package = tmp_path / "backups" / "previous.zip"
     package.parent.mkdir()
-    db = flow.client.app.state.database
-    with db.session() as session:
-        baseline = session.scalar(select(Setting).where(Setting.key == FORMAL_MODEL)).value
-        roles = {u.id: u.roles for u in session.scalars(select(User))}
-        review_ids = list(session.scalars(select(ReviewRound.id)))
-        blob = session.scalar(select(ProductEmbedding)).embedding
     started = perf_counter()
     snapshot(tmp_path, package)
-    with db.session() as session:
+    with closing(Database(settings.paths.data_dir)) as db, db.session() as session:
         session.get(Project, project.id).project_name = "故障升级留下的状态"
-    db.engine.dispose()
     rollback(tmp_path, package)
-    with db.session() as session:
+    with closing(Database(settings.paths.data_dir)) as db, db.session() as session:
         assert session.get(Project, project.id).project_name == project.project_name
         assert session.scalar(select(Setting).where(Setting.key == FORMAL_MODEL)).value == baseline
         assert {u.id: u.roles for u in session.scalars(select(User))} == roles
@@ -273,6 +283,16 @@ def test_migrates_and_restores_p0_legacy_database(tmp_path):
             "INSERT INTO users(id, username, roles, enabled, created_at, updated_at) "
             "VALUES (42, 'legacy', ?, 1, datetime('now'), datetime('now'))", ('["first_reviewer"]',),
         )
+        connection.exec_driver_sql(
+            "INSERT INTO company_industry_map(id, company_name, aliases, company_seq, industry_name, industry_seq, "
+            "created_at, updated_at) VALUES (45, '在用企业', '[]', 7, '旧行业', 3, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+        connection.exec_driver_sql(
+            "INSERT INTO projects(id, project_code, code_source, company_name, company_id, won, project_name, "
+            "folder_name, current_path, status, created_at, updated_at) VALUES "
+            "(46, 'MAPPED', 'company', '在用企业', 45, 1, '已归档', 'MAPPED_在用企业_已归档', '', 'active', "
+            "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
     db.close()
     package = tmp_path / "backups" / "legacy.zip"
     package.parent.mkdir()
@@ -280,8 +300,11 @@ def test_migrates_and_restores_p0_legacy_database(tmp_path):
     try:
         db.migrate()
         with db.engine.connect() as connection:
-            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0026_todo_acknowledgements"
+            assert connection.exec_driver_sql("SELECT version_num FROM alembic_version").scalar() == "0027_company_map_retirement"
             assert connection.exec_driver_sql("PRAGMA foreign_key_check").fetchall() == []
+            assert connection.exec_driver_sql("SELECT company_id FROM projects WHERE id=46").scalar() == 45
+            assert connection.exec_driver_sql("SELECT company_seq, retired FROM company_industry_map WHERE id=45").one() == (7, 0)
+            assert connection.exec_driver_sql("SELECT seq, last_company_seq, retired FROM industries WHERE name='旧行业'").one() == (3, 7, 0)
             assert any(row[2:5] == ("company_industry_map", "company_id", "id")
                        for row in connection.exec_driver_sql("PRAGMA foreign_key_list(projects)"))
         with db.session() as session:

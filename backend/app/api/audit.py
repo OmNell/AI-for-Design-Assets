@@ -8,7 +8,7 @@ from app.api.dependencies import require_login_context
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import NO_CACHE
 from app.db.models import User
-from app.schemas.audit import (AcknowledgeNotices, AuditResponse, CompanyMap, NoticeKind, PassRequest, PathRequest,
+from app.schemas.audit import (AcknowledgeNotices, AuditResponse, CompanyMap, CompanyMapUpdate, NoticeKind, PassRequest, PathRequest,
                                PinsRequest, ProductConfirmationRequest, QueueItem, RejectRequest, TodoItem, TreeRoot)
 from app.schemas.auth import Role
 
@@ -21,7 +21,7 @@ def company_map(request: Request, actor: User = Depends(require_role(Role.ADMIN)
 
 
 @router.put("/admin/company-map", response_model=CompanyMap)
-def save_company_map(body: CompanyMap, request: Request, actor: User = Depends(require_role(Role.ADMIN))) -> CompanyMap:
+def save_company_map(body: CompanyMapUpdate, request: Request, actor: User = Depends(require_role(Role.ADMIN))) -> CompanyMap:
     return request.app.state.company_map.save(actor, body, client_host(request))
 
 

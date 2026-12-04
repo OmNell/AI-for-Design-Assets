@@ -10,13 +10,13 @@ from threading import BoundedSemaphore
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.db.models import (AccessLog, Batch, BatchFile, BatchProduct, CompanyIndustryMap, Oplog, Project, ReviewPin, ReviewRound,
+from app.db.models import (AccessLog, Batch, BatchFile, BatchProduct, Oplog, Project, ReviewPin, ReviewRound,
                            User, utcnow)
 from app.errors import AppError
 from app.schemas.review import ReviewResponse
 from app.schemas.audit import (CHECKLIST, CHECKLIST_LABELS, AuditResponse, AuditStats, FolderCount, PathInfo, PersonView,
                                PinInput, QueueItem, RelationSummary)
-from app.services.admin.company_map import batch_affiliation, batch_company, company_path, recommend, reviewed_path
+from app.services.admin.company_map import active_company, batch_affiliation, batch_company, company_path, recommend, reviewed_path
 from app.services.features import BUSINESS
 from app.services.features.jobs import deletion_keys
 from app.services.features.registry import FEATURES
@@ -125,7 +125,7 @@ class AuditService:
             project = session.get(Project, batch.project_id)
             params = cls._operation_params(session, batch)
             if batch.kind == "move":
-                mapped = session.get(CompanyIndustryMap, params.get("company_id")) if params.get("company_id") else None
+                mapped = active_company(session, params.get("company_id"))
                 recommended = company_path(params["won"], mapped) if mapped else None
             elif project is not None:
                 restore = batch.kind == "restore" and params.get("project")
@@ -455,7 +455,7 @@ class AuditService:
             if not self._can_change_path(session, batch):
                 raise AppError("operation_path_locked", "此操作的审核不能调整项目位置", 409)
             self._check_version(session, batch, version)
-            company = session.get(CompanyIndustryMap, company_id)
+            company = active_company(session, company_id)
             if company is None:
                 raise AppError("company_not_found", "只能从现有目录树中选择企业", 422)
             before = {"path": batch.final_path or batch.recommended_path, "won": batch.won}
@@ -513,7 +513,7 @@ class AuditService:
                                    {"company_in_tree": path_info.company_in_tree})
                 if batch.kind == "restore" and self._operation_params(session, batch).get("project") and not row.path_change:
                     project = session.get(Project, batch.project_id)
-                    mapped = session.get(CompanyIndustryMap, project.company_id) if project.company_id else None
+                    mapped = active_company(session, project.company_id)
                     if mapped is None or company_path(project.won, mapped) != path or not fs.exists(
                             self.ingest.paths.join(Region.FORMAL, path)):
                         raise AppError("path_pending", "原恢复位置已变化，请终审从目录树核定有效位置", 409)

@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator
 from hashlib import sha256
 from itertools import islice
 
-from sqlalchemy import Select, func, or_, select
+from sqlalchemy import Select, and_, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from app.db.models import (Batch, CatalogFile, CompanyIndustryMap, HistoryVersion, Industry, InspectionFinding, Link,
@@ -90,8 +90,11 @@ class CatalogService:
             func.lower(aliases.c.value) == func.lower(Project.company_name)).correlate(company, Project).exists()
         alias_hit = select(1).select_from(aliases).where(
             func.instr(func.lower(aliases.c.value), term) > 0).correlate_except(aliases).exists()
+        # 已归属的项目按原企业查别名。同名企业重新登记后，只对缺少企业 ID 的旧项目按名称匹配。
+        legacy_match = and_(Project.company_id.is_(None), company.retired.is_(False),
+                            or_(company.company_name.collate("NOCASE") == Project.company_name, alias_of_project))
         mapped = select(1).select_from(company).where(
-            or_(company.id == Project.company_id, company.company_name.collate("NOCASE") == Project.company_name, alias_of_project),
+            or_(company.id == Project.company_id, legacy_match),
             or_(func.instr(func.lower(company.company_name), term) > 0, alias_hit)).correlate_except(company).exists()
         source_company = func.json_extract(Project.archive_review, "$.source_company")
         return or_(func.instr(func.lower(Project.company_name), term) > 0, func.instr(func.lower(source_company), term) > 0, mapped)

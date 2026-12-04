@@ -34,6 +34,12 @@ class CompanyMap(BaseModel):
     model_config = ConfigDict(extra="forbid")
     industries: list[IndustryItem] = Field(default_factory=list)
     companies: list[CompanyItem] = Field(default_factory=list)
+    revision: str = ""
+
+
+class CompanyMapUpdate(CompanyMap):
+    deleted_company_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(default_factory=list)
+    deleted_industry_ids: list[Annotated[int, Field(gt=0, strict=True)]] = Field(default_factory=list)
 
 
 class TreeCompany(BaseModel):

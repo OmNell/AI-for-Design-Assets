@@ -15,11 +15,11 @@ from sqlalchemy import ColumnElement, func, or_, select, true
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from app.db.models import Batch, BatchFile, BatchProduct, CompanyIndustryMap, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
+from app.db.models import Batch, BatchFile, BatchProduct, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
 from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, UploadFileResponse
-from app.services.admin.company_map import batch_affiliation, match_company, recommended_path
+from app.services.admin.company_map import active_company, batch_affiliation, match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
 from app.services.features.jobs import paused_ai_feature
 from app.services.features.registry import FEATURES
@@ -150,7 +150,7 @@ class UploadService:
                 if previous is not None:
                     company = batch_affiliation(session, previous)
                 elif requested_company:
-                    company = session.get(CompanyIndustryMap, body.company_id) if body.company_id is not None else None
+                    company = active_company(session, body.company_id)
                     if body.company_id is not None and company is None:
                         raise AppError("company_not_found", "所选归属企业不存在，请重新选择", 422)
                 else:

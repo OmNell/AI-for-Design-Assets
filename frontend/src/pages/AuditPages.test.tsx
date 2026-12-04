@@ -394,7 +394,7 @@ it('对照表保存期间锁定编辑，重新加载也保留尚未保存的输�
   let name = '酒业'
   serve(async (_url, method) => {
     if (method === 'PUT') { await pending; name = '食品' }
-    return { industries: [{ id: 1, name, seq: 1 }], companies: [] }
+    return { revision: name, industries: [{ id: 1, name, seq: 1 }], companies: [] }
   })
   mount(<CompanyMapPage />, '/admin/company-map')
   const input = () => host.querySelector<HTMLInputElement>('[aria-label="行业 1 名称"]')!
@@ -414,8 +414,8 @@ it('对照表保存期间锁定编辑，重新加载也保留尚未保存的输�
 
 it('对照表页新增行业和企业，别名按顿号拆分后保存', async () => {
   login(['admin'])
-  const saved = { industries: [{ id: 1, name: '酒业', seq: 1 }, { id: 2, name: '金融', seq: 2 }], companies: [{ id: 1, name: '茅台', aliases: ['贵州茅台'], industry_id: 1, industry_name: '酒业', seq: 1 }, { id: 2, name: '招商银行', aliases: ['招行', 'CMB'], industry_id: 2, industry_name: '金融', seq: 1 }] }
-  serve((_url, method) => method === 'PUT' ? saved : { industries: [saved.industries[0]], companies: [saved.companies[0]] })
+  const saved = { revision: 'v2', industries: [{ id: 1, name: '酒业', seq: 1 }, { id: 2, name: '金融', seq: 2 }], companies: [{ id: 1, name: '茅台', aliases: ['贵州茅台'], industry_id: 1, industry_name: '酒业', seq: 1 }, { id: 2, name: '招商银行', aliases: ['招行', 'CMB'], industry_id: 2, industry_name: '金融', seq: 1 }] }
+  serve((_url, method) => method === 'PUT' ? saved : { revision: 'v1', industries: [saved.industries[0]], companies: [saved.companies[0]] })
   mount(<CompanyMapPage />, '/admin/company-map')
   await until(() => !!button('新增行业'))
   expect(host.textContent).toContain('只增不重排')
@@ -424,12 +424,94 @@ it('对照表页新增行业和企业，别名按顿号拆分后保存', async (
   act(() => button('新增企业').click())
   type(host.querySelector<HTMLInputElement>('[aria-label="企业 2 标准名"]')!, '招商银行')
   type(host.querySelector<HTMLInputElement>('[aria-label="企业 2 别名"]')!, '招行、CMB')
-  act(() => { const select = host.querySelector<HTMLSelectElement>('[aria-label="企业 2 所属行业"]')!; select.value = '金融'; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  act(() => { const select = host.querySelector<HTMLSelectElement>('[aria-label="企业 2 所属行业"]')!; select.value = [...select.options].find(option => option.text === '金融')!.value; select.dispatchEvent(new Event('change', { bubbles: true })) })
   act(() => button('保存对照表').click())
   await until(() => host.textContent!.includes('对照表已保存'))
-  expect(calls[0].body).toEqual({ industries: [{ id: 1, name: '酒业' }, { name: '金融' }],
+  expect(calls[0].body).toEqual({ revision: 'v1', deleted_company_ids: [], deleted_industry_ids: [], industries: [{ id: 1, name: '酒业' }, { name: '金融' }],
     companies: [{ id: 1, name: '茅台', aliases: ['贵州茅台'], industry_name: '酒业' }, { name: '招商银行', aliases: ['招行', 'CMB'], industry_name: '金融' }] })
   expect(host.querySelectorAll('tbody tr')).toHaveLength(2)
+})
+
+const mappedIndustry = { id: 1, name: '酒业', seq: 1 }
+const mappedCompany = { id: 10, name: '茅台', aliases: ['茅台文旅'], industry_id: 1, industry_name: '酒业', seq: 1 }
+const initialMap = { revision: 'v1', industries: [mappedIndustry], companies: [mappedCompany] }
+
+it('企业与行业逐行确认删除，可取消、撤销，保存后允许空表', async () => {
+  login(['admin'])
+  serve((_url, method) => method === 'PUT' ? { revision: 'v2', industries: [], companies: [] } : initialMap)
+  mount(<CompanyMapPage />, '/admin/company-map')
+  await until(() => !!button('删除企业'))
+  act(() => button('删除行业').click())
+  expect(document.querySelector('dialog')?.textContent).toContain('「酒业」下还有企业')
+  expect(document.querySelector('dialog li')?.textContent).toBe('茅台')
+  expect(button('确认删除')).toBeUndefined()
+  act(() => button('返回调整').click())
+  act(() => button('删除企业').click())
+  expect(document.querySelector('dialog h2')?.textContent).toContain('茅台')
+  act(() => button('取消').click())
+  expect(button('删除企业')).toBeTruthy()
+  act(() => button('删除企业').click())
+  act(() => button('确认删除').click())
+  expect(button('删除企业')).toBeUndefined()
+  expect(host.textContent).toContain('1 家企业')
+  act(() => button('撤销本次修改').click())
+  expect(button('删除企业')).toBeTruthy()
+  act(() => button('删除企业').click())
+  act(() => button('确认删除').click())
+  act(() => button('删除行业').click())
+  act(() => button('确认删除').click())
+  expect(calls).toEqual([])
+  act(() => button('保存对照表').click())
+  await until(() => host.textContent!.includes('对照表已保存'))
+  expect(calls[0].body).toEqual({ revision: 'v1', deleted_company_ids: [10], deleted_industry_ids: [1], companies: [], industries: [] })
+  expect(button('删除行业')).toBeUndefined()
+  expect(button('新增行业')).toBeTruthy()
+  expect(button('新增企业')).toBeTruthy()
+})
+
+it('企业可以改归新增行业，再删除原行业，删除未保存行不会请求服务器删除', async () => {
+  login(['admin'])
+  const saved = { revision: 'v2', industries: [{ id: 3, name: '文旅', seq: 2 }],
+    companies: [{ ...mappedCompany, industry_id: 3, industry_name: '文旅' }] }
+  serve((_url, method) => method === 'PUT' ? saved : initialMap)
+  mount(<CompanyMapPage />, '/admin/company-map')
+  await until(() => !!button('新增行业'))
+  act(() => button('新增行业').click())
+  const newIndustry = host.querySelector<HTMLInputElement>('[aria-label="行业 2 名称"]')!
+  type(newIndustry, '旅游')
+  const select = host.querySelector<HTMLSelectElement>('select')!
+  act(() => { select.selectedIndex = 2; select.dispatchEvent(new Event('change', { bubbles: true })) })
+  type(newIndustry, '文旅')
+  expect(select.selectedOptions[0].text).toBe('文旅')
+  act(() => button('删除行业').click())
+  act(() => button('确认删除').click())
+  act(() => button('新增企业').click())
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="删除企业 未命名"]')!.click())
+  act(() => button('确认删除').click())
+  act(() => button('保存对照表').click())
+  await until(() => host.textContent!.includes('对照表已保存'))
+  expect(calls[0].body).toMatchObject({ revision: 'v1', industries: [{ name: '文旅' }],
+    companies: [{ id: 10, industry_name: '文旅' }], deleted_industry_ids: [1], deleted_company_ids: [] })
+})
+
+it('并发修改后保留删除草稿，只有明确放弃才载入最新版', async () => {
+  login(['admin'])
+  let map = initialMap
+  serve((_url, method) => method === 'PUT' ? response({ code: 'company_map_changed', message: '对照表已更新，请重新载入' }, 409) : map)
+  mount(<CompanyMapPage />, '/admin/company-map')
+  await until(() => !!button('删除企业'))
+  act(() => button('删除企业').click())
+  act(() => button('确认删除').click())
+  map = { ...initialMap, revision: 'v2', companies: [{ ...mappedCompany, name: '茅台酒厂' }] }
+  await act(async () => { await query.invalidateQueries({ queryKey: ['company-map'] }) })
+  act(() => button('保存对照表').click())
+  await until(() => !!button('放弃修改并载入最新版'))
+  expect(calls[0].body).toMatchObject({ revision: 'v1', deleted_company_ids: [10] })
+  expect(button('保存对照表').disabled).toBe(true)
+  expect(button('删除企业')).toBeUndefined()
+  act(() => button('放弃修改并载入最新版').click())
+  await until(() => !!host.querySelector('[aria-label="删除企业 茅台酒厂"]'))
+  expect(calls).toHaveLength(1)
 })
 
 it('首页顶部待办条显示数量并直达对应页面', async () => {

@@ -222,7 +222,7 @@ def _location(session: Session, batch: Batch, baseline: Row, params: Row, *, rev
         won = (explicit_path or params)["won"]
         row = session.get(CompanyIndustryMap, company_id)
         industry = session.scalar(select(Industry).where(Industry.seq == row.industry_seq, Industry.name == row.industry_name)) if row else None
-        if not row or not industry:
+        if not row or not industry or not final and row.retired:
             raise _error("operation_destination_missing", "企业行业对照表已变化，请重新审核")
         parent = company_path(won, row)
         if explicit_path and explicit_path["path"] != parent:

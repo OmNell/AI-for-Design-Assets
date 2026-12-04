@@ -4,7 +4,8 @@ import type { ReviewData, RoundView, PinView } from './review'
 
 export interface Industry { id?: number; name: string; seq?: number | null }
 export interface Company { id?: number; name: string; aliases: string[]; industry_id?: number | null; industry_name?: string | null; seq?: number | null }
-export interface CompanyMap { industries: Industry[]; companies: Company[] }
+export interface CompanyMap { revision: string; industries: Industry[]; companies: Company[] }
+export interface CompanyMapUpdate extends CompanyMap { deleted_company_ids: number[]; deleted_industry_ids: number[] }
 export interface TreeRoot { won: boolean; folder: string; industries: { id: number; name: string; folder: string; companies: { id: number; name: string; folder: string; aliases?: string[] }[] }[] }
 export interface Person { id: number; name: string }
 export interface QueueItem { id: number; kind?: OperationKind | 'ingest'; batch_no: string; folder_name: string; round: number; uploader_name: string; products: number; files: number; total_size: number
@@ -31,7 +32,7 @@ export type Stage = 'first' | 'final'
 
 const json = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
 export const getCompanyMap = (): Promise<CompanyMap> => request('/api/admin/company-map')
-export const saveCompanyMap = (body: CompanyMap): Promise<CompanyMap> => request('/api/admin/company-map', json('PUT', body))
+export const saveCompanyMap = (body: CompanyMapUpdate): Promise<CompanyMap> => request('/api/admin/company-map', json('PUT', body))
 export const getCatalogTree = (): Promise<TreeRoot[]> => request('/api/catalog/tree')
 export const getTodos = (signal?: AbortSignal): Promise<Todo[]> => request('/api/todos', { signal })
 export const acknowledgeTodos = async (key: string, tokens: string[]): Promise<void> => {

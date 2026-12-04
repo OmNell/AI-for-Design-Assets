@@ -1,19 +1,21 @@
 """企业→行业对照表与目录树；序号只增不重排，不扫描 NAS。"""
 from __future__ import annotations
 
-from sqlalchemy import select
+from hashlib import sha256
+
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Batch, CompanyIndustryMap, Industry, User
 from app.errors import AppError
-from app.schemas.audit import CompanyItem, CompanyMap, IndustryItem, TreeCompany, TreeIndustry, TreeRoot
+from app.schemas.audit import CompanyItem, CompanyMap, CompanyMapUpdate, IndustryItem, TreeCompany, TreeIndustry, TreeRoot
 from app.services.auth.service import AuthService
 from app.services.nas import NasPermissionDenied, safe_join
 from app.services.oplog import OplogService
 
 WON_FOLDERS = {True: "01已中标项目", False: "02未中标项目"}
 # 位置仍可能变化的状态：对照表更新后重新计算这些批次的推荐位置。
-OPEN_STATUSES = ("AI 处理中", "待核对", "已驳回", "待初审", "待终审")
+OPEN_STATUSES = ("上传中", "上传中断", "已暂存", "AI 处理失败", "AI 处理中", "待核对", "已驳回", "待初审", "待终审")
 
 
 def folder(seq: int, name: str) -> str:
@@ -35,16 +37,25 @@ def batch_company(batch: Batch) -> str:
     return folder_company(str(batch.payload.get("folder_name", "")))
 
 
+def active_company(session: Session, company_id: int | None) -> CompanyIndustryMap | None:
+    row = session.get(CompanyIndustryMap, company_id) if company_id is not None else None
+    return row if row and not row.retired else None
+
+
 def match_company(session: Session, name: str) -> CompanyIndustryMap | None:
     """标准名或别名唯一命中才算识别；歧义按查不到处理。"""
-    matches = [row for row in session.scalars(select(CompanyIndustryMap)) if name and (name.casefold() in {s.casefold() for s in [row.company_name, *row.aliases]})]
+    if not name:
+        return None
+    active = select(CompanyIndustryMap).where(CompanyIndustryMap.retired.is_(False))
+    matches = [row for row in session.scalars(active)
+               if name.casefold() in {value.casefold() for value in (row.company_name, *row.aliases)}]
     return matches[0] if len(matches) == 1 else None
 
 
 def batch_affiliation(session: Session, batch: Batch) -> CompanyIndustryMap | None:
     if "upload_company_id" in batch.payload:
         selected = batch.payload["upload_company_id"]
-        return session.get(CompanyIndustryMap, selected) if selected is not None else None
+        return active_company(session, selected)
     return match_company(session, batch_company(batch))
 
 
@@ -55,7 +66,7 @@ def recommend(session: Session, batch: Batch) -> str | None:
 def reviewed_path(session: Session, batch: Batch) -> str | None:
     selection = batch.payload.get("review_location")
     if selection:
-        company = session.get(CompanyIndustryMap, selection["company_id"])
+        company = active_company(session, selection["company_id"])
         path = recommended_path(company, selection["won"])
         if path == selection["path"]:
             return path
@@ -94,34 +105,57 @@ class CompanyMapService:
 
     @staticmethod
     def _read(session: Session) -> CompanyMap:
-        industries = list(session.scalars(select(Industry).order_by(Industry.seq)))
+        industries = list(session.scalars(select(Industry).where(Industry.retired.is_(False)).order_by(Industry.seq)))
         ids = {row.name: row.id for row in industries}
-        companies = list(session.scalars(select(CompanyIndustryMap).order_by(CompanyIndustryMap.industry_seq, CompanyIndustryMap.company_seq)))
-        return CompanyMap(industries=[IndustryItem(id=row.id, name=row.name, seq=row.seq) for row in industries],
+        companies = session.scalars(select(CompanyIndustryMap).where(CompanyIndustryMap.retired.is_(False))
+                                    .order_by(CompanyIndustryMap.industry_seq, CompanyIndustryMap.company_seq))
+        result = CompanyMap(industries=[IndustryItem(id=row.id, name=row.name, seq=row.seq) for row in industries],
             companies=[CompanyItem(id=row.id, name=row.company_name, aliases=list(row.aliases), seq=row.company_seq,
                                    industry_id=ids.get(row.industry_name), industry_name=row.industry_name) for row in companies])
+        result.revision = sha256(result.model_dump_json(exclude={"revision"}).encode()).hexdigest()
+        return result
 
     def read(self, actor: User) -> CompanyMap:
         with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN")
             self._admin(session, actor)
             return self._read(session)
 
-    def save(self, actor: User, body: CompanyMap, host: str) -> CompanyMap:
-        """带 id 的条目是修改，不带 id 的是新增并发放下一个序号；未出现的条目保持不变，不提供删除。"""
+    @staticmethod
+    def _retire(rows: dict[int, Industry] | dict[int, CompanyIndustryMap], deleted: list[int], edited: set[int | None], label: str) -> None:
+        ids = set(deleted)
+        if ids & edited:
+            raise AppError("conflicting_map_changes", f"同一{label}不能同时修改和删除", 422)
+        if ids.difference(rows):
+            raise AppError("company_map_changed", f"要删除的{label}已变化，请刷新对照表", 409)
+        for identity in ids:
+            rows.pop(identity).retired = True
+
+    def save(self, actor: User, body: CompanyMapUpdate, host: str) -> CompanyMap:
+        """仅处理明示的增改删；删除保留原编号和历史引用。"""
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             admin = self._admin(session, actor)
             self.auth.features.require(session, "ops.company_map_edit")
-            before = self._read(session).model_dump()
-            industries = {row.id: row for row in session.scalars(select(Industry))}
+            before = self._read(session)
+            if (body.revision or body.deleted_company_ids or body.deleted_industry_ids) and body.revision != before.revision:
+                raise AppError("company_map_changed", "对照表已变化，请刷新后重新核对修改", 409)
+            industries = {row.id: row for row in session.scalars(select(Industry).where(Industry.retired.is_(False)))}
+            companies = {row.id: row for row in session.scalars(select(CompanyIndustryMap).where(CompanyIndustryMap.retired.is_(False)))}
+            removed_industries = [row for row in industries.values() if row.id in body.deleted_industry_ids]
+            self._retire(companies, body.deleted_company_ids, {item.id for item in body.companies}, "企业")
+            self._retire(industries, body.deleted_industry_ids, {item.id for item in body.industries}, "行业")
+            session.flush()
+            last_industry_seq = session.scalar(select(func.max(Industry.seq))) or 0
             for item in body.industries:
                 name = _segment(item.name, "行业")
                 if any(value.name.casefold() == name.casefold() and value.id != item.id for value in industries.values()):
                     raise AppError("duplicate_name", f"行业「{name}」已存在", 409)
                 if item.id is None:
-                    if max((v.seq for v in industries.values()), default=0) >= 99:
+                    if last_industry_seq >= 99:
                         raise AppError("sequence_exhausted", "行业两位序号已用完", 409)
-                    row = Industry(name=name, seq=max((value.seq for value in industries.values()), default=0) + 1)
+                    last_industry_seq += 1
+                    row = Industry(name=name, seq=last_industry_seq)
                     session.add(row)
                     session.flush()
                     industries[row.id] = row
@@ -130,12 +164,12 @@ class CompanyMapService:
                     if row is None:
                         raise AppError("industry_not_found", "行业不存在", 404)
                     if row.name != name:
-                        for company in session.scalars(select(CompanyIndustryMap).where(CompanyIndustryMap.industry_name == row.name)):
-                            company.industry_name = name
+                        for company in companies.values():
+                            if company.industry_seq == row.seq:
+                                company.industry_name = name
                         row.name = name
             session.flush()
             by_name = {row.name: row for row in industries.values()}
-            companies = {row.id: row for row in session.scalars(select(CompanyIndustryMap))}
             for item in body.companies:
                 name = _segment(item.name, "企业")
                 if len(name) < 2:
@@ -143,6 +177,10 @@ class CompanyMapService:
                 aliases = list(dict.fromkeys(alias.strip() for alias in item.aliases if alias.strip() and alias.strip() != name))
                 industry = industries.get(item.industry_id) if item.industry_id is not None else by_name.get((item.industry_name or "").strip())
                 if industry is None:
+                    removed = next((row for row in removed_industries if row.id == item.industry_id
+                                    or item.industry_id is None and row.name == item.industry_name), None)
+                    if removed:
+                        self._industry_in_use(removed, [name])
                     raise AppError("industry_not_found", f"企业「{name}」所属的行业不存在，请先录入行业", 422)
                 row = companies.get(item.id) if item.id is not None else None
                 if item.id is not None and row is None:
@@ -151,7 +189,7 @@ class CompanyMapService:
                 clash = sorted(taken & {v.casefold() for v in [name, *aliases]})
                 if clash:
                     raise AppError("duplicate_name", f"「{clash[0]}」已是其他企业的标准名或别名", 409)
-                if row is None or row.industry_name != industry.name:
+                if row is None or row.industry_seq != industry.seq:
                     # 序号在行业内独立编；新录入或换行业时接在该行业末尾，原有序号不重排。
                     seq = industry.last_company_seq + 1
                     if seq > 99:
@@ -168,20 +206,35 @@ class CompanyMapService:
                 else:
                     row.company_name, row.aliases, row.company_seq = name, aliases, seq
                     row.industry_name, row.industry_seq = industry.name, industry.seq
+            for industry in removed_industries:
+                remaining = [company.company_name for company in companies.values() if company.industry_seq == industry.seq]
+                if remaining:
+                    self._industry_in_use(industry, remaining)
             session.flush()
             after = self._read(session)
             refreshed = []
-            for batch in session.scalars(select(Batch).where(Batch.status.in_(OPEN_STATUSES), Batch.final_path.is_(None))):
+            for batch in session.scalars(select(Batch).where(Batch.kind == "ingest", Batch.status.in_(OPEN_STATUSES))):
                 path = recommend(session, batch)
+                if batch.payload.get("review_location") and not reviewed_path(session, batch):
+                    batch.final_path = None
                 if path != batch.recommended_path:
                     refreshed.append({"batch_id": batch.id, "before": batch.recommended_path, "after": path})
                     batch.recommended_path = path
-            OplogService(session).write(admin.id, ",".join(admin.roles), "修改企业行业对照表", "company_map", None, before,
-                                       {**after.model_dump(), "recommended_paths": refreshed}, "成功", host)
+            changes = {**after.model_dump(), "recommended_paths": refreshed}
+            if body.deleted_company_ids or body.deleted_industry_ids:
+                changes.update(deleted_company_ids=body.deleted_company_ids, deleted_industry_ids=body.deleted_industry_ids)
+            OplogService(session).write(admin.id, ",".join(admin.roles), "修改企业行业对照表", "company_map", None,
+                                       before.model_dump(), changes, "成功", host)
             return after
+
+    @staticmethod
+    def _industry_in_use(industry: Industry, companies: list[str]) -> None:
+        raise AppError("industry_in_use", f"请先移走或删除「{industry.name}」下的企业，再删除行业", 409,
+                       {"industry_id": industry.id, "companies": companies})
 
     def tree(self, actor: User) -> list[TreeRoot]:
         with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN")
             user = session.get(User, actor.id)
             if user is None or not user.enabled:
                 raise AppError("forbidden", "当前账号没有此操作权限", 403)

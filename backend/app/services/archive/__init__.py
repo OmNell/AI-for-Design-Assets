@@ -269,7 +269,23 @@ def restored_company_fields(session: Session, data: dict) -> dict:
     original = data.get("company_id")
     if original is None:
         return {"company_id": None, "archived_company_id": None}
-    company = session.scalar(select(CompanyIndustryMap).where(CompanyIndustryMap.company_name == data["company_name"]))
+    candidates = list(session.scalars(select(CompanyIndustryMap).where(
+        CompanyIndustryMap.company_name == data["company_name"])))
+    # 档案的目录序号在表中永久保留。同名企业重新录入后会拥有另一组编号。
+    company = None
+    has_directory = False
+    for field in ("restore_path", "canonical_path", "current_path"):
+        parts = str(data.get(field) or "").strip("/").split("/")
+        if len(parts) == 4 and parts[0] in ("01已中标项目", "02未中标项目") and all(
+                re.match(r"^[0-9]{2}.", segment) for segment in parts[1:3]):
+            has_directory = True
+            company = next((row for row in candidates if (row.industry_seq, row.company_seq) ==
+                            (int(parts[1][:2]), int(parts[2][:2]))), None)
+            break
+    if company is None:
+        company = next((row for row in candidates if row.id == original), None)
+    if company is None and not has_directory and len(candidates) == 1:
+        company = candidates[0]
     local_id = company.id if company else None
     return {"company_id": local_id, "archived_company_id": original if local_id != original else None}
 

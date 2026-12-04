@@ -60,8 +60,12 @@ def test_wp07_upgrade_keeps_snapshot_and_existing_directory_numbers(tmp_path: Pa
             session.flush()
             snapshot = ReviewSnapshot(batch_id=batch.id, round=1, submitted_by=owner.id, digest=batch.review_snapshot_hash,
                                       content={"files": [{"fingerprint": "b" * 64}]})
-            session.add_all([snapshot, CompanyIndustryMap(company_name="旧企业", industry_seq=5,
-                            industry_name="旧行业", company_seq=9, aliases=["原别名"])])
+            session.add(snapshot)
+            session.execute(text("""
+                INSERT INTO company_industry_map (company_name, industry_seq, industry_name, company_seq, aliases,
+                                                  created_at, updated_at)
+                VALUES ('旧企业', 5, '旧行业', 9, '["原别名"]', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+            """))
         db.migrate()
         with db.session() as session:
             assert session.get(ReviewSnapshot, snapshot.id).content == snapshot.content
