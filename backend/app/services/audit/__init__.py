@@ -16,7 +16,7 @@ from app.errors import AppError
 from app.schemas.review import ReviewResponse
 from app.schemas.audit import (CHECKLIST, CHECKLIST_LABELS, AuditResponse, AuditStats, FolderCount, PathInfo, PersonView,
                                PinInput, QueueItem, RelationSummary)
-from app.services.admin.company_map import batch_company, company_path, match_company, recommend
+from app.services.admin.company_map import batch_affiliation, batch_company, company_path, recommend, reviewed_path
 from app.services.features import BUSINESS
 from app.services.features.jobs import deletion_keys
 from app.services.features.registry import FEATURES
@@ -135,14 +135,16 @@ class AuditService:
             return PathInfo(recommended=batch.recommended_path, final=batch.final_path, effective=batch.final_path,
                             company_name=company, company_in_tree=recommended is not None)
         selection = batch.payload.get("review_location")
-        chosen = None
-        if selection:
-            row = session.get(CompanyIndustryMap, selection["company_id"])
-            if row and company_path(selection["won"], row) == selection["path"]:
-                chosen = selection["path"]
-        effective = chosen if selection else recommended
-        return PathInfo(recommended=recommended, final=chosen, effective=effective if recommended or batch.kind != "ingest" else None,
-                        company_name=company, company_in_tree=recommended is not None)
+        chosen = reviewed_path(session, batch)
+        return PathInfo(recommended=recommended, final=chosen, effective=chosen if selection else recommended,
+                        company_name=company, company_in_tree=bool(recommended or chosen))
+
+    @staticmethod
+    def _checklist(batch: Batch, path: PathInfo) -> dict[str, str]:
+        labels = dict(CHECKLIST_LABELS)
+        if batch.kind == "ingest" and batch.status == FIRST and not path.effective:
+            labels["path"] = "已核对上传名称，归属交终审核定"
+        return labels
 
     def _version(self, session: Session, batch: Batch) -> str:
         path = self._path(session, batch).effective
@@ -276,12 +278,13 @@ class AuditService:
                 cause = next((unavailable[key] for key in keys if key in unavailable), None)
                 if cause:
                     pauses[action] = f"{FEATURES[cause].label}已暂停"
+        path = self._path(session, batch)
         return AuditResponse(version=self._version(session, batch), review=review, stage=stage, pauses=pauses,
             claimed_by=PersonView(id=claimer.id, name=_name(claimer)) if claimer else None, claimed_by_me=mine,
             can_claim=has_role and claimer is None and not blocked and "review" not in pauses, blocked=blocked,
             can_edit_path=(mine and stage == "final" and self._can_change_path(session, batch)
                            and not {"path", "review"}.intersection(pauses)),
-            path=self._path(session, batch), acks=acks,
+            path=path, acks=acks,
             stats=AuditStats(manual_edits=sum(tag.source == "manual" for tag in tags),
                 ai_confirmed=sum(tag.source == "ai_confirmed" for tag in tags),
                 confirmed_unknown=sum(tag.confirmation_status == "confirmed_unknown" for tag in tags), appended=actions.count("追加主图"),
@@ -289,7 +292,7 @@ class AuditService:
             relations=relations, note=review.batch.note_to_reviewer,
             folder_counts=[FolderCount(name=folder.name, count=len(folder.files)) for folder in review.folders],
             history=round_history(session, batch.id),
-            pins=pin_views(session, draft.id) if draft is not None and mine else [], checklist=dict(CHECKLIST_LABELS),
+            pins=pin_views(session, draft.id) if draft is not None and mine else [], checklist=self._checklist(batch, path),
             confirmed_product_ids=draft.confirmed_product_ids if draft is not None and mine and draft.reviewer_id == user.id else [],
             operation={"kind": batch.kind, **snapshot.content["operation"]} if "operation" in snapshot.content else None,
             supplement=frozen_comparison(snapshot.content) if batch.kind == "supplement" else None)
@@ -477,7 +480,9 @@ class AuditService:
             fs = self.auth.pool.get(login.session_id)
             batch, user, stage = self._claimed(session, batch_id, login.user)
             self._check_version(session, batch, version)
-            missing = [CHECKLIST_LABELS[key] for key in CHECKLIST if checklist.get(key) is not True]
+            path_info = self._path(session, batch)
+            labels = self._checklist(batch, path_info)
+            missing = [label for key, label in labels.items() if checklist.get(key) is not True]
             if missing or set(checklist) - set(CHECKLIST):
                 raise AppError("checklist_incomplete", "审核清单必须全部勾选才能通过", 422, {"missing": missing})
             before = {"status": batch.status, "round": batch.round}
@@ -502,11 +507,10 @@ class AuditService:
                               batch.payload["immediate_delete_approval"], host)
                 if batch.project_id is not None and row.path_change:
                     self.auth.features.require(session, "postop.move")
-                path = self._path(session, batch).effective
+                path = path_info.effective
                 if not path:
-                    info = self._path(session, batch)
-                    raise AppError("path_pending", "位置待定，请先从目录树选择存放位置" if info.company_in_tree
-                                   else "位置待定：等待管理员在对照表中录入该企业", 409, {"company_in_tree": info.company_in_tree})
+                    raise AppError("path_pending", "位置待定，请在目录树中选择此项目所属的行业和企业", 409,
+                                   {"company_in_tree": path_info.company_in_tree})
                 if batch.kind == "restore" and self._operation_params(session, batch).get("project") and not row.path_change:
                     project = session.get(Project, batch.project_id)
                     mapped = session.get(CompanyIndustryMap, project.company_id) if project.company_id else None
@@ -521,10 +525,13 @@ class AuditService:
                 row.execution_session_id = login.session_id
                 if not row.path_change:
                     params = self._operation_params(session, batch)
-                    matched = match_company(session, batch_company(batch))
+                    matched = batch_affiliation(session, batch)
                     row.path_change = {"after": {"path": path, "won": params.get("won", batch.won),
                                                 "company_id": params.get("company_id") if batch.kind == "move"
                                                 else (matched.id if matched else None)}}
+                if batch.kind == "ingest":
+                    # 旧的已通过记录可按原命名规则恢复，新入库保留上传文件夹中的分部或子项目名。
+                    row.path_change = {**row.path_change, "after": {**row.path_change["after"], "preserve_source_name": True}}
                 batch.status, batch.final_path, batch.final_reviewer_id = INGESTING, path, user.id
             else:
                 batch.status = FINAL
@@ -534,6 +541,8 @@ class AuditService:
             row.decision, row.checklist, row.comment, row.decided_at = "pass", dict(checklist), None, utcnow()
             result = {"status": batch.status, "round": batch.round, "final_path": batch.final_path,
                       "checklist": dict(checklist), "confirmed_product_ids": row.confirmed_product_ids}
+            if stage == "first" and batch.kind == "ingest" and not path_info.effective:
+                result["affiliation_pending"] = True
             self._log(session, user, "初审通过" if stage == "first" else "终审通过", batch, before, result, host)
             if stage == "final":
                 if batch.kind != "ingest":

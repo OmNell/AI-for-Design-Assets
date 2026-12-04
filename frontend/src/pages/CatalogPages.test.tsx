@@ -17,7 +17,7 @@ let host: HTMLElement
 let root: Root
 let query: QueryClient
 const domain = 'http://assets.example.local:8080'
-const project = { id: 42, project_code: 'P001', project_name: '节日礼盒', company_name: '企业', industry_name: '酒业',
+const project = { id: 42, project_code: 'P001', project_name: '节日礼盒', company_name: '企业', industry_name: '酒业', source_company: '企业华东分部',
   won: true, status: 'active', ingested_at: '2026-11-18T12:00:00Z', link_url: domain + '/l/project', products: 1, files: 2 }
 const brief = { id: 55, kind: 'set', product_code: 'P001-001', display_name: '红色套装', tags: ['丝绸'], status: 'active', related: [] }
 const file = { id: 72, name: '中文设计.pdf', rel_path: '01定稿文件/中文设计.pdf', size: 1024, mtime: 1720000000000, status: 'active', link_url: domain + '/l/file', is_image: false }
@@ -71,6 +71,7 @@ it('项目列表和详情在当前工作台打开永久链接，支持排序', a
   await seen('节日礼盒')
   expect(host.querySelector('a[href="/l/project"]')?.textContent).toBe('打开')
   act(() => [...host.querySelectorAll('button')].find(button => button.textContent?.includes('节日礼盒'))!.click())
+  expect(host.textContent).toContain('上传时的名称企业华东分部')
   expect([...host.querySelectorAll('a[href="/l/project"]')].map(link => link.textContent)).toEqual(['打开', '打开项目'])
   expect(host.querySelector<HTMLInputElement>('input[aria-label="复制本机链接地址"]')?.value).toBe(window.location.origin + '/l/project')
   expect(host.querySelector(`a[href="${project.link_url}"]`)).toBeNull()

@@ -16,6 +16,7 @@ from app.services.archive import publication
 from app.services.jobs import JobFailure
 from app.services.nas import Region
 from app.services.nas.factory import create_paths
+from test_ai_pipeline import login
 from test_two_stage_review import ALL, CATALOG, Flow, configure
 
 
@@ -75,6 +76,47 @@ def test_uploader_can_review_one_stage_through_formal_ingest(settings, tmp_path,
             assert len({row.snapshot_id for row in rounds}) == 1
             decisions = list(session.scalars(select(Oplog).where(Oplog.action.in_(("初审通过", "终审通过")))))
             assert len(decisions) == 2
+
+
+@pytest.mark.parametrize("choose_at_upload", [True, False])
+def test_branch_name_survives_selected_parent_and_publication(settings, tmp_path, choose_at_upload):
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        login(client, "admin")
+        mapping = client.put("/api/admin/company-map", json=CATALOG)
+        assert mapping.status_code == 200, mapping.text
+        company = mapping.json()["companies"][0]
+        branch = "西南设计事业部"
+        flow = Flow(client, company=branch, company_id=company["id"] if choose_at_upload else None)
+        first = flow.audit("first", "claim").json()
+        assert first["review"]["batch"]["company_name"] == branch
+        assert bool(first["path"]["effective"]) == choose_at_upload
+        assert first["checklist"]["path"] == ("存放位置正确" if choose_at_upload else "已核对上传名称，归属交终审核定")
+        assert flow.audit("first", "pass", ALL).status_code == 200
+        flow.audit("final", "claim")
+        if not choose_at_upload:
+            assert flow.audit("final", "pass", ALL).json()["code"] == "path_pending"
+            assert flow.todos("admin")["path_pending"] == 1
+            assigned = flow.audit("final", "path", {"company_id": company["id"], "won": True}).json()
+            assert assigned["path"]["effective"].endswith("/01酒企")
+        assert "path_pending" not in flow.todos("admin")
+        assert flow.audit("final", "pass", ALL).status_code == 200
+        assert app.state.jobs.wait_idle(8)
+        assert progress(flow)["status"] == "已入库"
+        folder_name = f"P001_{branch}_项目"
+        with app.state.database.session() as session:
+            project = session.get(Project, session.get(Batch, flow.bid).project_id)
+            assert project.company_id == company["id"] and project.company_name == company["name"]
+            assert project.current_path == f"01已中标项目/01酒业/01酒企/{folder_name}"
+            assert project.folder_name == folder_name
+            assert project.archive_review["source_company"] == branch
+        for term in (branch, company["name"], company["aliases"][0]):
+            result = flow.call("one", "GET", f"/api/projects?q={term}").json()
+            assert result["total"] == 1 and result["items"][0]["source_company"] == branch
+        assert flow.call("one", "GET", f"/api/projects?company={company['id']}").json()["total"] == 1
+        fs = next(fs for fs in app.state.auth.pool._sessions.values() if fs.permissions.get(Region.FORMAL) == "write")
+        saved = archive.parse(fs, create_paths(settings).join(Region.FORMAL, project.current_path))["project"]
+        assert saved["company_id"] == company["id"] and saved["archive_review"]["source_company"] == branch
 
 
 def test_full_ingest_preserves_links_and_restores_from_nas(settings, tmp_path):

@@ -1,5 +1,8 @@
 import { Badge, Button, Dialog, Icon, Panel } from '../components/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { CompanySelect } from '../components/CompanySelect'
+import { getCatalogTree } from '../api/audit'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { TerminateBatchButton } from '../components/TerminateBatchButton'
 import { ThumbnailPreview } from '../components/ThumbnailPreview'
@@ -27,6 +30,7 @@ export function UploadPage() {
   const [year, setYear] = useState('')
   const [selection, setSelection] = useState<DirectorySelection | null>(null)
   const [checked, setChecked] = useState<Precheck | null>(null)
+  const [chosenCompany, setChosenCompany] = useState<number | null | undefined>(undefined)
   const [issues, setIssues] = useState<Issue[]>([])
   const [acks, setAcks] = useState<string[]>([])
   const [batch, setBatch] = useState<Batch | null>(null)
@@ -55,6 +59,15 @@ export function UploadPage() {
   const startTime = useRef(0)
   const initialBytes = useRef(0)
   const projectId = directProject ?? turnedIntoSupplement ?? (batch?.kind === 'supplement' ? batch.project_id : null)
+  const newProject = !projectId && !resumeId && !batch
+  const showCompany = newProject && checked?.company_id !== undefined && checked.code_status !== 'exists'
+  const companyId = chosenCompany === undefined ? checked?.company_id ?? undefined : chosenCompany
+  const catalog = useQuery({ queryKey: ['catalog-tree'], queryFn: getCatalogTree, enabled: showCompany, retry: false })
+  const catalogRoot = catalog.data?.find(item => item.won === won)
+  const industry = catalogRoot?.industries.find(item => item.companies.some(company => company.id === companyId))
+  const company = industry?.companies.find(item => item.id === companyId)
+  const placement = chosenCompany === undefined ? (won ? checked?.won_path : checked?.lost_path)
+    : catalogRoot && industry && company ? [catalogRoot.folder, industry.folder, company.folder].join('/') : null
   const replaceQuery = replaceTarget ? `?replace=${replaceTarget}` : ''
   const apply = (value: Batch) => { liveBatch.current = value; setBatch(value) }
   useEffect(() => {
@@ -84,7 +97,7 @@ export function UploadPage() {
   const directoryBusy = directoryStage === 'picking' || directoryStage === 'reading'
 
   const inspect = async (value: DirectorySelection, supplement = projectId) => {
-    setError(''); setBusy(true); setCheckingDirectory(true); setSelection(value); setAcks([]); setChecked(null); setDifferences(null); setIssues([])
+    setError(''); setBusy(true); setCheckingDirectory(true); setSelection(value); setChosenCompany(undefined); setAcks([]); setChecked(null); setDifferences(null); setIssues([])
     try {
       const files = manifest(value.entries)
       const local = preflight({ folder: value.folder_name, entries: files }).filter(issue => !supplement || !['P02', 'P07', 'P08', 'P09'].includes(issue.rule_code))
@@ -174,9 +187,18 @@ export function UploadPage() {
         setError('请选择历史项目实际所属年份')
         return
       }
-      const value = existingId ? await resumeBatch(existingId, { ...body, accept_changes: acceptChanges,
-        confirmed_differences: acceptChanges ? differences ?? undefined : undefined,
-        prefixes: await resumePrefixes((await getBatch(existingId)).files, selection.entries, attempt.signal) }) : projectId ? await createSupplement(projectId, { ...body, won }) : await createBatch({ ...body, won, historical_year: checked?.code_status === 'need_h_code' ? Number(year) : undefined })
+      let value: Batch
+      if (existingId) {
+        const current = await getBatch(existingId)
+        value = await resumeBatch(existingId, { ...body, accept_changes: acceptChanges,
+          confirmed_differences: acceptChanges ? differences ?? undefined : undefined,
+          prefixes: await resumePrefixes(current.files, selection.entries, attempt.signal) })
+      } else if (projectId) {
+        value = await createSupplement(projectId, { ...body, won })
+      } else {
+        value = await createBatch({ ...body, won, company_id: companyId,
+          historical_year: checked?.code_status === 'need_h_code' ? Number(year) : undefined })
+      }
       if (attempt.signal.aborted) {
         if (value.upload_token) await pauseBatch(value.id, value.upload_token)
         return
@@ -230,7 +252,7 @@ export function UploadPage() {
       {batch && <div className="mt-4 space-y-2 border-t border-slate-200 pt-4"><p className="break-all text-xs text-slate-500">{batch.batch_no}</p><Badge tone="info">{batch.queued ? '排队中' : batch.status}</Badge></div>}
     </Panel>
     <div className="min-w-0 space-y-4"><Panel><h1 className="text-2xl font-semibold">{resumeId ? '继续上传' : replaceTarget ? '上传替换主图' : projectId ? '补充已入库项目' : '上传新项目'}</h1>
-    <p className="mt-3 text-sm text-slate-500">{projectId ? '请使用目标项目编号命名补充文件夹，只放本次要补充或替换的文件。' : '一次一个项目文件夹；主图优先，资料原样保留。'}</p>
+    <p className="mt-3 text-sm text-slate-500">{projectId ? '请使用目标项目编号命名补充文件夹，只放本次要补充或替换的文件。' : '项目文件夹按「编号_企业或分部名称_项目名」命名。中间一段可填写子项目的实际名称。'}</p>
     {error && <p role="alert" className="mt-5 text-red-800">{error}</p>}
     {batch && <p className="mt-4 text-sm text-emerald-800">{batch.batch_no} · {batch.folder_name} · {batch.queued ? '排队中' : batch.status}</p>}
     {!batch && !projectId && <fieldset className="mt-6 flex flex-wrap gap-x-7 gap-y-2"><legend className="mb-3 text-sm">是否中标（必选）</legend>{[true, false].map(value => <label key={String(value)} className="text-sm"><input type="radio" name="won" checked={won === value} onChange={() => setWon(value)} className="mr-2" />{value ? '已中标' : '未中标'}</label>)}</fieldset>}
@@ -263,7 +285,20 @@ export function UploadPage() {
       return <p key={entry.rel_path} className={`break-all py-1 ${color}`} style={{ paddingLeft: (entry.rel_path.split('/').length - 1) * 12 }}>{entry.is_dir ? '▸ ' : '· '}{entry.rel_path}</p>
     })}</div>
     <div className="max-h-96 overflow-auto space-y-3">{issues.length ? issues.map((issue, index) => <p key={index} className={`text-sm ${issue.level === 'block' ? 'text-red-800' : issue.level === 'warn' ? 'text-amber-800' : 'text-slate-400'}`}>{issue.level === 'block' ? '拦截' : issue.level === 'warn' ? '提醒' : '忽略'} · {issue.message}<span className="mt-1 block text-xs">{issue.path}</span></p>) : checked && <p className="text-emerald-800">预检通过</p>}</div>
-  </div><div className="mt-6 space-y-3">{warnings.map(code => <label key={code} className="block text-sm"><input type="checkbox" checked={acks.includes(code)} onChange={event => setAcks(event.target.checked ? [...acks, code] : acks.filter(v => v !== code))} className="mr-2" />我已知晓：{issues.find(issue => issue.rule_code === code)?.message}</label>)}</div>
+  </div>
+  {showCompany && <section className="mt-5 space-y-3 rounded-xl border border-slate-200 p-4">
+    <h3 className="font-semibold">项目归属</h3>
+    <p className="break-words text-sm">文件夹中的名称：{checked.company_name}</p>
+    <p className="text-sm text-slate-600">{companyId
+      ? chosenCompany === undefined ? '已按企业标准名或已登记的别名匹配，可调整归属。' : '已选择归属企业。'
+      : '可为这个分部或子项目选择归属企业，也可先上传，由终审核定。'}</p>
+    {catalog.isPending ? <p className="text-sm text-slate-500">正在读取企业目录…</p> :
+      catalog.isError ? <div className="flex flex-wrap items-center gap-2 text-sm"><span role="alert">{catalog.error.message}</span>
+        <Button primary={false} onClick={() => void catalog.refetch()}>重新读取企业目录</Button></div> :
+        <CompanySelect key={selection.folder_name} industries={catalogRoot?.industries ?? []} rawName={checked.company_name}
+          companyId={companyId ?? null} onChange={setChosenCompany} emptyLabel="暂不指定，交由终审核定" />}
+  </section>}
+  <div className="mt-6 space-y-3">{warnings.map(code => <label key={code} className="block text-sm"><input type="checkbox" checked={acks.includes(code)} onChange={event => setAcks(event.target.checked ? [...acks, code] : acks.filter(v => v !== code))} className="mr-2" />我已知晓：{issues.find(issue => issue.rule_code === code)?.message}</label>)}</div>
     <div className="mt-7">{!projectId && !resumeId && checked?.code_status === 'exists' && checked.project_id && selection ?
       supplementPaused ? <UnderConstruction /> : <Button disabled={busy} onClick={() => {
         const existingProject = checked.project_id!
@@ -296,9 +331,10 @@ export function UploadPage() {
   <Dialog open={confirm && !historicalPaused} title="确认上传" onClose={() => setConfirm(false)}>
     <div className="space-y-3 text-sm">
       <p>编号：{batch?.project_code ?? (checked?.project_code === 'H' ? `系统将发放 H${year}-四位流水` : checked?.project_code)}</p>
-      <p>企业：{checked?.company_name}</p>
+      <p>文件夹中的名称：{checked?.company_name}</p>
+      {showCompany && <p>归属企业：{company?.name ?? (companyId ? placement?.split('/').at(-1) || '已匹配' : '待终审核定')}</p>}
       <p>项目：{checked?.project_name}</p>
-      <p className="break-all">{won ? '已中标' : '未中标'} · {(won ? checked?.won_path : checked?.lost_path) || '位置待定'}</p>
+      <p className="break-all">{won ? '已中标' : '未中标'} · {placement || '位置待定'}</p>
       <p>{selectionFiles.length} 个文件 · {formatSize(selectionBytes)}</p>
       <p>{estimatedSeconds > 0
         ? `按上次传输速度预计约 ${estimatedSeconds} 秒`

@@ -16,6 +16,8 @@ class ManifestEntry(BaseModel):
 class PrecheckRequest(BaseModel):
     folder_name: str
     files: list[ManifestEntry]
+    # 省略时按文件夹中的名称匹配，显式 null 表示交给终审选择。
+    company_id: int | None = Field(default=None, gt=0, strict=True)
 
 
 class Issue(BaseModel):
@@ -30,6 +32,7 @@ class PrecheckResponse(BaseModel):
     lost_path: str | None = None
     project_code: str
     company_name: str
+    company_id: int | None = None
     project_name: str
     code_status: Literal["new", "exists", "need_h_code"]
     project_id: int | None = None
@@ -89,6 +92,7 @@ class BatchResponse(BaseModel):
     project_code: str
     kind: str = "ingest"
     project_id: int | None = None
+    company_id: int | None = None
     folder_name: str
     original_folder_name: str
     status: str

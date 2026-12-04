@@ -16,8 +16,8 @@ from app.services.features import KEY
 from test_ai_pipeline import client, confirm, login, save_description, uploaded
 
 
-def ready(client: TestClient, paths: list[str]) -> str:
-    batch = confirm(client, uploaded(client, paths))
+def ready(client: TestClient, paths: list[str], company: str = "企业", *, company_id: int | None = None) -> str:
+    batch = confirm(client, uploaded(client, paths, company, company_id=company_id))
     assert batch["status"] == "待核对"
     return f"/api/batches/{batch['id']}"
 

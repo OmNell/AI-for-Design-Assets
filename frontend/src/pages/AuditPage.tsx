@@ -168,12 +168,13 @@ export function AuditPage() {
           <TagForm key={selected.id} batchId={batch.id} product={selected} fields={fields} items={items} editable={false} busy onChange={() => undefined} onRetry={() => undefined} onRemove={() => undefined}
             relationDraft={relationDraft} onRelationDraft={() => undefined} onConfirmRelations={() => undefined} /> : <p className="text-sm text-slate-500">没有主图。</p> :
           <div data-testid="audit-info"><dl>
+            {!operation && <Row label="上传名称">{path.company_name}</Row>}
             <Row label="存放位置">{path.effective ? <span className="break-all">{path.effective.split('/').join(' / ')}</span> :
-              <span className="text-amber-900">位置待定——企业「{path.company_name}」{path.company_in_tree ? '已在对照表中，请终审选择位置' : '不在对照表中'}</span>}
+              <span className="text-amber-900">归属待定，终审时请选择归属企业。</span>}
               {path.final && path.recommended && path.final !== path.recommended && <p className="mt-1 text-xs text-slate-500">原推荐位置：{path.recommended.split('/').join(' / ')}</p>}
               {pathPaused && mine && stage === 'final' && !reviewPaused && <UnderConstruction>仍可查看存放位置</UnderConstruction>}
-              {!reviewPaused && !pathPaused && data.can_edit_path && !editingPath && <button type="button" className="ml-2 text-xs text-blue-700 underline underline-offset-4" onClick={() => setEditingPath(true)}>修改</button>}
-              {!reviewPaused && !pathPaused && data.can_edit_path && editingPath && <PathPicker won={batch.won} busy={busy} onCancel={() => setEditingPath(false)} onSave={(won, company) => void run(() => changePath(id, data.version, won, company), () => setEditingPath(false))} />}</Row>
+              {!reviewPaused && !pathPaused && data.can_edit_path && !editingPath && <div className="mt-2"><Button primary={!path.effective} disabled={busy} onClick={() => setEditingPath(true)}>{path.effective ? '修改存放位置' : '选择归属企业'}</Button></div>}
+              {!reviewPaused && !pathPaused && data.can_edit_path && editingPath && <PathPicker won={batch.won} rawName={path.company_name} busy={busy} onCancel={() => setEditingPath(false)} onSave={(won, company) => void run(() => changePath(id, data.version, won, company), () => setEditingPath(false))} />}</Row>
             <Row label="预检提醒">{data.acks.length ? data.acks.map(item => <p key={item}>{item}</p>) : '无'}</Row>
             <Row label="核对记录">人工修改 {data.stats.manual_edits} 处 · 确认 AI 值 {data.stats.ai_confirmed} 处 · 明确留空 {data.stats.confirmed_unknown} 项 · 追加 {data.stats.appended} 张 · 移除 {data.stats.removed} 张</Row>
             <Row label="套装关系">{data.relations.length ? data.relations.map(item => <p key={item.set_id}>{item.set_name} → {item.items.join('、') || '（不含单品）'}
@@ -202,7 +203,7 @@ export function AuditPage() {
             <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2">{checklist.map(([item, label]) => <label key={item} className="flex items-center gap-2 text-sm">
               <input type="checkbox" checked={!!checks[item]} disabled={busy || !allProductsConfirmed}
                 onChange={event => setChecks(current => ({ ...current, [item]: event.target.checked }))} />{label}</label>)}</div>
-            {pathBlocked && <p data-testid="path-blocked" className="mt-3 text-xs text-amber-900">{pathPaused ? '位置待定，核定位置后才能通过。' : path.company_in_tree ? '位置待定：请先点上方「修改」从目录树选择存放位置。' : '位置待定：等待管理员在对照表中录入该企业。'}</p>}
+            {pathBlocked && <p data-testid="path-blocked" className="mt-3 text-xs text-amber-900">{pathPaused ? '位置待定，核定位置后才能通过。' : '请先在上方点击「选择归属企业」，选定分部或子项目所属的企业，再提交整批审核。'}</p>}
             {confirmDelete && !passPaused && <label className="mt-3 block rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-900">
               输入编号 <strong>{confirmLabel}</strong> 确认终审通过后立即物理删除
               <input className="field mt-2" value={deleteCode} disabled={busy} onChange={event => setDeleteCode(event.target.value)} autoComplete="off" />

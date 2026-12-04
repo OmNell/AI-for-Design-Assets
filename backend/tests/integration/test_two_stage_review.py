@@ -21,7 +21,7 @@ CATALOG = {"industries":[{"name":"酒业"}], "companies":[{"name":"酒企","indu
 
 
 class Flow:
-    def __init__(self, client: TestClient, paths: list[str] | None = None):
+    def __init__(self, client: TestClient, paths: list[str] | None = None, *, company: str = "企业", company_id: int | None = None):
         self.client = client
         self.cookies = {}
         self.users = {}
@@ -30,7 +30,7 @@ class Flow:
         for name in ("one", "first", "final", "admin"):
             self.roles(name, ["uploader", "first_reviewer", "final_reviewer"] + (["admin"] if name == "admin" else []))
         self.sign_in("one")
-        self.batch = ready(client, paths or ["单品/杯.jpg"])
+        self.batch = ready(client, paths or ["单品/杯.jpg"], company, company_id=company_id)
         self.bid = int(self.batch.split("/")[-1])
         self.base = f"/api/review/{self.bid}"
         self.products = client.get(self.batch+"/products").json()["products"]

@@ -25,7 +25,7 @@ from .field_catalog import fixed_fields
 from .parsing import FieldDefinition, parse_result
 from . import pre_descriptions as descriptions
 from .vision import has_visual_evidence
-from app.services.admin.company_map import recommend
+from app.services.admin.company_map import batch_company, folder_company, recommend
 from .settings import AiSettingsService, require_admin
 
 PROCESSING = "AI 处理中"
@@ -279,15 +279,17 @@ class AiService:
 
     def _sanitize(self, session: Session, batch: Batch, described_by: int | None) -> Callable[[str], str]:
         nas = self.auth.config.nas
-        company = str(batch.payload["folder_name"]).split("_")[1]
-        secrets_ = [batch.project_code, company, batch.batch_no, nas.host, nas.share,
+        companies = {batch_company(batch), folder_company(str(batch.payload.get("original_folder_name", "")))} - {""}
+        source_names = {name.casefold() for name in companies}
+        secrets_ = [batch.project_code, *companies, batch.batch_no, nas.host, nas.share,
                     nas.root_path, nas.temp_path, nas.backup_path, nas.system_user]
         for user_id in {batch.uploader_id, batch.owner_id, described_by} - {None}:
             if (user := session.get(User, user_id)) is not None:
                 secrets_.append(user.username)
         for row in session.scalars(select(CompanyIndustryMap)):
-            if company.casefold() in {name.casefold() for name in [row.company_name, *row.aliases]}:
-                secrets_.extend([row.company_name, *row.aliases])
+            names = [row.company_name, *row.aliases]
+            if row.id == batch.payload.get("upload_company_id") or any(name.casefold() in source_names for name in names):
+                secrets_.extend(names)
         tokens = sorted(set(filter(None, secrets_)), key=len, reverse=True)
         private = re.compile("|".join(
             rf"(?<![a-z0-9]){re.escape(token)}(?![a-z0-9])" if re.fullmatch(r"[a-zA-Z0-9_-]+", token)

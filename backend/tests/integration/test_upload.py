@@ -402,12 +402,64 @@ def test_nas_disconnect_pauses_and_requires_relogin_with_offset(upload_client: T
 
 def test_precheck_shows_won_and_lost_paths_for_name_and_alias(upload_client: TestClient) -> None:
     with upload_client.app.state.database.session() as session:
-        session.add(CompanyIndustryMap(company_name="甲酒业", aliases=["甲酒"], company_seq=7,
-                                       industry_name="食品", industry_seq=2))
+        company = CompanyIndustryMap(company_name="甲酒业", aliases=["甲酒"], company_seq=7,
+                                     industry_name="食品", industry_seq=2)
+        session.add(company)
     for name in ("甲酒业", "甲酒", "乙酒"):
         result = upload_client.post("/api/batches/precheck", json=body(f"P123_{name}_包装")).json()
+        assert result["company_id"] == (company.id if name != "乙酒" else None)
         assert result["won_path"] == ("01已中标项目/02食品/07甲酒业" if name != "乙酒" else None)
         assert result["lost_path"] == ("02未中标项目/02食品/07甲酒业" if name != "乙酒" else None)
+
+
+def test_branch_upload_keeps_folder_and_affiliation_on_resume(upload_client: TestClient) -> None:
+    client = upload_client
+    with client.app.state.database.session() as session:
+        parent = CompanyIndustryMap(company_name="茅台", aliases=["茅台文旅"], company_seq=1,
+                                    industry_name="酒业", industry_seq=1)
+        other = CompanyIndustryMap(company_name="文旅集团", aliases=["茅台文旅"], company_seq=1,
+                                   industry_name="旅游", industry_seq=2)
+        session.add_all([parent, other])
+    ambiguous = body("P002_茅台文旅_礼盒")
+    assert client.post("/api/batches/precheck", json=ambiguous).json()["company_id"] is None
+    selected = client.post("/api/batches/precheck", json={**ambiguous, "company_id": other.id}).json()
+    assert selected["won_path"] == "01已中标项目/02旅游/01文旅集团"
+    folder = "P001_茅台酱酒西南分部_包装"
+    payload = body(folder)
+    preview = client.post("/api/batches/precheck", json=payload).json()
+    assert preview["company_id"] is None and not any(i["level"] == "block" for i in preview["issues"])
+    assert client.post("/api/batches", json={**payload, "company_id": 9999}).json()["code"] == "company_not_found"
+    batch = create(client, {**payload, "company_id": parent.id, "won": False})
+    assert batch["company_id"] == parent.id
+    assert batch["folder_name"] == batch["original_folder_name"] == folder
+    assert batch["recommended_path"] == "02未中标项目/01酒业/01茅台"
+    resume_url = f'/api/batches/precheck?resume_id={batch["id"]}'
+    assert client.post(resume_url, json=payload).json()["company_id"] == parent.id
+    assert client.post(resume_url, json={**payload, "company_id": None}).json()["code"] == "company_mismatch"
+    assert client.post(f'/api/batches/{batch["id"]}/pause').status_code == 200
+    resumed = client.post(f'/api/batches/{batch["id"]}/resume', json=payload)
+    assert resumed.status_code == 200 and resumed.json()["company_id"] == parent.id
+
+
+def test_deferred_company_and_later_exact_alias(upload_client: TestClient) -> None:
+    client = upload_client
+    with client.app.state.database.session() as session:
+        parent = CompanyIndustryMap(company_name="茅台", aliases=["酒旅"], company_seq=1,
+                                    industry_name="酒业", industry_seq=1)
+        session.add(parent)
+    auto = create(client, body("P001_酒旅_礼盒"))
+    assert auto["company_id"] == parent.id
+    deferred = create(client, {**body("P002_茅台_包装"), "company_id": None})
+    assert deferred["company_id"] is None and deferred["recommended_path"] is None
+    unseen = create(client, body("P003_文旅分部_包装"))
+    assert unseen["company_id"] is None
+    with client.app.state.database.session() as session:
+        session.get(CompanyIndustryMap, parent.id).aliases = ["文旅分部"]
+        session.add(CompanyIndustryMap(company_name="酒旅", aliases=[], company_seq=1,
+                                       industry_name="旅游", industry_seq=2))
+    for batch, expected in [(auto, parent.id), (deferred, None), (unseen, parent.id)]:
+        response = client.post(f'/api/batches/precheck?resume_id={batch["id"]}', json=body(batch["folder_name"]))
+        assert response.status_code == 200 and response.json()["company_id"] == expected
 
 
 def slow_nas_write(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> tuple[Event, Event]:

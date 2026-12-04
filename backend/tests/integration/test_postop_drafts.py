@@ -42,15 +42,18 @@ def image_bytes(color: str) -> bytes:
 def upload(flow: Flow, project_id: int, entries: dict[str, bytes]) -> str:
     flow.sign_in("one")
     client = flow.client
-    body = {"folder_name": "P001_企业_本地补充", "won": False, "files": [
+    body = {"folder_name": "P001_企业西南分部_本地补充", "won": False, "files": [
         {"rel_path": path, "size": len(data), "mtime": 1} for path, data in entries.items()]}
     response = flow.call("one", "POST", f"/api/projects/{project_id}/ops/supplement/precheck", body)
     assert response.status_code == 200, response.text
     assert response.json()["issues"] == [] and response.json()["project_id"] == project_id
+    assert response.json()["company_name"] == "企业西南分部"
+    company_id = response.json()["company_id"]
     response = flow.call("one", "POST", f"/api/projects/{project_id}/ops/supplement", body)
     assert response.status_code == 200, response.text
     batch = response.json()
     assert batch["kind"] == "supplement" and batch["won"] is True
+    assert batch["original_folder_name"] == body["folder_name"] and batch["company_id"] == company_id
     base = f"/api/batches/{batch['id']}"
     for file in batch["files"]:
         path = f"{base}/files/{file['id']}"

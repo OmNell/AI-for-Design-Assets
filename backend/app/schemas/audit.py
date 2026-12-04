@@ -40,6 +40,7 @@ class TreeCompany(BaseModel):
     id: int
     name: str
     folder: str
+    aliases: list[str] = Field(default_factory=list)
 
 
 class TreeIndustry(BaseModel):

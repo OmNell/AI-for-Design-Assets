@@ -19,7 +19,7 @@ from app.db.models import (
 )
 from app.errors import AppError
 from app.services import archive
-from app.services.admin.company_map import company_path
+from app.services.admin.company_map import company_path, folder_company
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.services.ai.parsing import split_terms
 from app.services.ai.vision import matches_frozen_description
@@ -216,7 +216,7 @@ def _location(session: Session, batch: Batch, baseline: Row, params: Row, *, rev
             parent, _, _ = canonical.rpartition("/")
         elif reviewed and not explicit_path:
             raise _error("operation_restore_path_missing", "原项目目录未登记，请终审核定恢复位置")
-    company_name = baseline["company_name"]
+    company_segment = folder_company(baseline["folder_name"]) or baseline["company_name"]
     if batch.kind == "move" or explicit_path and (batch.kind == "rename" or whole_project):
         company_id = (explicit_path or params)["company_id"]
         won = (explicit_path or params)["won"]
@@ -228,8 +228,10 @@ def _location(session: Session, batch: Batch, baseline: Row, params: Row, *, rev
         if explicit_path and explicit_path["path"] != parent:
             raise _error("operation_destination_changed", "核准后目录树已发生变化，无法按已审核位置执行")
         company_name = _segment(row.company_name, project=True)
+        if row.id != baseline["company_id"] and company_segment == baseline["company_name"]:
+            company_segment = company_name
         fields.update(company_name=company_name, company_id=row.id, won=won, industry_id=industry.id)
-    new_folder = _path(f"{baseline['project_code']}_{company_name}_{project_name}")
+    new_folder = _path(f"{baseline['project_code']}_{company_segment}_{project_name}")
     if "/" in new_folder:
         raise _error("operation_invalid_name", "项目文件夹名称不合法")
     if batch.kind in {"rename", "move"} or batch.kind == "restore" and whole_project:

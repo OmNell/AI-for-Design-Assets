@@ -12,6 +12,7 @@ class ProjectRow(BaseModel):
     project_code: str
     project_name: str
     company_name: str
+    source_company: str | None = None
     industry_name: str
     won: bool
     link_url: str | None

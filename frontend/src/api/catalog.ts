@@ -1,7 +1,7 @@
 import { request, requestResponse } from './client'
 
 export interface ProjectRow {
-  id: number; project_code: string; project_name: string; company_name: string; industry_name: string
+  id: number; project_code: string; project_name: string; company_name: string; source_company?: string | null; industry_name: string
   won: boolean; status: string; ingested_at: string | null; link_url: string | null; products: number; files: number
 }
 

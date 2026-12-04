@@ -282,7 +282,7 @@ function ReviewWorkspace({ id }: { id: number }) {
     <div className="ui-panel px-6 py-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0"><h1 className="truncate text-lg font-semibold">{batch.project_code} {batch.company_name} {batch.project_name}
-          <span className="ml-3 text-sm font-normal text-slate-600">· 位置 {batch.recommended_path || '位置待定'}</span></h1>
+          <span className="ml-3 text-sm font-normal text-slate-600">· {batch.recommended_path ? '推荐位置：' + batch.recommended_path : '归属待终审核定'}</span></h1>
           <p className="mt-1.5 text-xs text-slate-500">{batch.batch_no} · {batch.status} · 责任人 {batch.owner_name}
             {ownerEnabled && ['待核对', '已驳回'].includes(batch.status) && user?.roles.includes('admin') && <button type="button" className="ml-2 text-blue-700 underline underline-offset-4" onClick={() => setModal('owner')}>更换责任人</button>}
             <Link to={`/batches/${batch.id}`} className="ml-3 text-blue-700 underline underline-offset-4">批次详情</Link></p>

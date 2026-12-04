@@ -32,12 +32,14 @@ def login(client: TestClient, user: str = 'one') -> None:
     assert client.post('/api/auth/login', json={'username': user, 'password': 'fake'}).status_code == 200
 
 
-def uploaded(client: TestClient, paths: list[str], company: str = '企业', project_code: str = 'P001') -> dict:
+def uploaded(client: TestClient, paths: list[str], company: str = '企业', project_code: str = 'P001',
+             *, company_id: int | None = None) -> dict:
     source = BytesIO()
     with Image.new('RGB', (1200, 800), 'blue') as image:
         image.save(source, 'JPEG')
     content = source.getvalue()
     response = client.post('/api/batches', json={'folder_name': f'{project_code}_{company}_项目', 'won': True, 'acks': ['P08'],
+        **({'company_id': company_id} if company_id is not None else {}),
         'files': [{'rel_path': path, 'size': len(content), 'mtime': 1} for path in paths]})
     assert response.status_code == 200, response.text
     batch = response.json()
@@ -229,17 +231,24 @@ def test_production_payload_has_only_review_image_and_sanitized_candidate_text(c
     real = AiClient(config, client.app.state.database, client.app.state.cipher, transport=httpx.MockTransport(transport))
     monkeypatch.setattr(client.app.state.ai, 'client', lambda: real)
     try:
-        batch = uploaded(client, ['单品/P001_私密企业_one_杯子.jpg', '套装/套装.jpg'], '私密企业')
+        with client.app.state.database.session() as session:
+            parent = CompanyIndustryMap(company_name='归档集团', aliases=['品牌旧名'], company_seq=1,
+                                        industry_name='酒业', industry_seq=1)
+            session.add(parent)
+            session.flush()
+            parent_id = parent.id
+        batch = uploaded(client, ['单品/P001_私密企业_one_杯子.jpg', '套装/套装.jpg'], '私密企业',
+                         company_id=parent_id)
         base = f"/api/batches/{batch['id']}"
         item, bundle = client.get(base + "/pre-descriptions").json()["products"]
-        assert save_description(client, base, item, "私密企业 P001 one 的蓝牙音箱。资料示例 /volume1/工作台临时区/秘密.doc").status_code == 200
+        assert save_description(client, base, item, "私密企业 归档集团 品牌旧名 P001 one 的蓝牙音箱。资料示例 /volume1/工作台临时区/秘密.doc").status_code == 200
         assert save_description(client, base, bundle, "这是一套便携音箱与充电盒。").status_code == 200
         assert client.post(base + "/confirm").status_code == 200
         assert client.app.state.jobs.wait_idle()
         result = client.get(base).json()
         assert result['status'] == '待核对' and len(payloads) == 2
         text = json.dumps(payloads, ensure_ascii=False)
-        for secret in ['私密企业', 'P001', 'one_杯子', '工作台临时区', '设计资产共享', '秘密.doc', 'volume1']:
+        for secret in ['私密企业', '归档集团', '品牌旧名', 'P001', 'one_杯子', '工作台临时区', '设计资产共享', '秘密.doc', 'volume1']:
             assert secret not in text
         assert '[已省略]' in text
         item_description = json.loads(payloads[0]['messages'][1]['content'][0]['text'])["pre_description"]

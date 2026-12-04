@@ -33,7 +33,7 @@ export function CompanyMapPage() {
     } catch (reason: unknown) { setStatus({ error: reason instanceof Error ? reason.message : '保存失败，请重试' }) } finally { setBusy(false) }
   }
   return <Panel><AdminLinks /><h1 className="text-2xl font-semibold">企业→行业对照表</h1>
-    <p className="mb-6 mt-3 text-sm text-slate-500">按线下商定的结论录入。序号由系统发放，只增不重排；这里的内容决定存放位置的推荐和终审可选的目录树，不会改动 NAS 上的文件夹。</p>
+    <p className="mb-6 mt-3 text-sm text-slate-500">这里维护归档时可选的企业和行业。一个企业可归集多个分部和子项目。序号由系统分配，只增不重排。保存对照表只更新推荐位置和可选目录，已有 NAS 文件夹保持原样。</p>
     {!canEdit && <UnderConstruction>仍可查看对照表</UnderConstruction>}
     {query.isPending ? <p>正在加载对照表…</p> : query.isError ? <p role="alert" className="text-red-800">{query.error.message}</p> : <fieldset disabled={busy} onChange={() => setDirty(true)} className="min-w-0">
       <h2 className="text-lg font-semibold">行业</h2>
@@ -42,6 +42,7 @@ export function CompanyMapPage() {
         <input aria-label={`行业 ${index + 1} 名称`} className="field max-w-xs !py-2 text-sm" readOnly={!canEdit} value={item.name} onChange={event => setIndustries(industries.map((value, position) => position === index ? { ...value, name: event.target.value } : value))} /></li>)}</ul>
       {canEdit && <div className="mt-3"><Button primary={false} onClick={() => { setDirty(true); setIndustries([...industries, { name: '' }]) }}>新增行业</Button></div>}
       <h2 className="mt-8 text-lg font-semibold">企业</h2>
+      <p className="mt-2 text-sm text-slate-600">别名可选。例如给「茅台」填写「茅台文旅」后，上传名称唯一匹配这个别名时，会自动归到茅台。其他分部或子项目也可以在上传或终审时选择归属企业。</p>
       <div className="ui-table-scroll mt-3"><table className="w-full min-w-[28rem] text-left text-sm"><thead className="text-xs text-slate-500"><tr><th className="p-2">序号</th><th className="p-2">标准名（2～10 字）</th><th className="p-2">别名（顿号分隔）</th><th className="p-2">所属行业</th></tr></thead>
         <tbody>{companies.map((item, index) => {
           const update = (patch: Partial<Company & { aliasText: string }>) => setCompanies(companies.map((value, position) => position === index ? { ...value, ...patch } : value))

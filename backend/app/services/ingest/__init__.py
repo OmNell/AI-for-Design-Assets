@@ -153,7 +153,7 @@ class IngestService:
                 or segments[0] != WON_FOLDERS.get(location.get("won"))
                 or any(not re.fullmatch(r"[0-9]{2}.+", segment) for segment in segments[1:])):
             raise JobFailure("快照项目编号或终审核定目录不一致", retryable=False)
-        if "before" in (final.path_change or {}):
+        if "before" in (final.path_change or {}) and not location.get("preserve_source_name"):
             company = segments[2][2:]
         folder = f"{code}_{company}_{name}"
         if len(folder.split("_")) != 3 or "/" in folder or "\\" in folder:
@@ -329,6 +329,8 @@ class IngestService:
         allocated_ids = iter(range(start_id, end_id + 1))
         project_id = next(allocated_ids)
         location = execution.final_review.path_change["after"]
+        if location.get("preserve_source_name"):
+            company = segment[2][2:]
         project = {"id": project_id, "project_code": batch.project_code, "code_source": "system_h" if re.fullmatch(r"H\d{4}-\d{4}", batch.project_code) else "company",
                    "company_name": company, "company_id": location["company_id"], "industry_id": session.scalar(
                        select(Industry.id).where(Industry.seq == int(segment[1][:2]), Industry.name == segment[1][2:])),

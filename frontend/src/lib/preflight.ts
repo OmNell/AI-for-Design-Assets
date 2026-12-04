@@ -12,7 +12,7 @@ export function isIgnored(entry: { rel_path: string; is_dir: boolean }): boolean
 const active = (context: Context) => context.entries.filter(entry => !isIgnored(entry))
 const unsafe = (path: string) => path.split('/').some(part => !part || part === '.' || part === '..' || /[\\:*?"<>|\u0000-\u001f]/.test(part) || /[. ]$/.test(part) || /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$/i.test(part))
 export const rules: Rule[] = [
-  { code: 'P01', level: 'block', message: '项目文件夹名必须为 编号_企业_项目名 三段', detect: c => c.folder.split('_').length !== 3 || c.folder.split('_').some(p => !p) ? [c.folder] : [] },
+  { code: 'P01', level: 'block', message: '项目文件夹名必须为 编号_企业或分部名称_项目名 三段', detect: c => c.folder.split('_').length !== 3 || c.folder.split('_').some(p => !p) ? [c.folder] : [] },
   { code: 'P02', level: 'block', message: '该项目已入库，补充功能尚未开放', detect: c => c.exists ? [c.folder] : [] },
   { code: 'P03', level: 'block', message: '名称含非法字符或不安全的路径', detect: c => [c.folder, ...active(c).map(e => e.rel_path)].filter((p, i) => unsafe(p) || (i === 0 && p.includes('/'))) },
   { code: 'P04', level: 'block', message: '项目内完整路径超过 200 字符', detect: c => [...(c.folder.length + (c.prefix_length ?? 0) > 200 ? [c.folder] : []), ...active(c).filter(e => `${c.folder}/${e.rel_path}`.length + (c.prefix_length ?? 0) > 200).map(e => e.rel_path)] },

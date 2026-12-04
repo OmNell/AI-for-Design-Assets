@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.db.models import AiAlert, Batch, InspectionFinding, InspectionRun, Job, User, utcnow
 from app.errors import AppError
 from app.schemas.audit import TodoBatch, TodoItem
-from app.services.admin.company_map import batch_company, match_company
+from app.services.admin.company_map import recommend, reviewed_path
 from app.services.ai.orchestrator import PROCESSING, ai_run_stalled
 from app.services.ai.settings import AiSettingsService
 from app.services.auth.service import AuthService
@@ -69,7 +69,7 @@ class NotifyService:
                 if key in ("check", "rejected"):
                     page = "review" if row.kind in ("ingest", "supplement") else "operation"
                     return f"/batches/{row.id}/{page}"
-                if key in ("overdue", "ingest"):
+                if key in ("overdue", "ingest", "path_pending"):
                     return f"/review/{row.id}"
                 return f"/batches/{row.id}"
 
@@ -107,9 +107,9 @@ class NotifyService:
                 add("ai_stalled", "AI 处理超时", stalled, single(stalled, "/batches/{id}"))
 
             if "admin" in roles:
-                waiting = [row for row in batches if row.status in ("待初审", "待终审")
-                           and match_company(session, batch_company(row)) is None]
-                add("path_pending", "位置待定，等待对照表录入", waiting, "/admin/company-map")
+                waiting = [row for row in batches if row.kind == "ingest" and row.status in ("待初审", "待终审")
+                           and not (reviewed_path(session, row) if row.payload.get("review_location") else recommend(session, row))]
+                add("path_pending", "位置待定，待终审核定归属企业", waiting, "/")
                 review = self.auth.config.review
                 limit = review.overdue_days
                 overdue = [row for row in batches if row.status in ("待初审", "待终审")

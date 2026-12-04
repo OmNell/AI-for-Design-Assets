@@ -26,9 +26,13 @@ def company_path(won: bool, row: CompanyIndustryMap) -> str:
     return safe_join(WON_FOLDERS[won], folder(row.industry_seq, row.industry_name), folder(row.company_seq, row.company_name))
 
 
-def batch_company(batch: Batch) -> str:
-    parts = str(batch.payload.get("folder_name", "")).split("_")
+def folder_company(name: str) -> str:
+    parts = name.split("_")
     return parts[1] if len(parts) == 3 else ""
+
+
+def batch_company(batch: Batch) -> str:
+    return folder_company(str(batch.payload.get("folder_name", "")))
 
 
 def match_company(session: Session, name: str) -> CompanyIndustryMap | None:
@@ -37,8 +41,25 @@ def match_company(session: Session, name: str) -> CompanyIndustryMap | None:
     return matches[0] if len(matches) == 1 else None
 
 
+def batch_affiliation(session: Session, batch: Batch) -> CompanyIndustryMap | None:
+    if "upload_company_id" in batch.payload:
+        selected = batch.payload["upload_company_id"]
+        return session.get(CompanyIndustryMap, selected) if selected is not None else None
+    return match_company(session, batch_company(batch))
+
+
 def recommend(session: Session, batch: Batch) -> str | None:
-    return recommended_path(match_company(session, batch_company(batch)), batch.won)
+    return recommended_path(batch_affiliation(session, batch), batch.won)
+
+
+def reviewed_path(session: Session, batch: Batch) -> str | None:
+    selection = batch.payload.get("review_location")
+    if selection:
+        company = session.get(CompanyIndustryMap, selection["company_id"])
+        path = recommended_path(company, selection["won"])
+        if path == selection["path"]:
+            return path
+    return None
 
 
 def recommended_path(row: CompanyIndustryMap | None, won: bool) -> str | None:
@@ -166,6 +187,7 @@ class CompanyMapService:
                 raise AppError("forbidden", "当前账号没有此操作权限", 403)
             data = self._read(session)
             industries = [TreeIndustry(id=industry.id, name=industry.name, folder=folder(industry.seq, industry.name),
-                companies=[TreeCompany(id=company.id, name=company.name, folder=folder(company.seq, company.name))
+                companies=[TreeCompany(id=company.id, name=company.name, folder=folder(company.seq, company.name),
+                                       aliases=company.aliases)
                            for company in data.companies if company.industry_name == industry.name]) for industry in data.industries]
             return [TreeRoot(won=won, folder=WON_FOLDERS[won], industries=industries) for won in (True, False)]

@@ -2,6 +2,7 @@
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { UploadPage } from './UploadPage'
 
@@ -9,11 +10,13 @@ const project = 'P2026-0001_企业_项目'
 const precheck = { project_code: 'P2026-0001', company_name: '企业', project_name: '项目', code_status: 'new', issues: [] }
 let host: HTMLDivElement
 let root: Root
+let query: QueryClient
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
   HTMLDialogElement.prototype.close ??= function () { this.open = false }
+  query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -21,6 +24,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root.unmount())
+  query.clear()
   host.remove()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -31,7 +35,7 @@ function button(text: string): HTMLButtonElement | undefined {
 }
 
 async function draw() {
-  act(() => root.render(<MemoryRouter><UploadPage /></MemoryRouter>))
+  act(() => root.render(<QueryClientProvider client={query}><MemoryRouter><UploadPage /></MemoryRouter></QueryClientProvider>))
   await act(async () => host.querySelector<HTMLInputElement>('input[type="radio"]')!.click())
 }
 
@@ -71,10 +75,10 @@ it('文件夹经浏览器授权后立即显示读取状态，预检前保留空�
   expect(host.textContent).not.toContain('正在预检文件夹')
 })
 
-async function openUploadConfirmation(won = true) {
+async function selectUploadDirectory(won = true, name = project) {
   vi.stubGlobal('showDirectoryPicker', vi.fn(async () => ({
     kind: 'directory',
-    name: project,
+    name,
     async *values() {
       yield {
         kind: 'directory', name: '单品',
@@ -89,6 +93,10 @@ async function openUploadConfirmation(won = true) {
   if (!won) await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1].click())
   await act(async () => button('选择文件夹')!.click())
   await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(input => input.click()))
+}
+
+async function openUploadConfirmation(won = true) {
+  await selectUploadDirectory(won)
   await act(async () => button('开始上传')!.click())
 }
 
@@ -181,4 +189,52 @@ it('新项目按上一次完成的实际传输速度预估耗时', async () => {
 
   await openUploadConfirmation()
   expect(document.querySelector('dialog[open]')?.textContent).toMatch(/按上次传输速度预计约 \d+ 秒/)
+})
+
+it.each([
+  { raw: '茅台文旅华东分部', automatic: null, mode: '建议', expected: 9 },
+  { raw: '设计一部', automatic: null, mode: '搜索', expected: 8 },
+  { raw: '设计一部', automatic: null, mode: '暂不指定', expected: null },
+  { raw: '茅台文旅', automatic: 9, mode: '自动', expected: 9 },
+  { raw: '茅台文旅', automatic: 9, mode: '取消归属', expected: null },
+])('上传时核对文件夹原名、归属和归档路径（$mode）', async ({ raw, automatic, mode, expected }) => {
+  const folder = 'P2026-0001_' + raw + '_项目'
+  const tree = [{ won: true, folder: '01已中标项目', industries: [{ id: 1, name: '酒业', folder: '01酒业', companies: [
+    { id: 9, name: '茅台', folder: '02茅台', aliases: ['茅台文旅'] },
+    { id: 8, name: '松岚酒造', folder: '03松岚酒造', aliases: ['松岚文创'] },
+  ] }] }]
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/api/catalog/tree') return Response.json(tree)
+    if (url === '/api/batches/precheck') return Response.json({ ...precheck, company_name: raw, company_id: automatic,
+      won_path: automatic ? '01已中标项目/01酒业/02茅台' : null })
+    if (url === '/api/batches') return Response.json({ id: 1, batch_no: 'B1', folder_name: folder, status: '已暂存', files: [] })
+    throw new Error('未预期的接口请求')
+  })
+  vi.stubGlobal('fetch', fetcher)
+  await selectUploadDirectory(true, folder)
+  const selector = host.querySelector<HTMLSelectElement>('select[aria-label="归属企业"]')!
+  expect(selector.value).toBe(automatic?.toString() ?? '')
+  if (mode === '建议') await act(async () => button('酒业 / 茅台')!.click())
+  if (mode === '搜索') {
+    const input = host.querySelector<HTMLInputElement>('input[aria-label="搜索归属企业"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '松岚文创')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect([...selector.options].map(option => option.value)).toEqual(['', '8'])
+  }
+  if (mode === '搜索' || mode === '取消归属') await act(async () => {
+    selector.value = expected?.toString() ?? ''
+    selector.dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  await act(async () => button('开始上传')!.click())
+  const dialog = document.querySelector('dialog[open]')!
+  expect(dialog.textContent).toContain('文件夹中的名称：' + raw)
+  expect(dialog.textContent).toContain(expected ? '01已中标项目/01酒业/' + (expected === 9 ? '02茅台' : '03松岚酒造') : '位置待定')
+  await act(async () => dialog.querySelector('button')!.click())
+  const request = fetcher.mock.calls.find(([url]) => url === '/api/batches') as unknown as [string, RequestInit]
+  const body = JSON.parse(String(request[1].body))
+  expect(body.folder_name).toBe(folder)
+  if (mode === '暂不指定') expect(body).not.toHaveProperty('company_id')
+  else expect(body.company_id).toBe(expected)
 })

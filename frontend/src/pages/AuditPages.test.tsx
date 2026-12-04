@@ -142,15 +142,18 @@ it('审核信息面板按示意展示，初审没有修改位置的控件，标�
   expect(info).toContain('礼盒 → 酒瓶（AI 推荐 1，人工补 0）')
   expect(info).toContain('“请留意位置”')
   expect(info).toContain('01定稿文件 12 个 · 05 详情页 3 个')
-  expect(button('修改')).toBeUndefined()
+  expect(button('修改存放位置')).toBeUndefined()
   act(() => button('标签（只读）').click())
   expect([...host.querySelectorAll<HTMLInputElement>('[data-field] input')].every(input => input.disabled)).toBe(true)
   expect(button('确认关系')).toBeUndefined()
 })
 
-it('审核清单未勾全不能通过，勾全后提交六项', async () => {
-  serve((url) => url.endsWith('/pass') ? auditData({ review: reviewData('待终审'), stage: 'final', claimed_by: null, claimed_by_me: false }) : auditData()); audit()
+it('待归属的分部可在初审核对名称并提交六项，交终审核定归属', async () => {
+  const pending = auditData({ path: { recommended: null, final: null, effective: null, company_name: '华东分部', company_in_tree: false },
+    checklist: { ...auditData().checklist, path: '已核对上传名称，归属交终审核定' } })
+  serve((url) => url.endsWith('/pass') ? auditData({ review: reviewData('待终审'), stage: 'final', claimed_by: null, claimed_by_me: false }) : pending); audit()
   await until(() => !!button('整批通过'))
+  expect(host.textContent).toContain('已核对上传名称，归属交终审核定')
   expect(button('整批通过').disabled).toBe(true)
   const boxes = [...host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] input[type="checkbox"]')]
   expect(boxes).toHaveLength(6)
@@ -298,20 +301,21 @@ it('驳回必须填写总体意见，并连同钉图意见一起发出', async (
   expect(button('驳回')).toBeUndefined()
 })
 
-it('终审可从目录树修改位置；位置待定且企业不在对照表时通过按钮禁用并提示', async () => {
+it('终审可为未登记的分部选择已有归属企业，保存前禁止通过', async () => {
   login(['final_reviewer'])
-  const pending = auditData({ review: reviewData('待终审'), stage: 'final', can_edit_path: true, path: { recommended: null, final: null, effective: null, company_name: '新客户', company_in_tree: false } })
-  const tree = [{ won: true, folder: '01已中标项目', industries: [{ id: 3, name: '酒业', folder: '01酒业', companies: [{ id: 9, name: '泸州老窖', folder: '07泸州老窖' }] }] }, { won: false, folder: '02未中标项目', industries: [] }]
+  const pending = auditData({ review: reviewData('待终审'), stage: 'final', can_edit_path: true, path: { recommended: null, final: null, effective: null, company_name: '区域事业部', company_in_tree: false } })
+  const tree = [{ won: true, folder: '01已中标项目', industries: [{ id: 3, name: '酒业', folder: '01酒业', companies: [{ id: 9, name: '泸州老窖', folder: '07泸州老窖', aliases: ['泸州四川分部'] }] }] }, { won: false, folder: '02未中标项目', industries: [] }]
   serve((url) => url === '/api/catalog/tree' ? tree : url.endsWith('/path') ? auditData({ version: '调整后', review: reviewData('待终审'), stage: 'final', can_edit_path: true }) : pending); audit()
   await until(() => !!host.querySelector('[data-testid="path-blocked"]'))
-  expect(host.textContent).toContain('位置待定——企业「新客户」不在对照表中')
-  expect(host.querySelector('[data-testid="path-blocked"]')!.textContent).toBe('位置待定：等待管理员在对照表中录入该企业。')
+  expect(host.textContent).toContain('上传名称区域事业部')
+  expect(host.querySelector('[data-testid="path-blocked"]')!.textContent).toContain('选择归属企业')
   host.querySelectorAll<HTMLInputElement>('[data-testid="audit-info"] section input[type="checkbox"]').forEach(box => act(() => box.click()))
   expect(button('整批通过').disabled).toBe(true)
-  act(() => button('修改').click())
+  act(() => button('选择归属企业').click())
   await until(() => !!host.querySelector('[data-testid="path-picker"] select'))
   const selects = host.querySelectorAll<HTMLSelectElement>('[data-testid="path-picker"] select')
-  act(() => { selects[0].value = '3'; selects[0].dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(selects[0].value).toBe('')
+  type(host.querySelector<HTMLInputElement>('input[aria-label="搜索归属企业"]')!, '泸州四川分部')
   act(() => { const companies = host.querySelectorAll<HTMLSelectElement>('[data-testid="path-picker"] select')[1]; companies.value = '9'; companies.dispatchEvent(new Event('change', { bubbles: true })) })
   act(() => button('保存位置').click())
   await until(() => calls.some(call => call.url.endsWith('/path')))

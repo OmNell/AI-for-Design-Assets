@@ -15,11 +15,11 @@ from sqlalchemy import func, or_, select, true
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
-from app.db.models import Batch, BatchFile, BatchProduct, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
+from app.db.models import Batch, BatchFile, BatchProduct, CompanyIndustryMap, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
 from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, UploadFileResponse
-from app.services.admin.company_map import match_company, recommended_path
+from app.services.admin.company_map import batch_affiliation, match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
 from app.services.features.jobs import paused_ai_feature
 from app.services.features.registry import FEATURES
@@ -139,22 +139,31 @@ class UploadService:
                  project: Project | None = None) -> PrecheckResponse:
         parts = body.folder_name.split("_")
         parts = parts if len(parts) == 3 else ["", "", ""]
-        if project is None and resume_id is not None:
-            with self.database.session() as session:
-                previous = session.get(Batch, resume_id)
-                if previous is not None and previous.kind == "supplement":
-                    project = project_for_supplement(session, previous.project_id)
-        if project is None:
-            with self.database.session() as session:
+        requested_company = "company_id" in body.model_fields_set
+        with self.database.session() as session:
+            previous = session.get(Batch, resume_id) if resume_id is not None else None
+            if project is None and previous is not None and previous.kind == "supplement":
+                project = project_for_supplement(session, previous.project_id)
+            if project is None:
                 project_id = session.scalar(select(Project.id).where(Project.project_code == parts[0]))
-                company = match_company(session, parts[1])
+                if previous is not None:
+                    company = batch_affiliation(session, previous)
+                elif requested_company:
+                    company = session.get(CompanyIndustryMap, body.company_id) if body.company_id is not None else None
+                    if body.company_id is not None and company is None:
+                        raise AppError("company_not_found", "所选归属企业不存在，请重新选择", 422)
+                else:
+                    company = match_company(session, parts[1])
+                company_id = company.id if company else None
                 won_path, lost_path = recommended_path(company, True), recommended_path(company, False)
                 exists = project_id is not None
                 busy = self._active_ingest(session, parts[0], resume_id)
-        else:
-            won_path = lost_path = project.current_path
-            exists, busy = False, False
-            project_id = project.id
+            else:
+                won_path = lost_path = project.current_path
+                exists, busy = False, False
+                project_id, company_id = project.id, project.company_id
+            if requested_company and (project is not None or previous is not None) and body.company_id != company_id:
+                raise AppError("company_mismatch", "续传或补充文件须沿用原有企业归属", 409)
         root_name = self.paths.root(Region.TEMP)
         # 浏览器只接收前缀字符数，不接收真实 NAS 路径。
         prefix = len(f"\\\\{self.auth.config.nas.host}\\{self.auth.config.nas.share}\\{root_name}\\B00000000-000000\\")
@@ -172,10 +181,11 @@ class UploadService:
             if not any(not item.is_dir and not ignored(item) for item in body.files):
                 issues.append(Issue(rule_code="empty_supplement", level="block", path=body.folder_name,
                                     message="请选择至少一个要补充的文件"))
-            parts = [project.project_code, project.company_name, project.project_name]
+            parts = [project.project_code, parts[1], project.project_name]
         if busy and not exists:
             issues.append(Issue(rule_code="P02", level="block", path=body.folder_name, message="此立项编号已有进行中的首次入库批次"))
-        return PrecheckResponse(won_path=won_path, lost_path=lost_path, project_code=parts[0], company_name=parts[1], project_name=parts[2],
+        return PrecheckResponse(won_path=won_path, lost_path=lost_path, project_code=parts[0], company_name=parts[1],
+                                company_id=company_id, project_name=parts[2],
                                 code_status="exists" if exists else "need_h_code" if parts[0] == "H" else "new",
                                 issues=issues, path_prefix_length=prefix, project_id=project_id)
 
@@ -183,7 +193,8 @@ class UploadService:
                      batch_id: int | None = None, acks: set[str] | None = None) -> None:
         rules = {level: sorted({issue.rule_code for issue in result.issues if issue.level == level})
                  for level in ("block", "warn", "ignore")}
-        details = {"code_status": result.code_status, "rules": rules, "acknowledged": sorted(acks or ())}
+        details = {"code_status": result.code_status, "company_id": result.company_id,
+                   "rules": rules, "acknowledged": sorted(acks or ())}
         OplogService(session).write(user.id, ",".join(user.roles), "上传预检", "batch" if batch_id else "upload",
             str(batch_id) if batch_id else None, None, details, "拦截" if rules["block"] else "成功", host)
 
@@ -238,6 +249,7 @@ class UploadService:
             status=batch.status, queued=bool(batch.payload.get("queued")), won=batch.won, updated_at=batch.updated_at,
             terminated_at=batch.terminated_at, termination_reason=batch.termination_reason,
             files=[UploadFileResponse.model_validate(file) for file in files], kind=batch.kind, project_id=batch.project_id,
+            company_id=batch.payload.get("upload_company_id"),
             directories=list(batch.payload.get("directories", [])), chunk_bytes=self._chunk_size(batch),
             parallel_files=batch.payload.get("parallel_files", self.auth.config.upload.parallel_files), upload_token=token, differences=differences,
             owner_id=batch.owner_id, uploader_id=batch.uploader_id, recommended_path=batch.recommended_path,
@@ -484,7 +496,9 @@ class UploadService:
                     payload={"folder_name": folder, "original_folder_name": body.folder_name, "queued": False,
                              "directories": [item.rel_path for item in body.files if item.is_dir], "upload_token_hash": token_hash(token),
                              "historical_year": body.historical_year if result.project_code == "H" else None},
-                    recommended_path=project.current_path if project is not None else None)
+                    recommended_path=result.won_path if (project is not None or body.won) else result.lost_path)
+                if result.company_id is not None or "company_id" in body.model_fields_set:
+                    batch.payload["upload_company_id"] = result.company_id
                 session.add(batch); session.flush()
                 batch.batch_no = f"B{utcnow():%Y%m%d}-{batch.id:06d}"
                 batch.temp_path = batch.batch_no + "/" + folder

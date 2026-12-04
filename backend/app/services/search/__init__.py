@@ -58,8 +58,10 @@ class SearchService:
         nas = self.auth.config.nas
         words = [nas.host, nas.share, nas.root_path.strip("/"), nas.temp_path.strip("/"), nas.backup_path.strip("/"), nas.system_user]
         words.extend(session.scalars(select(User.username)))
-        for code, name in session.execute(select(Project.project_code, Project.company_name)):
-            words.extend([code, name])
+        for code, name, source in session.execute(
+            select(Project.project_code, Project.company_name, Project.archive_review["source_company"].as_string())
+        ):
+            words.extend([code, name, source or ""])
         for row in session.scalars(select(CompanyIndustryMap)):
             words.extend([row.company_name, *row.aliases])
         # 当前外部密钥若被粘贴到查询输入，也不进入日志或其它请求体。

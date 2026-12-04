@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 import pytest
 from sqlalchemy import select
 
-from app.db.models import AiCall, Job, Product, ProductEmbedding, SearchClick, SearchLog, Setting
+from app.db.models import AiCall, Job, Product, ProductEmbedding, Project, SearchClick, SearchLog, Setting
 from app.services.ai.client import AiCallError
 from app.services.ingest.vectors import FORMAL_MODEL
 from app.services.nas import NasPermissionDenied
@@ -223,6 +223,8 @@ def test_search_scrubs_credentials_and_hides_inactive_assets(published_search, m
     app = flow.client.app
     with app.state.database.session() as session:
         session.scalar(select(Product).where(Product.display_name == "商务礼盒")).status = "voided"
+        project = session.scalar(select(Project).where(Project.project_code == "P001"))
+        project.archive_review = {**project.archive_review, "source_company": "华东创意中心"}
     client = app.state.ai.client()
     original = client.search_chat
     captured = []
@@ -232,15 +234,15 @@ def test_search_scrubs_credentials_and_hides_inactive_assets(published_search, m
         return original(task, data)
 
     monkeypatch.setattr(client, "search_chat", check_payload)
-    question = "瓷器 酒企 P001 https://nas.intra/secret password=localsecret"
+    question = "瓷器 酒企 华东创意中心 P001 https://nas.intra/secret password=localsecret"
     result = search(flow, question)
-    assert captured and all(all(secret not in raw for secret in ("酒企", "P001", "nas.intra", "localsecret", "商务礼盒"))
+    assert captured and all(all(secret not in raw for secret in ("酒企", "华东创意中心", "P001", "nas.intra", "localsecret", "商务礼盒"))
                             for raw in captured)
     assert all(row["name"] != "商务礼盒" for row in result["products"])
     assert search(flow, "P001-003")["products"] == []
     with app.state.database.session() as session:
         row = session.get(SearchLog, result["search_id"])
-        assert "localsecret" not in row.query and "酒企" not in row.query
+        assert all(secret not in row.query for secret in ("localsecret", "酒企", "华东创意中心"))
 
 
 def test_index_switch_fails_on_inconsistent_row_and_can_retry(published_search):

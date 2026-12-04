@@ -20,7 +20,9 @@ export function ProjectDetails({ row }: { row: ProjectRow }) {
   return <div className="space-y-4"><h3 className="break-words text-base font-semibold">{row.project_name}</h3>
     <div className="flex flex-wrap gap-2"><Badge tone={row.won ? 'success' : 'neutral'}>{row.won ? '已中标' : '未中标'}</Badge><Badge>{row.project_code}</Badge></div>
     <dl className="space-y-3 border-t border-slate-200 pt-4 text-sm">
-      <div><dt className="text-xs text-slate-500">企业</dt><dd className="mt-1 break-words">{row.company_name}</dd></div>
+      <div><dt className="text-xs text-slate-500">归属企业</dt><dd className="mt-1 break-words">{row.company_name}</dd></div>
+      {row.source_company && row.source_company !== row.company_name && <div><dt className="text-xs text-slate-500">上传时的名称</dt>
+        <dd className="mt-1 break-words">{row.source_company}</dd></div>}
       <div><dt className="text-xs text-slate-500">行业</dt><dd className="mt-1">{row.industry_name || '—'}</dd></div>
       <div><dt className="text-xs text-slate-500">资产</dt><dd className="mt-1">{row.products} 件商品 · {row.files} 个文件</dd></div>
       <div><dt className="text-xs text-slate-500">入库时间</dt><dd className="mt-1">{row.ingested_at ? new Date(row.ingested_at).toLocaleDateString('zh-CN') : '—'}</dd></div>

@@ -125,12 +125,12 @@ it.each(['待核对', '已驳回'])('替换暂停后可在%s页面改为另存�
   await until(() => calls.some(call => call.url.endsWith('/submit')))
 })
 
-it('顶部显示项目、位置待定和还差什么，未清零时提交按钮不可用', async () => {
+it('顶部显示项目、待终审核定的归属和剩余核对项', async () => {
   serve(review([product(1, '礼盒', 'set'), product(2, '酒瓶'), product(3, '月饼盒', 'item', { ai_status: 'failed', ai_error: '假模型调用失败', tags: {} })],
     { yellow: 5, relations_unconfirmed: 1, failed: 1, can_submit: false }))
   mount(); await ready()
   expect(host.textContent).toContain('P2026-0012 泸州老窖 中秋礼盒')
-  expect(host.textContent).toContain('位置 位置待定')
+  expect(host.textContent).toContain('归属待终审核定')
   expect(host.querySelector('[data-testid="pending"]')!.textContent).toBe('待处理：黄色 5 项 · 套装关系未确认 1 个 · 打标失败 1 张')
   const submit = button('提交审核')
   expect(submit.disabled).toBe(true)

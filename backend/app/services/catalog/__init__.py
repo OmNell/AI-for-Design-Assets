@@ -65,7 +65,8 @@ class CatalogService:
 
     def _row(self, session: Session, project: Project) -> ProjectRow:
         return ProjectRow(id=project.id, project_code=project.project_code, project_name=project.project_name,
-            company_name=project.company_name, industry_name=self._industry(session, project), won=project.won,
+            company_name=project.company_name, source_company=(project.archive_review or {}).get("source_company"),
+            industry_name=self._industry(session, project), won=project.won,
             status=project.status, ingested_at=project.ingested_at, link_url=self.url(self.link_id(session, "project", project.id)),
             products=session.scalar(select(func.count()).select_from(Product).where(
                 Product.project_id == project.id, Product.status == "active")),
@@ -88,7 +89,8 @@ class CatalogService:
         mapped = select(1).select_from(company).where(
             or_(company.id == Project.company_id, company.company_name.collate("NOCASE") == Project.company_name, alias_of_project),
             or_(func.instr(func.lower(company.company_name), term) > 0, alias_hit)).correlate_except(company).exists()
-        return or_(func.instr(func.lower(Project.company_name), term) > 0, mapped)
+        source_company = func.json_extract(Project.archive_review, "$.source_company")
+        return or_(func.instr(func.lower(Project.company_name), term) > 0, func.instr(func.lower(source_company), term) > 0, mapped)
 
     @classmethod
     def selection_query(cls, filters: ProjectFilters) -> Select[tuple[Project]]:
