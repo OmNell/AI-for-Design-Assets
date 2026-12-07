@@ -1,8 +1,12 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码为 V1.1.17，Windows 候选包的默认构建标识为 `v1.1.17-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1117--2026-12-04)
+当前源码为 V1.1.18，Windows 原生服务候选包的默认构建标识为 `v1.1.18-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1118--2026-12-07)
 
-## 部署前准备
+## Windows Docker 升级
+
+现有 v1.1.17 Windows Docker 安装和 12 月 7 日的送审热修安装均可使用离线升级包。下载后在部署主机解压，按包内说明升级现有工作台。[v1.1.18 发布及下载](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.18)
+
+## Windows 原生服务部署前准备
 
 - 一台公司管理的 64 位 Windows 主机，支持本机 ACL 的 SSD 数据盘，系统范围安装 Python 3.12。目标主机仅需 Python 和配置的依赖下载来源。公司断网时由 IT 在系统安装前准备批准的 Python 软件包镜像，并配置 pip 访问。
 - 一份候选 ZIP 和通过独立可信渠道取得的 SHA-256。NSSM 从公司批准的软件源或 NSSM 官方发行渠道取得，使用经 IT 核准的 Windows x64 二进制。记录二进制的 SHA-256 及文件属性的 `ProductVersion`，安装脚本同时检查两项。安装命令从已验证的解压目录运行。
@@ -30,7 +34,7 @@
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.17-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.18-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -71,12 +75,13 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.17 的 Alembic 头版本为 `0027_company_map_retirement`。从 V1.1.16 升级时，先停服并按下文制作升级前快照。启动新版后，工作台从 `0025_review_product_confirm` 自动迁移到本版。
+V1.1.18 的 Alembic 头版本为 `0028_action_receipts`。从正式版 V1.1.17 升级时，应用启动后从 `0027_company_map_retirement` 自动迁移到本版。12 月 7 日的送审热修已经使用 `0028_action_receipts`。从 V1.1.16 升级时，应用会依次执行以下迁移。
 
 - `0026_todo_acknowledgements` 保存每个账号已确认的提醒。
 - `0027_company_map_retirement` 增加企业和行业的删除标记。现有条目升级后仍可选择，历史项目和审核记录保留原归属。管理员以后从对照表删除条目时，NAS 目录和原编号会保留。
+- `0028_action_receipts` 登记正在处理的业务请求，为操作日志的对象查询和任务类型查询增加索引。
 
-核对 `/api/health` 的版本。使用源码启动时应为 `1.1.17`，使用默认 Windows 候选包时应为 `v1.1.17-rc.1`。再到「管理 → 对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
+核对 `/api/health` 的版本。使用源码启动时应为 `1.1.18`，使用默认 Windows 原生候选包时应为 `v1.1.18-rc.1`。用测试批次提交审核，刷新后核对送审单号，并在运营管理的操作日志中按单号查找结果。再到「管理 → 对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
 
 从 V1.1.9 等更早版本升级时，迁移会先补齐项目和企业的外键，再升级到当前版本。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
 
