@@ -31,6 +31,15 @@ def search(flow, query, actor="one", **extra):
     return result.json()
 
 
+def assert_hit_main_files(flow, hits):
+    assert hits
+    with flow.client.app.state.database.session() as session:
+        file_by_product = dict(session.execute(select(Product.id, Product.file_id)
+            .where(Product.id.in_(row["id"] for row in hits))).all())
+    assert any(pid != fid for pid, fid in file_by_product.items())
+    assert {row["id"]: row["file_id"] for row in hits} == file_by_product
+
+
 def test_exact_queries_are_local_and_log_clicks(published_search):
     flow = published_search
     project = search(flow, "P001")
@@ -39,6 +48,7 @@ def test_exact_queries_are_local_and_log_clicks(published_search):
     assert product["exact"] and product["products"][0]["product_code"] == "P001-001" and product["usage"] == []
     assert search(flow, "P999-001")["products"] == []
     assert search(flow, "P001", won=False)["projects"] == []
+    assert_hit_main_files(flow, product["products"])
     row = product["products"][0]
     assert flow.call("one", "GET", "/l/" + row["url"].rsplit("/", 1)[1]).json()["target_id"] == row["id"]
     assert flow.call("one", "GET", f"/api/products/{row['id']}").status_code == 200
@@ -58,6 +68,8 @@ def test_query_cache_hint_and_model_revision(published_search):
     assert any(call["kind"] == "search_query" for call in result["usage"])
     cached = search(flow, "瓷器")
     assert all(call["kind"] != "search_query" for call in cached["usage"])
+    assert_hit_main_files(flow, result["products"])
+    assert_hit_main_files(flow, cached["products"])
     before = flow.call("admin", "GET", "/api/admin/tag-fields").json()
     fields = [{key: item[key] for key in ("key", "hint", "sort_order")} for item in before["fields"]]
     fields[0]["hint"] += "。搜索说明更新"
@@ -119,6 +131,7 @@ def test_rank_query_vector_failures_preserve_local_results(published_search, mon
     monkeypatch.setattr(client, "embed", lambda *_: [1.0, 0.0])
     result = search(flow, "陶瓷")
     assert result["products"] and result["degraded"] and result["vector_candidates"] == 0
+    assert_hit_main_files(flow, result["products"])
     assert len(result["warnings"]) == 3
     assert search(flow, "陶瓷", remove=["keyword:陶瓷"])["products"] == []
     with flow.client.app.state.database.session() as session:

@@ -1,12 +1,12 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { FeatureAvailability } from '../components/FeatureVisibility'
 import { FileDetails } from '../components/catalog/AssetDetails'
-import { AssetLinkPage } from './AssetLinkPage'
+import { AssetLinkPage, FilePage } from './AssetLinkPage'
 import { ProductPage } from './ProductPage'
 import { ProjectPage } from './ProjectPage'
 import { ProjectsPage } from './ProjectsPage'
@@ -19,7 +19,7 @@ let query: QueryClient
 const domain = 'http://assets.example.local:8080'
 const project = { id: 42, project_code: 'P001', project_name: '节日礼盒', company_name: '企业', industry_name: '酒业', source_company: '企业华东分部',
   won: true, status: 'active', ingested_at: '2026-11-18T12:00:00Z', link_url: domain + '/l/project', products: 1, files: 2 }
-const brief = { id: 55, kind: 'set', product_code: 'P001-001', display_name: '红色套装', tags: ['丝绸'], status: 'active', related: [] }
+const brief = { id: 55, file_id: 75, kind: 'set', product_code: 'P001-001', display_name: '红色套装', tags: ['丝绸'], status: 'active', related: [] }
 const file = { id: 72, name: '中文设计.pdf', rel_path: '01定稿文件/中文设计.pdf', size: 1024, mtime: 1720000000000, status: 'active', link_url: domain + '/l/file', is_image: false }
 
 beforeEach(() => {
@@ -50,10 +50,12 @@ function mount(path: string, view: ReactNode) {
   act(() => root.render(<QueryClientProvider client={query}><MemoryRouter initialEntries={[path]}>
     <Routes>
       <Route path="/l/:linkId" element={view} />
+      <Route path="/files/:id" element={view} />
       <Route path="/projects" element={view} />
       <Route path="/projects/:id/operations" element={<p>已进入项目资产变更</p>} />
       <Route path="/projects/:id" element={path.startsWith('/l/') ? <p>已打开项目详情</p> : view} />
       <Route path="/products/:id" element={path.startsWith('/l/') ? <p>已打开商品详情</p> : view} />
+      <Route path="/remix/:id" element={<p>已打开二创工作区</p>} />
     </Routes>
   </MemoryRouter></QueryClientProvider>))
 }
@@ -97,6 +99,119 @@ it.each([true, false])('资产变更可从页首进入指定项目（已选中 %
   await seen('已进入项目资产变更')
 })
 
+function ProjectHistoryControls() {
+  const navigate = useNavigate()
+  const { search } = useLocation()
+  return <><button onClick={() => navigate(-1)}>测试后退</button><button onClick={() => navigate(1)}>测试前进</button>
+    <output aria-label="项目参数">{search}</output><ProjectPage /></>
+}
+
+function projectButton(label: string) {
+  return [...host.querySelectorAll<HTMLButtonElement>('button')].find(button => button.textContent?.trim() === label)
+}
+
+it('外部选图链接定位到商品，切换页签可退出，浏览器前进后退恢复选图', async () => {
+  const fetcher = mockFetch(url => url === '/api/remix/sessions' ? { id: 4 } :
+    url === '/api/projects/42' ? { project, products_list: [brief], folders: [], logs: [], history: [] } : [])
+  mount('/projects/42?ref=catalog&remix=1', <FeatureAvailability.Provider value={{}}><ProjectHistoryControls /></FeatureAvailability.Provider>)
+  await seen('请选择商品主图')
+  expect(projectButton('商品资产')?.getAttribute('aria-selected')).toBe('true')
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/files'))).toBe(false)
+  act(() => projectButton('历史版本')!.click())
+  await seen('暂无历史版本')
+  const search = () => new URLSearchParams(host.querySelector('output')!.textContent!)
+  expect(search().has('remix')).toBe(false)
+  expect(search().get('ref')).toBe('catalog')
+  act(() => projectButton('测试后退')!.click())
+  await seen('请选择商品主图')
+  act(() => projectButton('测试前进')!.click())
+  await seen('暂无历史版本')
+  act(() => projectButton('选图二创')!.click())
+  await seen('请选择商品主图')
+  expect(search().get('remix')).toBe('1')
+  expect(projectButton('基于此图二创')).toBeDefined()
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="列表视图"]')!.click())
+  act(() => projectButton('基于此图二创')!.click())
+  await seen('已打开二创工作区')
+  expect(fetcher.mock.calls.some(([url]) => url === '/api/remix/sessions?product_id=55&file_id=75')).toBe(true)
+})
+
+it('项目二创关闭时，选图深链回到文件列表，商品卡也隐藏二创入口', async () => {
+  mockFetch(url => url === '/api/projects/42' ? { project, products_list: [brief], folders: [], logs: [], history: [] } : [])
+  mount('/projects/42?remix=1', <FeatureAvailability.Provider value={{ 'catalog.remix': '暂停' }}><ProjectPage /></FeatureAvailability.Provider>)
+  await seen('此资料夹暂无文件')
+  expect(projectButton('选图二创')).toBeUndefined()
+  act(() => projectButton('商品资产')!.click())
+  await seen('红色套装')
+  expect(projectButton('基于此图二创')).toBeUndefined()
+  expect(host.textContent).not.toContain('请选择商品主图')
+})
+
+it('项目文件详情将所选主图绑定到其商品；历史和普通文件隐藏二创', async () => {
+  const items = [brief, { ...brief, id: 56, file_id: 76, display_name: '玻璃杯' }]
+  const main = { ...file, id: 76, name: '玻璃杯.jpg', rel_path: '玻璃杯.jpg', category: '主图', is_image: true }
+  const ordinary = { ...file, rel_path: file.name, category: '01定稿文件' }
+  const historical = { id: 5, file_id: 88, old_rel_path: '旧杯.jpg', reason: '更换主图', can_preview: true, created_at: '2026-11-17' }
+  const fetcher = mockFetch(url => {
+    if (url === '/api/projects/42') return { project, products_list: items, folders: [], logs: [], history: [historical] }
+    if (url === '/api/projects/42/files') return [main, ordinary]
+    if (url === '/api/remix/sessions') return { id: 8 }
+    if (url.startsWith('/api/files/')) return { ...file, warning: null, url: '/api/files/72/download?transfer=abcdefghijkl' }
+    return []
+  })
+  mount('/projects/42', <FeatureAvailability.Provider value={{}}><ProjectPage /></FeatureAvailability.Provider>)
+  await seen(main.name)
+  act(() => projectButton(main.name)!.click())
+  await seen('基于此图二创')
+  act(() => { query.setQueryData(['project-files', project.id], [ordinary]) })
+  await seen('中文设计.pdf')
+  expect(projectButton('基于此图二创')).toBeUndefined()
+  act(() => { query.setQueryData(['project-files', project.id], [main, ordinary]) })
+  act(() => projectButton(ordinary.name)!.click())
+  await seen('文件详情')
+  expect(projectButton('基于此图二创')).toBeUndefined()
+  act(() => projectButton('历史版本')!.click())
+  act(() => projectButton(historical.old_rel_path)!.click())
+  await seen('文件详情')
+  expect(projectButton('基于此图二创')).toBeUndefined()
+  act(() => projectButton('全部文件')!.click())
+  act(() => projectButton(main.name)!.click())
+  await seen('基于此图二创')
+  act(() => projectButton('基于此图二创')!.click())
+  await seen('已打开二创工作区')
+  expect(fetcher.mock.calls.some(([url]) => url === '/api/remix/sessions?product_id=56&file_id=76')).toBe(true)
+})
+
+it.each([1, 2])('项目共享图片有 %i 件可用商品时按实际选择绑定', async count => {
+  const items = [brief, { ...brief, id: 56, file_id: 76, display_name: '玻璃杯' }].slice(0, count)
+  const folder = '03拍摄照片及视频'
+  const image = { ...file, id: 87, name: '合照.jpg', rel_path: folder + '/合照.jpg', category: folder, is_image: true, remix_shared: true }
+  const fetcher = mockFetch(url => {
+    if (url === '/api/projects/42') return { project, products_list: items, folders: [{ name: folder, count: 1 }], logs: [], history: [] }
+    if (url === '/api/projects/42/files') return [image]
+    if (url.startsWith('/api/files/')) return { ...image, warning: null, url: '/api/files/87/download?transfer=abcdefghijkl' }
+    if (url === '/api/remix/sessions') return { id: 12 }
+    return []
+  })
+  mount('/projects/42', <FeatureAvailability.Provider value={{}}><ProjectPage /></FeatureAvailability.Provider>)
+  await seen(folder)
+  act(() => projectButton(folder)!.click())
+  await seen(image.name)
+  act(() => projectButton(image.name)!.click())
+  await seen('基于此图二创')
+  const select = [...host.querySelectorAll('label')].find(label => label.textContent?.includes('这张共享图用于哪个商品'))?.querySelector('select')
+  const target = items[count - 1]
+  if (count > 1) {
+    expect(projectButton('基于此图二创')?.disabled).toBe(true)
+    expect(select?.value).toBe('')
+    act(() => { select!.value = String(target.id); select!.dispatchEvent(new Event('change', { bubbles: true })) })
+  } else expect(select).toBeUndefined()
+  expect(projectButton('基于此图二创')?.disabled).toBe(false)
+  act(() => projectButton('基于此图二创')!.click())
+  await seen('已打开二创工作区')
+  expect(fetcher.mock.calls.some(([url]) => url === `/api/remix/sessions?product_id=${target.id}&file_id=87`)).toBe(true)
+})
+
 it('项目页能进入资料夹、查看文件详情、选择文件并切换商品和历史', async () => {
   const folders = ['01定稿文件', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页']
   const nested = { ...file, id: 73, name: '印刷说明.ai', rel_path: '01定稿文件/设计交付/印刷说明.ai' }
@@ -133,7 +248,7 @@ it.each([
   [true, '复制内网商品链接', '同事可在内网登录后按权限访问。'],
 ])('套装卡片能展开单品和复制对应的链接（内网分享 %s）', async (share, label, message) => {
   useAuthStore.getState().setUser({ id: 1, username: 'demo', display_name: null, roles: [], enabled: true, share_permanent_links: share })
-  const item = { ...brief, id: 56, kind: 'item', display_name: '礼盒内酒杯', related: [55] }
+  const item = { ...brief, id: 56, file_id: 76, kind: 'item', display_name: '礼盒内酒杯', related: [55] }
   const setLink = domain + '/l/set'
   const copy = vi.fn(async () => undefined)
   const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
@@ -198,6 +313,33 @@ for (const [kind, caption] of [['project', '已打开项目详情'], ['product',
     await seen(caption)
   })
 }
+
+it.each(['/files/75', '/l/file'])('文件页 %s 有预览权限即可从实际文件开始二创', async path => {
+  const fetcher = mockFetch(url => {
+    if (url === '/api/l/file') return { kind: 'file', target_id: 75, project_id: 42, status: 'active', url: domain + '/l/file' }
+    if (url.startsWith('/api/files/75/check')) return { ...file, id: 75, name: '杯.png', is_image: true, warning: null }
+    if (url === '/api/remix/files/75/products') return [{ id: brief.id, display_name: brief.display_name, product_code: brief.product_code }]
+    if (url === '/api/remix/sessions') return { id: 4 }
+    return []
+  })
+  mount(path, <FeatureAvailability.Provider value={{ 'catalog.download': '暂停' }}>{path.startsWith('/l') ? <AssetLinkPage /> : <FilePage />}</FeatureAvailability.Provider>)
+  await seen('基于此图二创')
+  act(() => projectButton('基于此图二创')!.click())
+  await seen('已打开二创工作区')
+  expect(fetcher.mock.calls.some(([url]) => url === '/api/files/75/check?purpose=preview')).toBe(true)
+  expect(fetcher.mock.calls.some(([url]) => url === '/api/remix/sessions?product_id=55&file_id=75')).toBe(true)
+  expect(fetcher.mock.calls.some(([url]) => url.startsWith('/api/projects'))).toBe(false)
+})
+
+it.each([
+  ['replaced', null, {}], ['active', '登记指纹已变更', {}], ['active', null, { 'catalog.remix': '暂停' }],
+] as [string, string | null, Record<string, string>][])('历史、异常或功能关闭的文件详情跳过二创查询（%s / %s / %j）', async (status, warning, flags) => {
+  const fetcher = mockFetch(() => ({ ...file, name: '主图.jpg', is_image: true, status, warning, url: '/api/files/72/download' }))
+  mount('/files/72', <FeatureAvailability.Provider value={flags}><FilePage /></FeatureAvailability.Provider>)
+  await seen('下载文件')
+  expect(projectButton('基于此图二创')).toBeUndefined()
+  expect(fetcher.mock.calls).toHaveLength(1)
+})
 
 it('文件链接展示作废警告和授权下载入口', async () => {
   mockFetch(url => url.startsWith('/api/l/') ? ({ kind: 'file', target_id: file.id, status: 'voided', url: domain + '/l/id' }) :

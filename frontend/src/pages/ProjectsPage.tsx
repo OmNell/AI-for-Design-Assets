@@ -1,4 +1,5 @@
 import { useFeatureVisibility } from '../components/FeatureVisibility'
+import { RemixProjectLink } from '../components/remix/RemixEntry'
 import { useState } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
@@ -10,7 +11,7 @@ import { Badge, Button, ContextPane, EmptyState, ErrorState, FileIcon, Input, Lo
 
 export const statusNames: Record<string, string> = { active: '有效', voided: '已作废', deleted: '已删除', ingesting: '入库中' }
 
-export function ProjectsPage({ embedded = false }: { embedded?: boolean }) {
+export function ProjectsPage({ embedded = false, remixPicker = false }: { embedded?: boolean; remixPicker?: boolean }) {
   const permanentLinks = useFeatureVisibility()('catalog.permanent_links')
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
@@ -22,7 +23,7 @@ export function ProjectsPage({ embedded = false }: { embedded?: boolean }) {
   const [choosingProject, setChoosingProject] = useState(false)
   const [picked, setPicked] = useState<number>()
   const [view, setView] = useState<'list' | 'grid'>('list')
-  const query: ProjectQuery = { ...classification, ...filters }
+  const query: ProjectQuery = { ...classification, ...filters, only_with_products: remixPicker || undefined }
   const list = useQuery({ queryKey: ['projects', query], queryFn: () => getProjects(query), placeholderData: keepPreviousData })
   const rows = list.isPlaceholderData ? [] : list.data?.items ?? []
   const selected = rows.find(item => item.id === picked)
@@ -35,19 +36,21 @@ export function ProjectsPage({ embedded = false }: { embedded?: boolean }) {
 
   return <div className="min-w-0 space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
-      <div>{!embedded && <h1 className="text-2xl font-semibold tracking-tight">全部资产</h1>}<p className="mt-1 text-slate-500">按中标状态、行业或企业浏览已入库项目。</p></div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div>{!embedded && <h1 className="text-2xl font-semibold tracking-tight">{remixPicker ? '产品二创' : '全部资产'}</h1>}
+        <p className="mt-1 text-slate-500">{remixPicker ? '选择已入库项目，再选择一张商品图片开始二创。' : '按中标状态、行业或企业浏览已入库项目。'}</p>
+      </div>
+      {!remixPicker && <div className="flex flex-wrap items-center gap-2">
         {canOperate && (selected ? <Link to={`/projects/${selected.id}/operations`} className="ui-button ui-primary" title={`变更「${selected.project_name}」`}>资产变更</Link>
           : <Button onClick={() => setChoosingProject(true)}>资产变更</Button>)}
         <Link to="/projects/voided" className="ui-button ui-secondary">查看作废项目</Link>
-      </div>
+      </div>}
     </header>
-    {canOperate && choosingProject && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50 px-4 py-2 text-blue-900">
+    {!remixPicker && canOperate && choosingProject && <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-blue-50 px-4 py-2 text-blue-900">
       <span role="status">点击要变更的项目，进入该项目的资产操作页。</span>
       <Button primary={false} onClick={() => setChoosingProject(false)}>取消选择</Button>
     </div>}
-    <div className="browse-layout" data-context={Boolean(selected)}>
-      <DirectoryTree value={classification} onChange={classify} />
+    <div className={remixPicker ? undefined : "browse-layout"} data-context={Boolean(selected)}>
+      {!remixPicker && <DirectoryTree value={classification} onChange={classify} />}
       <section className="ui-panel min-w-0 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-3">
           <form className="flex min-w-0 flex-1 flex-wrap items-center gap-2" onSubmit={event => { event.preventDefault(); update({ q: text.trim() }) }}>
@@ -56,9 +59,17 @@ export function ProjectsPage({ embedded = false }: { embedded?: boolean }) {
           </form>
           <div className="flex flex-wrap items-center gap-2"><Select aria-label="排序" className="!w-auto" value={filters.sort} onChange={event => update({ sort: event.target.value })}>
             <option value="newest">最近入库</option><option value="oldest">最早入库</option><option value="code">按编号</option><option value="name">按项目名</option>
-          </Select><ViewSwitch view={view} onChange={setView} /></div>
+          </Select>{!remixPicker && <ViewSwitch view={view} onChange={setView} />}</div>
         </div>
         {(list.isPending || list.isPlaceholderData) ? <LoadingState>正在加载项目…</LoadingState> : list.isError ? <ErrorState retry={() => void list.refetch()}>{list.error.message}</ErrorState> :
+          remixPicker ? (rows.length ? <ul className="divide-y divide-slate-200">{rows.map(row =>
+            <li key={row.id} className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+              <Link className="flex min-w-0 items-center gap-3 hover:text-blue-700" to={`/projects/${row.id}?remix=1`}>
+                <FileIcon folder /><span className="min-w-0"><span className="block break-words font-medium">{row.project_name}</span>
+                  <span className="text-sm text-slate-500">{row.project_code} · {row.company_name} · {row.products} 件商品</span></span>
+              </Link>
+              <RemixProjectLink project={row.id} />
+            </li>)}</ul> : <EmptyState title={filters.q ? '未找到含商品图片的匹配项目' : '暂无可二创的商品图片'} />) :
           !rows.length ? <EmptyState title={embedded && !filters.q && !classification.won && !classification.industry && !classification.company ? "暂无已入库项目" : "没有找到项目"} /> : view === 'list' ?
             <Table label="项目列表"><thead><tr><th>项目</th><th>企业</th><th>状态</th><th>文件</th><th>操作</th></tr></thead>
               <tbody>{rows.map(item => <tr key={item.id} className={picked === item.id ? 'bg-blue-50' : ''} onClick={() => selectProject(item.id)} onDoubleClick={() => navigate(projectOpenPath(item, permanentLinks))}>
@@ -76,7 +87,7 @@ export function ProjectsPage({ embedded = false }: { embedded?: boolean }) {
               </div>)}</div>}
         {list.data && list.data.total > 0 && <Pagination total={list.data.total} page={filters.page} pages={Math.ceil(list.data.total / list.data.page_size)} onChange={page => update({ page })} />}
       </section>
-      {selected && <ContextPane title="项目详情" onClose={() => setPicked(undefined)}><ProjectDetails row={selected} /></ContextPane>}
+      {!remixPicker && selected && <ContextPane title="项目详情" onClose={() => setPicked(undefined)}><ProjectDetails row={selected} /></ContextPane>}
     </div>
   </div>
 }

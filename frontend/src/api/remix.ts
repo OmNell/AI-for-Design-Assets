@@ -19,6 +19,9 @@ export interface Remix extends Summary {
   messages: Message[]; runs: Run[]; pending_message: boolean; message_error: string | null
 }
 export const sessions = '/api/remix/sessions'
+export interface RemixProductChoice { id: number; display_name: string; product_code: string }
+export const remixFileProducts = (file: number, signal?: AbortSignal) =>
+  request<RemixProductChoice[]>(`/api/remix/files/${file}/products`, { signal, cache: 'no-store' })
 export const remixImages = (product: number) => request<{id: number; name: string}[]>(`/api/remix/products/${product}/images`)
 export const listRemixes = (product: number, file: number) => request<Summary[]>(`${sessions}?product_id=${product}&file_id=${file}`)
 export const getRemix = (id: number, signal?: AbortSignal) => request<Remix>(`${sessions}/${id}`, {signal})

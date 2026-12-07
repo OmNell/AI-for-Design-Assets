@@ -1,4 +1,5 @@
 const paths = {
+  remix: 'm13 6 5 5M4 20l5-1L21 7a2 2 0 0 0-4-4L5 15z',
   brand: 'M4 10h16v10H4z M3 4h18v5H3z M9 14h6',
   home: 'm3 10 9-7 9 7v10h-6v-6H9v6H3z',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',

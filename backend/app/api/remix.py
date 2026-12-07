@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Request, Response
 from app.api.action_tracking import ActionRoute, track
-from app.schemas.remix import Create, Detail, Edit, ImageChoice, Message, Result, RunView, Summary, Versioned
+from app.schemas.remix import Create, Detail, Edit, ImageChoice, Message, ProductChoice, Result, RunView, Summary, Versioned
 
 from app.api.catalog import AssetResponse
 from app.db.models import RemixRun
@@ -27,6 +27,11 @@ CACHE = {"Cache-Control": "private, no-store"}
 def images(product_id: int, request: Request, login: Login):
     feature_access(request, FEATURE, business=True)
     return request.app.state.remix.source.images(product_id, login, client_host(request))
+
+
+@router.get("/files/{file_id}/products", response_model=list[ProductChoice])
+def file_products(file_id: int, request: Request, login: Login):
+    return request.app.state.remix.source.file_products(file_id, login, client_host(request))
 
 
 @router.post("/sessions", response_model=Detail,

@@ -35,6 +35,7 @@ class CatalogRevision(BaseModel):
 
 class ProductBrief(BaseModel):
     id: int
+    file_id: int
     product_code: str
     display_name: str
     kind: str
@@ -98,6 +99,7 @@ class FileRow(BaseModel):
     link_id: str | None
     link_url: str | None
     is_image: bool
+    remix_shared: bool
 
 
 class TagRow(BaseModel):
@@ -150,6 +152,7 @@ class DownloadItem(BaseModel):
     code: str | None = None
 
 class ProjectFilters(BaseModel):
+    only_with_products: bool = False
     q: str = Field(default="", max_length=120)
     company: str = Field(default="", max_length=120)
     industry: str = Field(default="", max_length=120)

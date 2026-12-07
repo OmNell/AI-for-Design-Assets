@@ -60,6 +60,7 @@ class CallUsage(BaseModel):
 
 class SearchHit(BaseModel):
     id: int
+    file_id: int
     project_id: int
     product_code: str
     name: str

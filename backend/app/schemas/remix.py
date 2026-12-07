@@ -34,6 +34,12 @@ class ImageChoice(BaseModel):
     name: str
 
 
+class ProductChoice(BaseModel):
+    id: int
+    display_name: str
+    product_code: str
+
+
 class Summary(BaseModel):
     id: int
     product_id: int

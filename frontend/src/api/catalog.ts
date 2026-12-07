@@ -6,7 +6,7 @@ export interface ProjectRow {
 }
 
 export interface ProductBrief {
-  id: number; product_code: string; display_name: string; kind: 'item' | 'set'; status: string
+  id: number; file_id: number; product_code: string; display_name: string; kind: 'item' | 'set'; status: string
   link_id: string | null; link_url: string | null; related: number[]; tags: string[]
 }
 export interface ProjectDetail {
@@ -17,11 +17,11 @@ export interface ProjectDetail {
   logs: { id?: number; ts: string; user: string; action: string; result: string }[]
 }
 
-export interface ProjectQuery { q: string; won: '' | 'true' | 'false'; industry: string; company: string; page: number; sort: string }
+export interface ProjectQuery { only_with_products?: boolean; q: string; won: '' | 'true' | 'false'; industry: string; company: string; page: number; sort: string }
 export interface ProjectPage { items: ProjectRow[]; total: number; page: number; page_size: number }
 export interface FileRow {
   id: number; name: string; rel_path: string; size: number; mtime: number; status: string; category: string
-  link_url: string | null; is_image: boolean
+  link_url: string | null; is_image: boolean; remix_shared?: boolean
 }
 export interface ProductDetail {
   id: number; product_code: string; display_name: string; kind: 'item' | 'set'; status: string
@@ -37,9 +37,10 @@ export interface ResolvedLink {
 }
 export interface AssetFinding { id: number; project_id: number; file_id: number; kind: string; detail: string; created_at: string }
 
-export function getProjects({ q, won, industry, company, page, sort }: ProjectQuery): Promise<ProjectPage> {
+export function getProjects({ q, won, industry, company, page, sort, only_with_products }: ProjectQuery): Promise<ProjectPage> {
   const params = new URLSearchParams({ q, industry, company, page: String(page), sort })
   if (won) params.set('won', won)
+  if (only_with_products) params.set('only_with_products', 'true')
   return request(`/api/projects?${params}`)
 }
 export const getProject = (id: number): Promise<ProjectDetail> => request(`/api/projects/${id}`)

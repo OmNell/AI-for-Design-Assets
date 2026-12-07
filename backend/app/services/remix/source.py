@@ -14,19 +14,17 @@ from zipfile import ZIP_STORED, ZipFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import CatalogFile, Product, ProductTag
+from app.db.models import CatalogFile, Product, ProductTag, Project
 from app.errors import AppError
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.services.auth.service import LoginContext
-from app.services.catalog import CatalogService
+from app.services.catalog import CatalogService, SHARED_IMAGE_CATEGORIES, shared_remix_image
 from app.services.catalog.locator import ReadAsset, Reference, reference
 from app.services.catalog.media import is_image, read_chunks
 from app.services.nas import NasNotFound, NasPermissionDenied, Region
 from app.services.search import Redactor
 from app.services.thumbs.images import ImageDecodeError, render_preview
 
-# 当前档案只有商品主图绑定；这两类项目共享图片可以由业务人员明确选择。
-SHARED_IMAGE_CATEGORIES = ("03拍摄照片及视频", "05 详情页")
 MODEL_FACT_KEYS = ("product_name", "description", "description_source")
 PRIVATE_TEXT = re.compile(
     r"(?:合同|内部价|成本价?|报价|底价|采购价|账号|帐号|账户|口令|用户名|API\s*Key|密码|密钥)\s*[:：=为是]?\s*[^，。；;\n]+"
@@ -134,8 +132,7 @@ class RemixSource:
             project = self.catalog._current_project(session, project, login, host)
             query = select(CatalogFile).where(CatalogFile.project_id == product.project_id,
                 CatalogFile.status == "active", (CatalogFile.id == product.file_id) |
-                (CatalogFile.category.in_(SHARED_IMAGE_CATEGORIES) &
-                 CatalogFile.id.not_in(select(Product.file_id)))).order_by(
+                shared_remix_image()).order_by(
                      (CatalogFile.id != product.file_id), CatalogFile.rel_path)
             candidates = [row for row in session.scalars(query) if is_image(row.rel_path)]
         result = []
@@ -151,6 +148,28 @@ class RemixSource:
                 continue
             result.append({"id": row.id, "name": PurePosixPath(row.rel_path).name})
         return result
+
+    def file_products(self, file_id: int, login: LoginContext, host: str) -> list[dict]:
+        with self.auth.database.session() as session:
+            self._scope(session, login, "preview")
+            found = session.execute(select(CatalogFile, shared_remix_image()).join(Project)
+                .where(CatalogFile.id == file_id, CatalogFile.status == "active", Project.status == "active",
+                       CatalogFile.fingerprint_kind == "full")).one_or_none()
+            if not found:
+                return []
+            file, shared = found
+            if not is_image(file.rel_path):
+                return []
+            query = select(Product.id, Product.display_name, Product.product_code).where(
+                Product.project_id == file.project_id, Product.status == "active")
+            if not shared:
+                query = query.where(Product.file_id == file.id)
+            products = [dict(row) for row in session.execute(query.order_by(Product.product_code)).mappings()]
+            digest = file.fingerprint
+        if products:
+            # 仅在本人能读取这张图片和项目目录时才返回已登记的商品名称。
+            self.authorize(products[0]["id"], file_id, digest, login, host)
+        return products
 
     def authorize(self, product_id: int, file_id: int, digest: str, login: LoginContext, host: str,
                   *, purpose: str = "preview") -> None:

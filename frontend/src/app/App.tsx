@@ -23,6 +23,8 @@ import { AuditPage } from '../pages/AuditPage'
 import { QueuePage } from '../pages/QueuePage'
 import { CompanyMapPage } from '../pages/CompanyMapPage'
 import { SearchPage } from '../pages/SearchPage'
+import { ProjectsPage } from '../pages/ProjectsPage'
+import { useRemixAvailable } from '../components/remix/RemixEntry'
 import { AssetsPage } from '../pages/AssetsPage'
 import { ProjectPage } from '../pages/ProjectPage'
 import { ProductPage } from '../pages/ProductPage'
@@ -43,7 +45,8 @@ const ArchiveRepairsPage = lazy(() => import('../pages/MaintenancePage').then(mo
 function Guard() {
   const user = useAuthStore(state => state.user)
   const location = useLocation()
-  const returnTo = safeLoginReturn(location.pathname) ? location.pathname : undefined
+  const target = location.pathname + location.search
+  const returnTo = [target, location.pathname].find(safeLoginReturn)
   return user ? <Outlet /> : <Navigate to="/login" state={{ returnTo }} replace />
 }
 function RoleGuard({ item, children }: { item: NavigationItem; children: React.ReactNode }) {
@@ -52,7 +55,8 @@ function RoleGuard({ item, children }: { item: NavigationItem; children: React.R
 }
 function FeaturePage({ feature, children }: { feature: string; children: React.ReactNode }) {
   const available = useFeatureVisibility()
-  return available(feature) ? children : <Panel><UnderConstruction /></Panel>
+  const remixAvailable = useRemixAvailable()
+  return (feature === 'catalog.remix' ? remixAvailable : available(feature)) ? children : <Panel><UnderConstruction /></Panel>
 }
 
 function FeatureGuard() {
@@ -87,7 +91,7 @@ function AuthBootstrap() {
     <Route element={<Guard />}><Route element={<Shell />}>
       <Route index element={<HomePage />} />
       <Route path="/todos" element={<TodosPage />} />
-      {navigation.filter(item => item.path !== '/' && item.path !== '/todos').map(item => <Route key={item.path} path={item.path} element={<RoleGuard item={item}>
+      {navigation.filter(item => !['/', '/todos', '/remix'].includes(item.path)).map(item => <Route key={item.path} path={item.path} element={<RoleGuard item={item}>
         {item.path === '/search' ? <SearchPage /> : item.path === '/projects' ? <AssetsPage /> : item.path === '/admin/roles' ? <RolesPage /> : item.path === '/upload' ? <UploadPage /> : item.path === '/admin/nas-settings' ? <Suspense fallback={<p role="status">正在加载 NAS 存储设置…</p>}><NasSettingsPage /></Suspense> : item.path === '/settings' ? <AiSettingsPage /> : item.path === '/first-review' ? <QueuePage stage="first" /> : item.path === '/final-review' ? <QueuePage stage="final" /> : <PlaceholderPage title={item.label} />}
       </RoleGuard>} />)}
       <Route path="/admin/feature-flags" element={<FeatureGuard />} />
@@ -100,6 +104,7 @@ function AuthBootstrap() {
       <Route path="/projects/:id/operations" element={<FeaturePage feature="catalog.browse"><ProjectOperationsPage /></FeaturePage>} />
       <Route path="/batches/:id/operation" element={<OperationPage />} />
       <Route path="/products/:id" element={<FeaturePage feature="catalog.browse"><ProductPage /></FeaturePage>} />
+      <Route path="/remix" element={<FeaturePage feature="catalog.remix"><ProjectsPage remixPicker /></FeaturePage>} />
       <Route path="/remix/:id" element={<FeaturePage feature="catalog.remix"><Suspense fallback={<p role="status">正在加载二创工作页…</p>}><RemixPage /></Suspense></FeaturePage>} />
       <Route path="/files/:id" element={<FilePage />} />
       <Route path="/l/:linkId" element={<FeaturePage feature="catalog.permanent_links"><AssetLinkPage /></FeaturePage>} />

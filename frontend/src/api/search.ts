@@ -7,7 +7,7 @@ export const searchModeLabels: Record<SearchMode, string> = { quick: '快速匹�
 export interface SearchInput extends SearchFilters { query: string; mode: SearchMode; remove: string[]; limit?: number }
 
 export interface SearchHit {
-  id: number; project_id: number; product_code: string; name: string; kind: 'item' | 'set'
+  id: number; file_id: number; project_id: number; product_code: string; name: string; kind: 'item' | 'set'
   project_name: string; project_code: string; company_name: string; won: boolean; project_url: string | null; url: string | null; tags: Record<string, string>
   related: string[]; matches: string[]; keyword_score: number; similarity: number | null; reason: string
 }

@@ -5,7 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { RemixPage } from './RemixPage'
-import { RemixProductImages } from '../components/remix/RemixEntry'
+import { RemixEntry, RemixProductImages } from '../components/remix/RemixEntry'
 import { FeatureAvailability } from '../components/FeatureVisibility'
 import { sendMessage, type Remix } from '../api/remix'
 
@@ -72,6 +72,19 @@ it('从实际选中的项目细节图创建会话并使用绑定预览，缺少�
   expect(host.textContent).toContain('开发模式，未连接真实模型')
   expect(button('下载原图')).toBeDefined()
   expect(button('导出二创包')).toBeUndefined()
+})
+
+it('切换图片时忽略上张图尚未返回的会话查询', async () => {
+  let finish!: (value: Response) => void
+  const fetcher = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
+  vi.stubGlobal('fetch', fetcher)
+  mount('/products/2', <RemixEntry product={2} file={19} />)
+  act(() => button('基于此图二创')!.click())
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  mount('/products/2', <RemixEntry product={2} file={8} />)
+  await act(async () => finish(new Response('[]')))
+  expect(fetcher).toHaveBeenCalledTimes(1)
+  expect(button('基于此图二创')?.disabled).toBe(false)
 })
 
 it('组合两个设计方向后仅发送选定的提议，确认后创建一次任务并恢复通过状态',async () => {

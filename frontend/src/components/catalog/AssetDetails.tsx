@@ -9,6 +9,7 @@ import { formatBytes } from '../../lib/terms'
 import { projectOpenPath } from '../../lib/permanentLinks'
 import { CopyLink } from '../CopyLink'
 import { AssetPreview } from '../AssetPreview'
+import { RemixEntry, RemixProjectLink, useRemixAvailable } from '../remix/RemixEntry'
 import { Badge, Button, Dialog, ErrorState, FileThumbnail, Icon, LoadingState } from '../ui'
 
 export function useAssetOperations() {
@@ -27,12 +28,17 @@ export function ProjectDetails({ row }: { row: ProjectRow }) {
       <div><dt className="text-xs text-slate-500">资产</dt><dd className="mt-1">{row.products} 件商品 · {row.files} 个文件</dd></div>
       <div><dt className="text-xs text-slate-500">入库时间</dt><dd className="mt-1">{row.ingested_at ? new Date(row.ingested_at).toLocaleDateString('zh-CN') : '—'}</dd></div>
     </dl>
-    <div className="flex flex-wrap items-center gap-2"><Link className="ui-button ui-primary" to={projectOpenPath(row, permanentLinks)}>打开项目</Link><CopyLink url={row.link_url} /></div>
+    <div className="flex flex-wrap items-center gap-2">
+      <Link className="ui-button ui-primary" to={projectOpenPath(row, permanentLinks)}>打开项目</Link>
+      {row.status === 'active' && row.products > 0 && <RemixProjectLink project={row.id} />}
+      <CopyLink url={row.link_url} />
+    </div>
   </div>
 }
 
 export function ProductDetails({ id }: { id: number }) {
   const available = useFeatureVisibility()
+  const remix = useRemixAvailable()
   const operations = useAssetOperations()
   const query = useQuery({ queryKey: ['catalog-product', id], queryFn: () => getProduct(id) })
   if (query.isPending) return <LoadingState>正在读取商品…</LoadingState>
@@ -41,7 +47,11 @@ export function ProductDetails({ id }: { id: number }) {
   return <div className="space-y-4">
     <FileThumbnail src={available('catalog.preview') ? thumbUrl(item.id) : undefined} name={item.display_name} />
     <div><h3 className="break-words text-base font-semibold">{item.display_name}</h3><p className="mt-1 text-xs text-slate-500">{item.product_code} · {item.kind === 'set' ? '套装' : '单品'}</p></div>
-    <div className="flex flex-wrap gap-2"><Link to={`/products/${item.id}`} className="ui-button ui-primary">打开商品</Link><CopyLink url={item.product_url} /></div>
+    <div className="flex flex-wrap items-center gap-2">
+      {item.file_id > 0 && <RemixEntry key={`${item.id}:${item.file_id}`} product={item.id} file={item.file_id} />}
+      <Link to={`/products/${item.id}`} className={`ui-button ${remix && item.file_id > 0 ? 'ui-secondary' : 'ui-primary'}`}>打开商品</Link>
+      <CopyLink url={item.product_url} />
+    </div>
     {operations && <Link to={`/projects/${item.project.id}/operations?product=${item.id}`} className="ui-link">商品操作</Link>}
     <dl className="space-y-2 border-t border-slate-200 pt-3">{item.tags.map(tag => <div key={tag.key} className="grid grid-cols-[5rem_minmax(0,1fr)] gap-2 text-xs">
       <dt className="text-slate-500">{tag.label}</dt><dd className="break-words">{tag.confirmation_status === 'confirmed_unknown' ? '已确认无法判断' : tag.value || '—'}</dd></div>)}</dl>

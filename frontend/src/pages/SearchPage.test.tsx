@@ -5,6 +5,8 @@ import { MemoryRouter } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { VectorIndexPanel } from '../components/VectorIndexPanel'
+import { FeatureAvailability } from '../components/FeatureVisibility'
+import { ProjectDetails } from '../components/catalog/AssetDetails'
 import { SearchPage } from './SearchPage'
 
 let root: Root
@@ -47,6 +49,12 @@ const base = { search_id: 8, mode: 'semantic', projects: [], products: [], condi
   warnings: [], degraded: false, exact: false, permission_filtered: false, field_labels: { material: '材质' },
   index_generation: 12 }
 
+const project = { id: 8, project_code: 'P001', project_name: '礼盒项目', company_name: '酒企', industry_name: '酒业',
+  won: true, status: 'active', ingested_at: null, link_url: null, products: 1, files: 2 }
+const remixButton = (element: Element | null) => [...element?.querySelectorAll('button') ?? []]
+  .find(button => button.textContent?.includes('基于此图二创'))
+const projectRemix = () => [...host.querySelectorAll('a')].find(link => link.textContent?.includes('二创'))
+
 it('发送筛选条件、显示降级并在删除解释条件后重新检索', async () => {
   const bodies: unknown[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
@@ -77,24 +85,32 @@ it('两种结果视图保留完整的长标签和商品链接，搜索错误有�
   const material = '哑光陶瓷、抛光玻璃、' + 'PANTONE_2026_'.repeat(20)
   const fetcher = vi.fn(async (url: string) => {
     if (url === '/api/catalog/tree') return new Response('[]')
+    if (url.startsWith('/api/remix/sessions?')) return new Response('{"message":"模拟中断"}', { status: 503 })
     if (fetcher.mock.calls.filter(([path]) => path === '/api/search').length === 2)
       return new Response(JSON.stringify({ message: '搜索暂不可用' }), { status: 503 })
-    return new Response(JSON.stringify({ ...base, mode: 'quick', index_generation: null, products: [{ id: 41, project_id: 8, project_code: 'P001', project_name: '礼盒',
+    return new Response(JSON.stringify({ ...base, mode: 'quick', index_generation: null, projects: [project], products: [{ id: 41, file_id: 73, project_id: 8, project_code: 'P001', project_name: '礼盒',
       company_name: '酒企', won: true, product_code: 'P001-001', name: '青瓷盏', kind: 'item', tags: { material },
       related: ['茶具套装'], matches: ['material'], reason: '陶瓷材质匹配', url: 'http://nas.example/l/item' }] }))
   })
   vi.stubGlobal('fetch', fetcher)
-  mount(<SearchPage />)
+  mount(<FeatureAvailability.Provider value={{}}><SearchPage /></FeatureAvailability.Provider>)
   set(host.querySelector('input[type=search]')!, '青瓷')
   const submit = () => act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
   submit()
   await until(() => host.textContent!.includes('青瓷盏'))
+  expect(projectRemix()?.getAttribute('href')).toBe('/projects/8?remix=1')
   expect(host.querySelector('a[href="/products/41"]')).not.toBeNull()
   expect(host.querySelector('a[href="/l/item"]')).not.toBeNull()
   const tag = () => host.querySelector('article .tag-list li .ui-badge')
   expect(tag()?.textContent).toBe(`材质 · ${material}`)
+  const launches = () => fetcher.mock.calls.map(([path]) => path).filter(path => path.startsWith('/api/remix/'))
+  act(() => remixButton(host.querySelector('article'))!.click())
+  await until(() => !!host.textContent?.includes('模拟中断'))
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="列表视图"]')!.click())
   expect(tag()?.textContent).toBe(`材质 · ${material}`)
+  act(() => remixButton(host.querySelector('article'))!.click())
+  await until(() => launches().length === 2)
+  expect(launches()).toEqual(Array(2).fill('/api/remix/sessions?product_id=41&file_id=73'))
   submit()
   await until(() => host.textContent!.includes('搜索暂不可用'))
 })
@@ -134,21 +150,27 @@ it('切换模式保留输入与三个筛选、清理旧请求，当前结果共�
     if (url === '/api/catalog/tree') return new Response(JSON.stringify([{ industries: [{ id: 2, name: '酒业', companies: [{ id: 9, name: '酒企' }] }] }]))
     if (url === '/api/search') return new Promise<Response>(respond => calls.push({ body: JSON.parse(String(options.body)), respond, signal: options.signal! }))
     if (url === '/api/search/click') return new Response(null, { status: 204 })
+    if (url === '/api/products/41') return new Response(JSON.stringify({ id: 41, file_id: 93, product_code: 'P001-001',
+      kind: 'item', display_name: '茶具主图', project, tags: [], related: [], product_url: null }))
+    if (url.startsWith('/api/remix/sessions?')) return new Response('{"message":"模拟中断"}', { status: 503 })
     return new Response(JSON.stringify({ message: '模拟商品详情' }), { status: 404 })
   })
   vi.stubGlobal('fetch', fetcher)
-  const product = (name: string, reason: string) => ({ id: 41, project_id: 8, project_code: 'P001', project_name: '礼盒项目',
+  const product = (name: string, reason: string) => ({ id: 41, file_id: 93, project_id: 8, project_code: 'P001', project_name: '礼盒项目',
     company_name: '酒企', won: true, product_code: 'P001-001', name, kind: 'item', tags: { material: '陶瓷' },
     related: [], matches: ['material'], reason, url: 'http://nas.example/l/item' })
   const resolve = (i: number, mode: Mode, name: string, reason: string, error = false) => act(() => calls[i].respond(error
     ? new Response(JSON.stringify({ message: reason }), { status: 503 }) : new Response(JSON.stringify({
-      ...base, mode, index_generation: mode === 'quick' ? null : 12, products: [product(name, reason)],
+      ...base, mode, index_generation: mode === 'quick' ? null : 12, products: [product(name, reason)], projects: [project],
+      degraded: mode === 'semantic', warnings: mode === 'semantic' ? ['已使用关键词检索'] : [],
     }))))
   const buttons = () => host.querySelectorAll<HTMLButtonElement>('[aria-label="检索模式"] button')
   const selectMode = (i: number) => act(() => buttons()[i].click())
   const submit = () => act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
 
-  mount(<SearchPage />)
+  const renderSearch = (paused: boolean) => mount(<FeatureAvailability.Provider value={paused ? { 'catalog.remix': '已暂停' } : {}}>
+    <SearchPage /></FeatureAvailability.Provider>)
+  renderSearch(false)
   expect(buttons()[0].getAttribute('aria-pressed')).toBe('true')
   const input = host.querySelector<HTMLInputElement>('input[type=search]')!
   expect(input.placeholder).toContain('陶瓷茶具')
@@ -174,7 +196,19 @@ it('切换模式保留输入与三个筛选、清理旧请求，当前结果共�
   expect(host.querySelector('a[href="/projects/8"]')).not.toBeNull()
   expect(host.querySelector('a[href="/l/item"]')).not.toBeNull()
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="查看 商务茶具 的匹配详情"]')!.click())
-  expect(host.textContent).toContain('匹配详情')
+  await until(() => !!remixButton(host.querySelector('aside[aria-label="匹配详情"]')))
+  expect(host.textContent).toContain('AI 搜索部分能力不可用')
+  for (const place of ['article', 'aside[aria-label="匹配详情"]']) {
+    const area = host.querySelector(place)!
+    act(() => remixButton(area)!.click())
+    await until(() => !!area.textContent?.includes('模拟中断'))
+  }
+  expect(fetcher.mock.calls.map(([path]) => path).filter(path => path.startsWith('/api/remix/'))).toEqual(
+    Array(2).fill('/api/remix/sessions?product_id=41&file_id=93'))
+  renderSearch(true)
+  expect(remixButton(host)).toBeUndefined()
+  expect(projectRemix()).toBeUndefined()
+  renderSearch(false)
   selectMode(0)
   expect(host.textContent).not.toContain('商务茶具')
   expect(host.textContent).not.toContain('匹配详情')
@@ -190,4 +224,19 @@ it('切换模式保留输入与三个筛选、清理旧请求，当前结果共�
   expect(host.querySelector('a[href="/l/item"]')).not.toBeNull()
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="查看 本地茶杯 的匹配详情"]')!.click())
   expect(host.textContent).toContain('匹配详情')
+})
+
+it('项目侧栏仅在有效项目含有商品并开启二创时显示选图入口', () => {
+  const renderProject = (status: string, products: number, paused = false) => mount(
+    <FeatureAvailability.Provider value={paused ? { 'catalog.remix': '已暂停' } : {}}>
+      <ProjectDetails row={{ ...project, status, products }} />
+    </FeatureAvailability.Provider>)
+  renderProject('active', 1)
+  expect(projectRemix()?.getAttribute('href')).toBe('/projects/8?remix=1')
+  renderProject('active', 0)
+  expect(projectRemix()).toBeUndefined()
+  renderProject('voided', 1)
+  expect(projectRemix()).toBeUndefined()
+  renderProject('active', 1, true)
+  expect(projectRemix()).toBeUndefined()
 })

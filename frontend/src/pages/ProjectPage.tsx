@@ -1,12 +1,13 @@
 import { useFeatureVisibility } from '../components/FeatureVisibility'
-import { useId, useState } from 'react'
-import { Link, useNavigate, useParams } from 'react-router'
+import { useEffect, useId, useState } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { getProject, getProjectFiles, getProjectLogs, thumbUrl, type FileRow, type ProjectDetail } from '../api/catalog'
 import { classificationSearch, allClasses, DirectoryTree } from '../components/catalog/DirectoryTree'
 import { FileDetails, ProductDetails, ProjectDetails, useAssetOperations } from '../components/catalog/AssetDetails'
 import { Badge, Breadcrumb, Button, Checkbox, ContextPane, EmptyState, ErrorState, FileIcon, FileThumbnail, Icon, LoadingState, Panel, Select, Table, ViewSwitch } from '../components/ui'
 import { CopyLink } from '../components/CopyLink'
+import { RemixEntry, RemixProjectFileEntry, useRemixAvailable } from '../components/remix/RemixEntry'
 import { formatBytes } from '../lib/terms'
 import { describeError, downloadFile, sequentialDownload, type BatchTransfer } from '../lib/download'
 
@@ -45,7 +46,12 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
   const navigate = useNavigate()
   const operations = useAssetOperations()
   const tabId = useId()
-  const [mode, setMode] = useState<Mode>('files')
+  const remixAvailable = useRemixAvailable()
+  const canRemix = remixAvailable && data.project.status === 'active'
+  const [params, setParams] = useSearchParams()
+  const selectingImage = canRemix && params.get('remix') === '1'
+  const tab = params.get('tab')
+  const mode: Mode = selectingImage ? 'products' : tab === 'products' || tab === 'history' ? tab : 'files'
   const [views, setViews] = useState<Record<Exclude<Mode, 'history'>, 'list' | 'grid'>>({ files: 'list', products: 'grid' })
   const [folder, setFolder] = useState('')
   const [sort, setSort] = useState<Sort>('name')
@@ -55,6 +61,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
   const [transfer, setTransfer] = useState<BatchTransfer>()
   const [error, setError] = useState('')
   const files = useQuery({ queryKey: ['project-files', id], queryFn: () => getProjectFiles(id), enabled: mode === 'files' })
+  const focusedFile = pick?.kind === 'file' ? files.data?.find(row => row.id === pick.row.id) : undefined
   const productById = new Map(data.products_list.map(item => [item.id, item]))
   const path = folder ? folder.split('/') : []
   const prefix = folder ? folder + '/' : ''
@@ -73,7 +80,20 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
   const visibleSelection = selected.filter(fileId => listed.some(row => row.id === fileId))
   const toggle = (fileId: number, checked: boolean) => setSelected(previous => checked ? [...new Set([...previous, fileId])] : previous.filter(value => value !== fileId))
   const enter = (next: string) => { setFolder(next); setSelected([]); setTransfer(undefined); setError(''); setPick(undefined) }
-  const changeMode = (next: Mode) => { setMode(next); setPick(undefined); setSelected([]); setError(''); setTransfer(undefined) }
+  useEffect(() => {
+    setPick(undefined)
+    setSelected([])
+    setError('')
+    setTransfer(undefined)
+  }, [mode, selectingImage])
+  const changeMode = (next: Mode, chooseImage = false) => {
+    const target = new URLSearchParams(params)
+    if (chooseImage) target.set('remix', '1')
+    else target.delete('remix')
+    if (next === 'files' || chooseImage) target.delete('tab')
+    else target.set('tab', next)
+    if (target.toString() !== params.toString()) setParams(target)
+  }
   const download = async (fileId?: number) => {
     setBusy(true); setError(''); setTransfer(undefined)
     try {
@@ -88,7 +108,9 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
       <div className="min-w-0"><Breadcrumb><Link to="/projects" className="ui-link">全部资产</Link><Icon name="right" />
         <button type="button" className="min-w-0 break-words text-left text-slate-700 hover:text-blue-700" onClick={() => setPick({ kind: 'project' })}>{data.project.project_code} · {data.project.company_name}</button>
       </Breadcrumb><h1 className="mt-2 break-words text-2xl font-semibold">{data.project.project_name}</h1></div>
-      <div className="flex flex-wrap items-center gap-2"><Button primary={false} onClick={() => setPick({ kind: 'project' })}>项目信息</Button>
+      <div className="flex flex-wrap items-center gap-2">
+        {canRemix && data.products_list.length > 0 && <Button onClick={() => { changeMode('products', true); document.getElementById(`${tabId}-products`)?.focus() }}><Icon name="remix" />选图二创</Button>}
+        <Button primary={false} onClick={() => setPick({ kind: 'project' })}>项目信息</Button>
         <CopyLink url={data.project.link_url} asset="项目" />
         {operations && <Link className="ui-button ui-secondary" to={`/projects/${id}/operations`}>资产操作与作废记录</Link>}</div>
     </header>
@@ -150,6 +172,9 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                 </>}
             </>}
             {mode === 'products' && <>
+              {selectingImage && data.products_list.length > 0 && <p role="status" className="border-b border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-900">
+                请选择商品主图，点击「基于此图二创」开始。要使用项目共享图片，请到「全部文件」选中图片。
+              </p>}
               <div className="flex items-center justify-between gap-3 border-b border-slate-200 p-3"><span className="text-slate-500">共 {data.products_list.length} 件商品</span>
                 <ViewSwitch view={views.products} onChange={value => setViews({ ...views, products: value })} /></div>
               {!data.products_list.length ? <EmptyState title="暂无有效商品" /> :
@@ -166,6 +191,8 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                       </button>
                       <div className="mt-2 flex flex-wrap gap-1">{item.tags.slice(0, 3).map((tag, index) => <Badge key={index}>{tag}</Badge>)}</div>
                       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                        {canRemix && item.status === 'active' && item.file_id > 0 &&
+                          <RemixEntry product={item.id} file={item.file_id} />}
                         <Link to={`/products/${item.id}`} className="ui-link">打开商品</Link>
                         <CopyLink url={item.link_url} asset="商品" />
                       </div>
@@ -194,7 +221,10 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
       </div>
       {pick && <ContextPane title={contextTitle} onClose={() => setPick(undefined)}>
         {pick.kind === 'project' ? <ProjectDetails row={data.project} /> : pick.kind === 'product' ? <ProductDetails id={pick.id} /> :
-          pick.kind === 'file' ? <FileDetails key={pick.row.id} id={pick.row.id} row={pick.row} /> :
+          pick.kind === 'file' ? <div key={pick.row.id} className="space-y-3">
+            {canRemix && focusedFile?.status === 'active' && <RemixProjectFileEntry file={focusedFile} products={data.products_list} />}
+            <FileDetails id={pick.row.id} row={pick.row} />
+          </div> :
             <FileDetails key={pick.row.id} id={pick.row.file_id} historyPreviewable={pick.row.can_preview} history={`${pick.row.reason} · ${pick.row.old_rel_path}`} />}
       </ContextPane>}
     </div>

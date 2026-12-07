@@ -1,5 +1,5 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
-import { Button, Panel } from '../components/ui'
+import { Button, ErrorState, Panel } from '../components/ui'
 import { useState } from 'react'
 import { Link, Navigate, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -9,13 +9,29 @@ import { AssetPreview } from '../components/AssetPreview'
 import { CopyLink } from '../components/CopyLink'
 import { formatBytes } from '../lib/terms'
 import { describeError, triggerDownload } from '../lib/download'
+import { remixFileProducts } from '../api/remix'
+import { RemixFileProductChoice, useRemixAvailable } from '../components/remix/RemixEntry'
+import { useAuthStore } from '../stores/auth'
 
 function Notice({ message, projectId }: { message: string; projectId?: number }) {
   return <Panel><p role="alert" className="text-lg font-semibold">{message}</p>
     <Link to="/projects" className="mt-4 inline-block text-sm text-blue-700 underline">返回项目列表</Link>{projectId && <Link to={`/projects/${projectId}/operations`} className="ml-4 text-sm text-blue-700 underline">资产操作与历史</Link>}</Panel>
 }
 
+function FileRemix({ file }: { file: number }) {
+  const user = useAuthStore(state => state.user?.id)
+  const choices = useQuery({ queryKey: ['remix-file-products', user, file],
+    queryFn: ({ signal }) => remixFileProducts(file, signal), retry: false })
+  if (choices.isPending) return <span role="status" className="text-sm text-slate-600">正在确认可用的二创商品…</span>
+  if (choices.isError) {
+    if (choices.error instanceof ApiError && (choices.error.code === 'feature_disabled' || [401, 403, 404, 410].includes(choices.error.status))) return null
+    return <ErrorState retry={() => void choices.refetch()}>读取二创商品失败。{describeError(choices.error)}</ErrorState>
+  }
+  return <RemixFileProductChoice file={file} products={choices.data} />
+}
+
 function FileView({ id, url, historical, operations }: { id: number; url?: string; historical?: boolean; operations?: string }) {
+  const canRemix = useRemixAvailable()
   const available = useFeatureVisibility()
   const canDownload = available('catalog.download')
   const canPreview = available('catalog.preview')
@@ -38,6 +54,7 @@ function FileView({ id, url, historical, operations }: { id: number; url?: strin
     <p className="mt-2 text-sm text-slate-600">{file.is_image ? '图片' : (file.name.includes('.') ? file.name.split('.').at(-1)?.toUpperCase() : '文件')} · {formatBytes(file.size)}</p>
     {file.warning && <p role="alert" className="mt-3 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">{file.warning}</p>}
     <div className="mt-4 flex flex-wrap items-center gap-2">
+      {canRemix && !historical && file.status === 'active' && file.is_image && !file.warning && <FileRemix file={id} />}
       {file.is_image && canPreview && <Button primary={false} onClick={() => setShow(value => !value)}>{show ? '关闭预览' : '预览图片'}</Button>}
       {canDownload && <Button onClick={download}>下载文件</Button>}
       {url && <CopyLink url={url} />}
@@ -65,7 +82,7 @@ export function AssetLinkPage() {
     const date = target.deleted_at ? ` · ${new Date(target.deleted_at).toLocaleString('zh-CN')}` : ''
     return <Notice message={`该资产已物理删除${date}${target.delete_reason ? ` · ${target.delete_reason}` : ''}`} />
   }
-  if (target.kind === 'file') return <FileView key={target.target_id} id={target.target_id} url={target.url} historical={target.status === 'voided'} operations={`/projects/${target.project_id}/operations?file=${target.target_id}`} />
+  if (target.kind === 'file') return <FileView key={target.target_id} id={target.target_id} url={target.url} historical={target.status !== 'active'} operations={`/projects/${target.project_id}/operations?file=${target.target_id}`} />
   if (target.status === 'voided') {
     if (target.image_file_id) return <FileView key={target.image_file_id} id={target.image_file_id} url={target.url} historical operations={`/projects/${target.project_id}/operations${target.kind === 'product' ? `?product=${target.target_id}` : ''}`} />
     return <Notice message="该项目已作废，可使用已有的文件永久链接访问获准的历史文件。" projectId={target.project_id} />

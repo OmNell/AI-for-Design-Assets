@@ -10,7 +10,7 @@ from app.services.ai.client import AiClient
 from app.services.ingest import vectors
 from app.services.nas import NasPermissionDenied, Region
 from app.services.nas.factory import create_paths
-from test_hybrid_search import published_search, search
+from test_hybrid_search import assert_hit_main_files, published_search, search
 
 
 @pytest.fixture
@@ -56,7 +56,9 @@ def quick(flow, term, **extra):
 
 def test_quick_indexes_and_actual_match_fields(assets):
     flow, (project_code, code, second, name, industry, company, project_name) = assets
-    assert quick(flow, code.lower())["products"][0]["product_code"] == code
+    exact_hits = quick(flow, code.lower())["products"]
+    assert exact_hits[0]["product_code"] == code
+    assert_hit_main_files(flow, exact_hits)
     assert quick(flow, project_code)["projects"][0]["project_code"] == project_code
     assert quick(flow, project_name)["projects"][0]["reason"] == f"名称匹配：{project_name}"
     assert quick(flow, name)["projects"][0]["company_name"] == name
@@ -66,6 +68,7 @@ def test_quick_indexes_and_actual_match_fields(assets):
     assert quick(flow, "已中标")["projects"][0]["won"]
     items = quick(flow, "陶瓷红杯")["products"]
     assert [row["product_code"] for row in items[:2]] == [code, second]
+    assert_hit_main_files(flow, items)
     assert items[0]["reason"] == "名称匹配：陶瓷红杯"
     checks = {"咖啡器具": "品类匹配", "白瓷": "材质匹配", "ＡＩＳＩ３０４": "材质匹配",
               "250": "尺寸匹配", "隔热护套": "自由描述匹配"}

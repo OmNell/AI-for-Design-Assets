@@ -71,6 +71,10 @@ def test_catalog_search_filters_and_detail(published):
     assert flow.call("other", "GET", "/api/projects").json()["items"] == []
     base = f"/api/projects/{project.id}"
     detail = flow.call("one", "GET", base).json()
+    with flow.client.app.state.database.session() as session:
+        main_files = dict(session.execute(select(Product.id, Product.file_id).where(Product.project_id == project.id)).all())
+    assert any(pid != fid for pid, fid in main_files.items())
+    assert {p["id"]: p["file_id"] for p in detail["products_list"]} == main_files
     assert {f["name"]:f["count"] for f in detail["folders"]} == {
         "01定稿文件": 1, "02设计方案": 0, "03拍摄照片及视频": 0, "04授权文件": 0, "05 详情页": 1}
     listing = flow.call("one", "GET", base + "/files?category=01定稿文件").json()
@@ -78,6 +82,7 @@ def test_catalog_search_filters_and_detail(published):
     assert flow.call("one", "GET", base + "/files?category=不存在").status_code == 422
     item = flow.call("one", "GET", f"/api/products/{products['item'].id}").json()
     assert len(item["tags"]) == 11 and len(item["related"]) == 2
+    assert all(row["file_id"] == main_files[row["id"]] for row in item["related"])
     assert next(tag for tag in item["tags"] if tag["key"] == "festival")["confirmation_status"] == "confirmed_unknown"
     assert all(row["related"] == [item["id"]] for row in detail["products_list"] if row["kind"] == "set")
     assert flow.call("other", "GET", base).status_code == 403
@@ -87,6 +92,27 @@ def test_catalog_search_filters_and_detail(published):
         assert flow.call("one", "GET", "/api/projects").json()["total"] == 0
         assert flow.call("one", "GET", base).status_code == 404
         assert flow.call("one", "GET", f"/api/products/{products['item'].id}").status_code == 404
+
+
+def test_remix_picker_filters_before_count_and_pagination(published):
+    flow, project, root, *_ = published
+    folder = "A001_企业_纯文档"
+    (root / folder).mkdir()
+    with flow.client.app.state.database.session() as session:
+        session.add(Project(project_code="A001", project_name="纯文档", company_name="企业", won=True,
+                            folder_name=folder, current_path=f"{project.current_path}/{folder}"))
+    path = "/api/projects?sort=code&page_size=1"
+    ordinary = flow.call("one", "GET", path).json()
+    assert ordinary["total"] == 2 and ordinary["items"][0]["products"] == 0
+    filtered = path + "&only_with_products=true"
+    first = flow.call("one", "GET", filtered).json()
+    assert first["total"] == 1 and [row["id"] for row in first["items"]] == [project.id]
+    assert flow.call("one", "GET", filtered + "&page=2").json()["items"] == []
+    assert flow.call("other", "GET", filtered).json()["total"] == 0
+    with flow.client.app.state.database.session() as session:
+        for product in session.scalars(select(Product).where(Product.project_id == project.id)):
+            product.status = "voided"
+    assert flow.call("one", "GET", filtered).json()["total"] == 0
 
 
 def test_home_recent_checks_access_and_refreshes_after_lifecycle_changes(published, monkeypatch):

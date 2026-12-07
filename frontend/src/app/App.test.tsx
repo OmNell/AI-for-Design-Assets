@@ -321,3 +321,65 @@ it('暂停初审时仍可读取旧地址中的队列和批次', async () => {
   expect(host.querySelector('a[href="/review/5"]')?.textContent).toBe('查看')
   expect(host.querySelector('nav a[href="/first-review"]')).toBeNull()
 })
+
+it('工作区的产品二创入口允许普通账号直接选择有商品图片的项目', async () => {
+  logged = true; roles = []
+  window.history.replaceState({}, '', '/')
+  const baseFetch = fetch
+  const project = {
+    id: 42, project_code: 'P042', project_name: '磁带音箱', company_name: '试用企业',
+    industry_name: '创意产品', status: 'active', won: true, products: 1, files: 2,
+  }
+  const empty = { ...project, id: 43, project_name: '纯文档项目', products: 0 }
+  vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => {
+    if (url.startsWith('/api/projects?')) {
+      const items = new URL(url, location.origin).searchParams.get('only_with_products') === 'true' ? [project] : [empty, project]
+      return Promise.resolve(response({ items, total: items.length, page: 1, page_size: 20 }))
+    }
+    if (url === '/api/projects/42') return Promise.resolve(response({ project, products_list: [], folders: [], logs: [], history: [] }))
+    return baseFetch(url, options)
+  }))
+  act(() => root.render(<App />))
+  await until(() => !!host.querySelector('nav a[href="/remix"]'))
+  act(() => host.querySelector<HTMLAnchorElement>('nav a[href="/remix"]')!.click())
+  await until(() => host.textContent!.includes('磁带音箱'))
+  expect(host.querySelector('h1')?.textContent).toBe('产品二创')
+  expect(host.textContent).not.toContain('纯文档项目')
+  expect(host.textContent).not.toContain('查看作废项目')
+  expect(host.querySelector('a[href*="/operations"]')).toBeNull()
+  expect(fetch).not.toHaveBeenCalledWith('/api/remix', expect.anything())
+  const open = host.querySelector<HTMLAnchorElement>('main a[href="/projects/42?remix=1"]')!
+  act(() => open.click())
+  await until(() => window.location.pathname === '/projects/42')
+  expect(window.location.search).toBe('?remix=1')
+})
+
+it.each(['关闭', '未知'])('产品二创开关%s时隐藏菜单，直接访问显示建设提示', async availability => {
+  logged = true; window.history.replaceState({}, '', '/remix')
+  paused = { 'catalog.remix': 'catalog.remix' }
+  if (availability === '未知') {
+    const baseFetch = fetch
+    vi.stubGlobal('fetch', vi.fn((url: string, options?: RequestInit) => url === '/api/features' ?
+      Promise.resolve(response({ code: 'unavailable', message: '暂不可读' }, 503)) : baseFetch(url, options)))
+  }
+  act(() => root.render(<App />))
+  await until(() => host.textContent!.includes('正在建设中'))
+  expect(host.querySelector('nav a[href="/remix"]')).toBeNull()
+  expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/^\/api\/projects\?/), expect.anything())
+})
+
+it('产品二创选择器在没有已入库图片时显示空态', async () => {
+  logged = true; window.history.replaceState({}, '', '/remix')
+  act(() => root.render(<App />))
+  await until(() => host.textContent!.includes('暂无可二创的商品图片'))
+  expect(host.querySelector('main a[href*="?remix=1"]')).toBeNull()
+})
+
+it.each(['/remix', '/projects/42?remix=1', '/remix/17'])('登录后恢复二创地址 %s', async path => {
+  window.history.replaceState({}, '', path)
+  act(() => root.render(<App />))
+  await until(() => window.location.pathname === '/login')
+  expect(window.history.state.usr.returnTo).toBe(path)
+  act(() => useAuthStore.getState().setUser({ id: 8, username: 'reader', enabled: true, display_name: null, roles: [] }))
+  await until(() => window.location.pathname + window.location.search === path)
+})

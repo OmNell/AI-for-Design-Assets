@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator
 from hashlib import sha256
 from itertools import islice
 
-from sqlalchemy import Select, and_, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from app.db.models import (Batch, CatalogFile, CompanyIndustryMap, HistoryVersion, Industry, InspectionFinding, Link,
@@ -20,6 +20,14 @@ from app.services.oplog import OplogService
 from app.services.preflight import REQUIRED
 from .locator import AssetLocator
 from .media import MediaService, is_image
+
+
+SHARED_IMAGE_CATEGORIES = ("03拍摄照片及视频", "05 详情页")
+
+
+def shared_remix_image() -> ColumnElement[bool]:
+    # 曾归属其他商品的主图也不能作为项目共享图使用。
+    return CatalogFile.category.in_(SHARED_IMAGE_CATEGORIES) & CatalogFile.id.not_in(select(Product.file_id))
 
 
 class CatalogService:
@@ -104,6 +112,9 @@ class CatalogService:
         sort = {"newest": Project.ingested_at.desc(), "oldest": Project.ingested_at.asc(),
                 "name": Project.project_name.asc(), "code": Project.project_code.asc()}
         query = select(Project).where(Project.status == "active")
+        if filters.only_with_products:
+            query = query.where(select(Product.id).where(
+                Product.project_id == Project.id, Product.status == "active").exists())
         if filters.won is not None:
             query = query.where(Project.won == filters.won)
         if term := filters.q.strip().lower():
@@ -167,7 +178,7 @@ class CatalogService:
         tags = list(session.scalars(select(ProductTag.value).where(ProductTag.product_id == product.id,
             ProductTag.confirmation_status == "confirmed_value", ProductTag.field_key.in_(("category", "color", "material", "style")),
             ProductTag.value != "").order_by(ProductTag.id)))
-        return ProductBrief(id=product.id, product_code=product.product_code, display_name=product.display_name,
+        return ProductBrief(id=product.id, file_id=product.file_id, product_code=product.product_code, display_name=product.display_name,
                             kind=product.kind, status=product.status, link_id=link, link_url=self.url(link),
                             related=related, tags=tags)
 
@@ -245,15 +256,16 @@ class CatalogService:
             session.connection().exec_driver_sql("BEGIN")
             self._current_project(session, authorized, login, host)
             self.auth.features.require(session, "catalog.browse", business=True)
-            query = select(CatalogFile).where(CatalogFile.project_id == project_id, CatalogFile.status == "active")
+            query = select(CatalogFile, shared_remix_image()).where(CatalogFile.project_id == project_id, CatalogFile.status == "active")
             if category is not None:
                 query = query.where(CatalogFile.category == category)
             result = []
-            for row in session.scalars(query.order_by(CatalogFile.rel_path)):
+            for row, shared in session.execute(query.order_by(CatalogFile.rel_path)):
                 name = row.rel_path.rsplit("/", 1)[-1]
                 link = self.link_id(session, "file", row.id)
                 result.append(FileRow(id=row.id, name=name, rel_path=row.rel_path, size=row.size, mtime=row.mtime,
-                    status=row.status, category=row.category, link_id=link, link_url=self.url(link), is_image=is_image(name)))
+                    status=row.status, category=row.category, link_id=link, link_url=self.url(link), is_image=is_image(name),
+                    remix_shared=bool(shared and row.fingerprint_kind == "full" and is_image(name))))
             return result
 
     def product(self, product_id: int, login: LoginContext, host: str) -> ProductDetail:

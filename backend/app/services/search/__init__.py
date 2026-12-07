@@ -287,7 +287,7 @@ class SearchService:
                     Product.project_id == project.id, Product.id.in_(select(right).where(left == pid,
                         ProductRelation.status == "active"))).order_by(Product.product_code)))
                 score, fields, relaxed = lexical_scores.get(pid, (0.0, [], 0.0))
-                results.append(SearchHit(id=pid, project_id=project.id, product_code=product.product_code,
+                results.append(SearchHit(id=pid, file_id=product.file_id, project_id=project.id, product_code=product.product_code,
                     name=product.display_name, kind=product.kind, project_name=project.project_name,
                     project_code=project.project_code, company_name=project.company_name, won=project.won,
                     project_url=self.catalog.url(self.catalog.link_id(session, "project", project.id)),

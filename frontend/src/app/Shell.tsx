@@ -5,13 +5,14 @@ import { logout } from '../api/auth'
 import { getHealth } from '../api/health'
 import { useFeatureAvailability } from '../api/features'
 import { FeatureAvailability, UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
+import { useRemixAvailable } from '../components/remix/RemixEntry'
 import { roleLabels } from '../api/types'
 import { Button, ErrorState, Icon, Input, type IconName } from '../components/ui'
 import { useAuthStore } from '../stores/auth'
 import { canAccess, isVisible, navigation } from './navigation'
 
 const icons: Record<string, IconName> = {
-  '/': 'home', '/projects': 'folder', '/upload': 'upload', '/todos': 'inbox', '/search': 'search',
+  '/': 'home', '/projects': 'folder', '/upload': 'upload', '/todos': 'inbox', '/search': 'search', '/remix': 'remix',
   '/first-review': 'check', '/final-review': 'check', '/admin/roles': 'users', '/settings': 'settings', '/admin/nas-settings': 'folder',
 }
 
@@ -26,6 +27,8 @@ function Workspace() {
   const query = useQueryClient()
   const health = useQuery({ queryKey: ['health'], queryFn: () => getHealth() })
   const available = useFeatureVisibility()
+  const remixAvailable = useRemixAvailable()
+  const navFeatureAvailable = (key: string) => key === 'catalog.remix' ? remixAvailable : available(key)
   const search = available('search.quick') || available('search.semantic')
   const [error, setError] = useState('')
   const [exiting, setExiting] = useState(false)
@@ -47,7 +50,7 @@ function Workspace() {
   }
   const name = user.display_name || user.username
   const sections = [
-    { label: '工作区', paths: ['/', '/projects', '/upload', '/todos', '/search'] },
+    { label: '工作区', paths: ['/', '/projects', '/remix', '/upload', '/todos', '/search'] },
     { label: '审核', paths: ['/first-review', '/final-review'] },
     { label: '系统', paths: ['/admin/roles', '/settings', '/admin/nas-settings'] },
   ]
@@ -74,7 +77,7 @@ function Workspace() {
     </header>
     <aside className="app-sidebar flex min-h-0 flex-col overflow-auto border-r border-slate-200 bg-white pt-5">
       <nav className="space-y-6" aria-label="主导航">{sections.map(section => {
-        const links = section.paths.flatMap(path => navigation.filter(item => item.path === path && canAccess(user.roles, item) && isVisible(item, available)))
+        const links = section.paths.flatMap(path => navigation.filter(item => item.path === path && canAccess(user.roles, item) && isVisible(item, navFeatureAvailable)))
         return links.length > 0 && <div key={section.label}>
           <p className="app-nav-label mb-2 px-3 text-xs font-medium text-slate-500">{section.label}</p>
           <ul className="space-y-1">{links.map(item => <li key={item.path}>
