@@ -56,6 +56,7 @@ from app.db.database import Database
 from app.errors import error_response, register_handlers
 from app.logging_config import configure_logging
 from app.services.crypto import CryptoError, SecretCipher
+from app.services.oplog.requests import ActionReceipts
 from app.services.jobs import JobQueue
 from app.services.thumbs import ThumbService
 from app.services.ai.orchestrator import AiService
@@ -63,6 +64,7 @@ from app.services.ai.settings import AiSettingsService
 from app.services.ai.fields import TagFieldService
 from app.api.ai_settings import router as ai_settings_router
 from app.api.review import router as review_router
+from app.api.submissions import router as submissions_router
 from app.api.audit import router as audit_router
 from app.services.audit import AuditService
 from app.services.notify import NotifyService
@@ -124,6 +126,8 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             config = activate_at_boot(config, source, database, application.state.cipher)
             application.state.settings = config
             application.state.database = database
+            application.state.action_receipts = ActionReceipts(database)
+            application.state.action_receipts.recover()
             pool = create_session_pool(config)
             application.state.auth = AuthService(database, pool, config)
             application.state.nas_browser = NasBrowser(application.state.auth)
@@ -152,7 +156,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             application.state.upload = upload
             system.upload = upload
             application.state.catalog = CatalogService(application.state.auth)
-            application.state.review = ReviewService(application.state.auth, thumbs, ai, application.state.catalog)
+            application.state.review = ReviewService(application.state.auth, thumbs, ai, application.state.catalog, jobs)
             application.state.auth.on_close = upload.session_closed
             application.state.notify = NotifyService(application.state.auth, application.state.ai_settings)
             application.state.company_map = CompanyMapService(application.state.auth)
@@ -171,6 +175,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             jobs.register(INDEX_JOB, indexes.handle, concurrency=1, retries=0, recoverable=True)
             application.state.links = LinkService(application.state.auth, application.state.catalog)
             application.state.postops = DraftService(upload, application.state.review)
+            application.state.review.submissions.operations = application.state.postops
             executor = PostopExecutor(application.state.auth, jobs, ai, application.state.notify, indexes)
             executor.after_publication = system.schedule_after_publication
             application.state.postop_executor = executor
@@ -265,6 +270,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     application.include_router(ai_settings_router)
     application.include_router(ai_runtime_router)
     application.include_router(review_router)
+    application.include_router(submissions_router)
     application.include_router(audit_router)
     application.include_router(ingest_router)
     application.include_router(postops_router)

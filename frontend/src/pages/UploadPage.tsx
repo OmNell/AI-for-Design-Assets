@@ -6,9 +6,11 @@ import { getCatalogTree } from '../api/audit'
 import { Link, useNavigate, useSearchParams } from 'react-router'
 import { TerminateBatchButton } from '../components/TerminateBatchButton'
 import { ThumbnailPreview } from '../components/ThumbnailPreview'
-import { checkUpload, createBatch, resumeBatch, getBatch, pauseBatch, type Batch, type Precheck } from '../api/upload'
+import { checkUpload, createBatch, resumeBatch, getBatch, pauseBatch, type Batch, type CreateBatchBody, type Precheck } from '../api/upload'
 import { checkSupplement, createSupplement, getOperationOptions } from '../api/operations'
 import { canReadPicker, readDrop, readInput, readPicker, type DirectorySelection } from '../lib/dirReader'
+import { ApiError } from '../api/client'
+import { useAuthStore } from '../stores/auth'
 import { isIgnored, manifest, preflight, type Issue } from '../lib/preflight'
 import { resumePrefixes, Uploader } from '../lib/uploader'
 
@@ -17,6 +19,13 @@ let lastUploadSpeed = 0
 
 const formatSize = (value: number) => value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(2)} MB`
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
+
+async function historicalIntentSlot(userId: number, body: CreateBatchBody) {
+  const [{ sha256 }, { bytesToHex }] = await Promise.all([import('@noble/hashes/sha2'), import('@noble/hashes/utils')])
+  const ordered = { ...body, acks: [...new Set(body.acks)].sort(), files: [...body.files].sort((a, b) =>
+    a.rel_path < b.rel_path ? -1 : a.rel_path > b.rel_path ? 1 : 0) }
+  return `historical-upload:${userId}:${bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(ordered))))}`
+}
 
 export function UploadPage() {
   const available = useFeatureVisibility()
@@ -52,6 +61,7 @@ export function UploadPage() {
     fileInput.current = input
     input?.addEventListener('cancel', cancelPicker)
   }, [cancelPicker])
+  const historicalIntent = useRef<{ slot: string; key: string; batchId?: number } | null>(null)
   const preparation = useRef<AbortController | null>(null)
   const uploader = useRef<Uploader | null>(null)
   const manualStop = useRef(false)
@@ -173,8 +183,16 @@ export function UploadPage() {
     }
     finally { setRunning(false) }
   }
+  const clearHistoricalIntent = () => {
+    const pending = historicalIntent.current
+    if (!pending) return
+    historicalIntent.current = null
+    try {
+      if (sessionStorage.getItem(pending.slot) === pending.key) sessionStorage.removeItem(pending.slot)
+    } catch { /* 浏览器存储不可用 */ }
+  }
   const createOrResume = async (acceptChanges = false) => {
-    if (!selection || won === null) return
+    if (!selection || won === null || preparation.current) return
     if (!resumeId && !batch && (!available(projectId ? 'postop.supplement' : 'upload.new_project')
       || checked?.code_status === 'need_h_code' && !available('upload.historical_project'))) return
     const attempt = new AbortController()
@@ -187,27 +205,66 @@ export function UploadPage() {
         setError('请选择历史项目实际所属年份')
         return
       }
+      const session = useAuthStore.getState()
+      const resume = async (current: Batch) => {
+        const prefixes = await resumePrefixes(current.files, selection.entries, attempt.signal)
+        attempt.signal.throwIfAborted()
+        if (useAuthStore.getState() !== session) throw new Error('账号已切换，请重新选择文件夹')
+        return resumeBatch(current.id, { ...body, accept_changes: acceptChanges,
+          confirmed_differences: acceptChanges ? differences ?? undefined : undefined, prefixes })
+      }
       let value: Batch
       if (existingId) {
-        const current = await getBatch(existingId)
-        value = await resumeBatch(existingId, { ...body, accept_changes: acceptChanges,
-          confirmed_differences: acceptChanges ? differences ?? undefined : undefined,
-          prefixes: await resumePrefixes(current.files, selection.entries, attempt.signal) })
+        value = await resume(await getBatch(existingId))
       } else if (projectId) {
         value = await createSupplement(projectId, { ...body, won })
       } else {
-        value = await createBatch({ ...body, won, company_id: companyId,
-          historical_year: checked?.code_status === 'need_h_code' ? Number(year) : undefined })
+        const createBody = { ...body, won, company_id: companyId,
+          historical_year: checked?.code_status === 'need_h_code' ? Number(year) : undefined }
+        if (createBody.historical_year) {
+          if (!session.user) throw new Error('请重新登录后创建历史项目')
+          const slot = await historicalIntentSlot(session.user.id, createBody)
+          attempt.signal.throwIfAborted()
+          if (useAuthStore.getState() !== session) throw new Error('账号已切换，请重新选择文件夹')
+          if (historicalIntent.current?.slot !== slot) {
+            let key: string | null = null
+            try { key = sessionStorage.getItem(slot) } catch { /* 本页内仍复用同一请求 */ }
+            key ||= Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+            historicalIntent.current = { slot, key }
+            try { sessionStorage.setItem(slot, key) } catch { /* 本页内仍复用同一请求 */ }
+          }
+          value = await createBatch(createBody, historicalIntent.current.key)
+          if (useAuthStore.getState() !== session) return
+          historicalIntent.current.batchId = value.id
+          if (!value.upload_token && !attempt.signal.aborted) {
+            apply(value)
+            if (['上传中', '上传中断'].includes(value.status)) value = await resume(value)
+            else {
+              clearHistoricalIntent()
+              navigate(`/batches/${value.id}`, { replace: true })
+              return
+            }
+          }
+        } else value = await createBatch(createBody)
       }
       if (attempt.signal.aborted) {
         if (value.upload_token) await pauseBatch(value.id, value.upload_token)
         return
       }
       if (value.differences && !value.upload_token && value.status !== '已暂存') {
-        setDifferences(value.differences); setConfirm(false); return
+        apply(value); setDifferences(value.differences); setConfirm(false); return
       }
+      if (historicalIntent.current?.batchId === value.id) clearHistoricalIntent()
       void start(value)
-    } catch (reason: unknown) { if (!attempt.signal.aborted) setError(reason instanceof Error ? reason.message : '无法开始上传') }
+    } catch (reason: unknown) {
+      if (!attempt.signal.aborted) {
+        const pendingCreation = historicalIntent.current && !historicalIntent.current.batchId
+        if (reason instanceof ApiError && reason.code === 'upload_intent_changed') clearHistoricalIntent()
+        setError(pendingCreation && reason instanceof ApiError && (reason.status === 0 || reason.status >= 500)
+          ? '尚未收到历史项目的建批回执。可重新确认上传，系统会查询原批次。'
+          : reason instanceof Error ? reason.message : '无法开始上传')
+      }
+    }
     finally { if (preparation.current === attempt) { preparation.current = null; setBusy(false) } }
   }
   const pause = async () => {
@@ -253,7 +310,7 @@ export function UploadPage() {
     </Panel>
     <div className="min-w-0 space-y-4"><Panel><h1 className="text-2xl font-semibold">{resumeId ? '继续上传' : replaceTarget ? '上传替换主图' : projectId ? '补充已入库项目' : '上传新项目'}</h1>
     <p className="mt-3 text-sm text-slate-500">{projectId ? '请使用目标项目编号命名补充文件夹，只放本次要补充或替换的文件。' : '项目文件夹按「编号_企业或分部名称_项目名」命名。中间一段可填写子项目的实际名称。'}</p>
-    {error && <p role="alert" className="mt-5 text-red-800">{error}</p>}
+    {error && !confirm && <p role="alert" className="mt-5 text-red-800">{error}</p>}
     {batch && <p className="mt-4 text-sm text-emerald-800">{batch.batch_no} · {batch.folder_name} · {batch.queued ? '排队中' : batch.status}</p>}
     {!batch && !projectId && <fieldset className="mt-6 flex flex-wrap gap-x-7 gap-y-2"><legend className="mb-3 text-sm">是否中标（必选）</legend>{[true, false].map(value => <label key={String(value)} className="text-sm"><input type="radio" name="won" checked={won === value} onChange={() => setWon(value)} className="mr-2" />{value ? '已中标' : '未中标'}</label>)}</fieldset>}
     {choose && won !== null && <div className="mt-6 rounded-xl border-2 border-dashed border-blue-200 bg-blue-50 px-4 py-9 text-center" onDragOver={event => event.preventDefault()} onDrop={event => {
@@ -339,7 +396,8 @@ export function UploadPage() {
       <p>{estimatedSeconds > 0
         ? `按上次传输速度预计约 ${estimatedSeconds} 秒`
         : '开始传输后将按实际速度估算剩余时间。'}</p>
-      <Button disabled={busy} onClick={() => void createOrResume()}>{busy && (resumeId || batch) ? '正在核对续传文件…' : '确认上传'}</Button>
+      {error && <p role="alert" className="text-red-800">{error}</p>}
+      <Button disabled={busy} onClick={() => void createOrResume()}>{busy ? resumeId || batch ? '正在核对续传文件…' : '正在创建上传批次…' : '确认上传'}</Button>
     </div>
   </Dialog>
   </div>

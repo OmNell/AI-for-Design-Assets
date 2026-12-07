@@ -48,6 +48,7 @@ export interface LogBase { id: number; ts: string; user_id: number | null; usern
 export interface OperationLog extends LogBase {
   role: string; action: string; result: string; object_type: string; object_id: string | null; client_host: string
   before: unknown; after: unknown
+  submission_id: number | null; request_receipt_id: number | null; result_message: string | null
 }
 export interface SearchLog extends LogBase {
   query: string; mode: SearchMode; result_count: number; clicks: number; duration_ms: number; warnings: string[]

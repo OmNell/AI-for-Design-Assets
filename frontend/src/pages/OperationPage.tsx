@@ -4,12 +4,13 @@ import { Button, Panel } from '../components/ui'
 import { useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getOperation, operationLabels, previewOperation, submitOperation, updateOperation,
+import { getOperation, operationLabels, previewOperation, updateOperation,
   type LightOperation, type OperationData, type OperationInput, type OperationManifest, type RetagPlan } from '../api/operations'
 import { getReview, type ProductPatch, type ReviewField } from '../api/review'
 import type { ProductTag } from '../api/upload'
 import { useAuthStore } from '../stores/auth'
 import { splitTerms } from '../lib/terms'
+import { SubmissionStatus, useSubmission } from '../components/review/SubmissionStatus'
 import { TerminateBatchButton } from '../components/TerminateBatchButton'
 import { FieldEditor } from '../components/review/TagForm'
 import { RoundHistory } from '../components/review/ProductList'
@@ -162,13 +163,14 @@ function ScopeForm({ data, plan, change }: { data: OperationData; plan: Operatio
 
 export function OperationPage() {
   const id = Number(useParams().id)
+  const userId = useAuthStore(value => value.user?.id)
   const valid = Number.isSafeInteger(id) && id > 0
-  const data = useQuery({ queryKey: ['operation', id], queryFn: () => getOperation(id), enabled: valid, retry: false })
+  const data = useQuery({ queryKey: ['operation', id, userId], queryFn: () => getOperation(id), enabled: valid, retry: false })
   if (!valid) return <Panel><p role="alert">批次编号不正确</p></Panel>
   if (data.isPending) return <Panel><p role="status">正在读取操作草稿…</p></Panel>
   if (data.isError) return <Panel><p role="alert">{data.error.message}</p></Panel>
   if (data.data.kind === 'supplement') return <SupplementWorkspace key={id} data={data.data} />
-  return <LightDraft key={`${id}:${data.data.status}`} data={data.data} />
+  return <LightDraft key={`${userId}:${id}:${data.data.status}`} data={data.data} />
 }
 
 function LightDraft({ data }: { data: OperationData }) {
@@ -180,7 +182,7 @@ function LightDraft({ data }: { data: OperationData }) {
   const available = useFeatureVisibility()
   const navigate = useNavigate()
   const cache = useQueryClient()
-  const review = useQuery({ queryKey: ['review', id], queryFn: () => getReview(id), retry: false })
+  const review = useQuery({ queryKey: ['review', id, user?.id], queryFn: () => getReview(id), retry: false })
   const [plan, setPlan] = useState<OperationInput>(() => ({
     ...(before.project.status === 'voided' && ['restore', 'purge'].includes(kind) ? { project: true } :
       ['void', 'restore', 'purge'].includes(kind) ? { product_ids: entry?.productId ? [entry.productId] : [], file_ids: entry?.fileId ? [entry.fileId] : [] } : {}),
@@ -189,8 +191,18 @@ function LightDraft({ data }: { data: OperationData }) {
   const [preview, setPreview] = useState<OperationData | null>(null)
   const [description, setDescription] = useState('')
   const [code, setCode] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [working, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const submission = useSubmission(id, true, receipt => {
+    void cache.invalidateQueries({ queryKey: ['review', id] })
+    if (receipt.status === 'succeeded' && editable) {
+      for (const queryKey of [['batches'], ['batch', id], ['project-operations', data.project_id], ['operation', id], ['todos']]) {
+        void cache.invalidateQueries({ queryKey })
+      }
+      navigate(`/batches/${id}`)
+    }
+  })
+  const busy = working || submission.sending || submission.processing
   const [showPath, setShowPath] = useState(kind === 'move' && !plan.company_id)
   const hasAction = operationFeatures(kind, user?.roles.includes('final_reviewer')).some(key => available(key))
   const blockedDraft = draftFeatures(kind, plan).some(key => !available(key)) ||
@@ -207,15 +219,12 @@ function LightDraft({ data }: { data: OperationData }) {
   }
   const save = async () => {
     const draft = await updateOperation(id, plan)
-    cache.setQueryData(['operation', id], draft)
+    cache.setQueryData(['operation', id, user?.id], draft)
     setPreview(await previewOperation(id))
   }
   const submit = async () => {
     if (!preview) return
-    const result = await submitOperation(id, { ...preview.params, ...(deleting ? { confirm: code.trim() } : {}) }, description)
-    cache.setQueryData(['review', id], result)
-    await Promise.all([['batches'], ['batch', id], ['project-operations', data.project_id], ['operation', id], ['todos']].map(queryKey => cache.invalidateQueries({ queryKey })))
-    navigate(`/batches/${id}`)
+    await submission.submit({ params: { ...preview.params, ...(deleting ? { confirm: code.trim() } : {}) }, note: description })
   }
   const ready = kind === 'archive_repair' ? true : kind === 'move' ? !!plan.company_id && !!plan.reason?.trim() : kind === 'rename' ? !!plan.project_name?.trim() || !!plan.products?.length
     : kind === 'retag' ? !!plan.products?.length : !!plan.reason?.trim() && !!(plan.project || plan.product_ids?.length || plan.file_ids?.length)
@@ -230,6 +239,7 @@ function LightDraft({ data }: { data: OperationData }) {
           navigate(`/batches/${id}`)
         }} />}
       </div>
+      <SubmissionStatus state={submission} />
       {!!review.data?.history?.length && <RoundHistory history={review.data.history} />}
       {editable && (!hasAction || blockedDraft || !submitEnabled) && <UnderConstruction>仍可查看草稿与历史记录</UnderConstruction>}
       {editable && hasAction && <fieldset disabled={busy} className="min-w-0 space-y-4">
@@ -250,14 +260,14 @@ function LightDraft({ data }: { data: OperationData }) {
     </div></Panel>
     {(preview || !editable && (data.after || data.purge)) && <OperationDiff operation={preview ?? data} />}
     {editable && !blockedDraft && submitEnabled && preview && <Panel><div className="space-y-3">
-      <label className="block text-sm">给审核的备注<textarea rows={2} className="field mt-1" maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} /></label>
+      <label className="block text-sm">给审核的备注<textarea disabled={busy} rows={2} className="field mt-1" maxLength={2000} value={description} onChange={event => setDescription(event.target.value)} /></label>
       {deleting && preview.purge && (preview.purge.eligible
         ? <label className="block text-sm">输入编号 <strong>{preview.purge.confirm_label}</strong> 确认提交
-          <input className="field mt-1 max-w-sm" value={code} onChange={event => setCode(event.target.value)} autoComplete="off" /></label>
+          <input className="field mt-1 max-w-sm" value={code} disabled={busy} onChange={event => setCode(event.target.value)} autoComplete="off" /></label>
         : <p className="text-sm text-amber-900">{preview.purge.earliest_allowed
           ? `冷静期尚未结束。最早可申请时间为 ${new Date(preview.purge.earliest_allowed).toLocaleString('zh-CN')}。` : '当前范围无法申请物理删除。'}</p>)}
-      <Button disabled={busy || deleting && (!preview.purge?.eligible || code.trim() !== preview.purge.confirm_label)}
-        onClick={() => void run(submit)}>提交初审</Button>
+      <Button disabled={busy || submission.loading || !!submission.error || submission.receipt?.status === 'succeeded' || deleting && (!preview.purge?.eligible || code.trim() !== preview.purge.confirm_label)}
+        onClick={() => void run(submit)}>{submission.sending ? '正在发送…' : submission.processing ? '送审处理中' : submission.retryable ? '重新提交初审' : '提交初审'}</Button>
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
     </div></Panel>}
   </div>

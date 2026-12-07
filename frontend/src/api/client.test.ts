@@ -20,3 +20,16 @@ it('网络错误提供中文提示，不泄露上游错误', async () => {
   vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('原始异常')))
   await expect(request('/api/auth/me')).rejects.toThrow('无法连接工作台')
 })
+
+it.each([1, 2])('旧会话的 401 晚于重新登录时保留账号 %i', async nextId => {
+  useAuthStore.getState().setUser(user)
+  let finish!: (value: Response) => void
+  vi.stubGlobal('fetch', () => new Promise<Response>(resolve => { finish = resolve }))
+  const pending = request('/api/batches/1/submission')
+  useAuthStore.getState().clear()
+  useAuthStore.getState().setUser({ ...user, id: nextId })
+  finish(new Response(JSON.stringify({ code: 'session_expired', message: '旧会话已过期' }), { status: 401 }))
+  await expect(pending).rejects.toThrow('旧会话已过期')
+  expect(useAuthStore.getState().user?.id).toBe(nextId)
+  expect(useAuthStore.getState().notice).toBe('')
+})

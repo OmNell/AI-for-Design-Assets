@@ -6,6 +6,7 @@ export interface ProductTag { confirmation_status?: "pending" | "confirmed_value
 export interface BatchProduct { id: number; batch_file_id: number; kind: 'set' | 'item'; display_name: string; ai_status: string; ai_error: string | null; visual_ai_succeeded?: boolean; tags: Record<string, ProductTag>; free_text: string; flags: string[]; relation_items: { batch_product_id: number; source: string }[]; relation_confirmed: boolean }
 export interface AiProgress { items_total: number; items_done: number; sets_total: number; sets_done: number; failed: number }
 export interface Batch {
+  ai_run?: string | null
   display_status?: string | null
   asset_status?: string | null
   id: number; kind?: OperationKind | 'ingest'; project_id?: number | null; batch_no: string; folder_name: string; original_folder_name: string; project_code: string; status: string; queued: boolean; won: boolean; terminated_at?: string | null; termination_reason?: string | null; updated_at: string; files: UploadFile[]; directories: string[]; chunk_bytes: number; parallel_files: number; upload_token: string | null; differences: Record<string, string[]> | null; owner_id?: number; uploader_id?: number; recommended_path?: string | null; pause_reason?: string | null; ai_progress?: AiProgress; products?: BatchProduct[]; tag_labels?: Record<string, string> }
@@ -13,7 +14,10 @@ export interface Precheck { company_id?: number | null; won_path?: string | null
 export interface SelectionBody { folder_name: string; files: ManifestEntry[] }
 const headers = (token?: string | null): Record<string, string> => token ? { 'X-Upload-Token': token } : {}
 export const checkUpload = (body: SelectionBody, resumeId?: number | null): Promise<Precheck> => request(`/api/batches/precheck${resumeId ? `?resume_id=${resumeId}` : ''}`, { method: 'POST', body: JSON.stringify(body) })
-export const createBatch = (body: SelectionBody & { won: boolean; company_id?: number | null; historical_year?: number; acks: string[] }): Promise<Batch> => request('/api/batches', { method: 'POST', body: JSON.stringify({ ...body, kind: 'ingest' }) })
+export interface CreateBatchBody extends SelectionBody { won: boolean; company_id?: number | null; historical_year?: number; acks: string[] }
+export const createBatch = (body: CreateBatchBody, intentKey?: string): Promise<Batch> => request('/api/batches', {
+  method: 'POST', signal: intentKey ? AbortSignal.timeout(15000) : undefined, headers: intentKey ? { 'Idempotency-Key': intentKey } : undefined, body: JSON.stringify({ ...body, kind: 'ingest' }),
+})
 export const getBatches = (): Promise<Batch[]> => request('/api/batches')
 export interface BatchSummary {
   id: number; kind: OperationKind | 'ingest'; batch_no: string; folder_name: string; updated_at: string
@@ -28,7 +32,9 @@ export const completeFile = (id: number, file: number, token: string): Promise<B
 export const pauseBatch = (id: number, token?: string | null, keepalive = false): Promise<Batch> => request(`/api/batches/${id}/pause`, { method: 'POST', headers: headers(token), keepalive })
 export const terminateBatch = (id: number, reason: string): Promise<Batch> => request(`/api/batches/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason, confirmed: true }) })
 export const confirmBatch = (id: number): Promise<Batch> => request(`/api/batches/${id}/confirm`, { method: 'POST' })
-export const retryAi = (id: number): Promise<Batch> => request(`/api/batches/${id}/retry-ai`, { method: 'POST' })
+export const retryAi = (id: number, expectedRun: string | null): Promise<Batch> => request(`/api/batches/${id}/retry-ai`, {
+  method: 'POST', body: JSON.stringify({ expected_run: expectedRun }),
+})
 
 export type DescriptionState = 'missing' | 'ready' | 'reconfirm'
 export interface PreDescriptionProduct {
@@ -38,6 +44,7 @@ export interface PreDescriptionProduct {
   visual_ai_succeeded: boolean; ai_in_progress: boolean
 }
 export interface PreDescriptionData {
+  ai_run?: string | null
   batch_id: number; status: string; kind: string; folder_name: string; editable: boolean; products: PreDescriptionProduct[]
 }
 export interface PreDescriptionInput { description: string; version: number; fingerprint: string | null }

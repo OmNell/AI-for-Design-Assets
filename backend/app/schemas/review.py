@@ -178,6 +178,22 @@ class SubmitRequest(BaseModel):
     note: str = ""
 
 
+class SubmissionRequest(SubmitRequest):
+    params: dict[str, object] | None = None
+
+
+class SubmissionReceipt(BaseModel):
+    id: int
+    batch_id: int
+    round: int
+    status: Literal["queued", "running", "succeeded", "failed", "interrupted"]
+    requests: int
+    files_total: int
+    files_checked: int
+    message: str
+    error_code: str | None = None
+
+
 class OwnerRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     user_id: int = Field(gt=0)

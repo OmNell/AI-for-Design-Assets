@@ -16,7 +16,7 @@ const linkClass = 'text-sm text-blue-700 underline underline-offset-4'
 const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区清理', errors: '异常任务', logs: '操作日志', search: '搜索日志', settings: '系统参数', tools: '维护工具' }
 const kindNames: Record<string, string> = { moved: '违规移动', modified: '内容变化', unregistered: '未登记', missing: '文件丢失',
   archive_broken: '档案异常', inspection: '巡检', backup: '备份', catalog_thumb: '缩略图重建',
-  embed_index: '向量候选索引', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图' }
+  embed_index: '向量候选索引', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图', review_submit: '提交审核核验' }
 const time = (value: string | null, timeZone?: string) => value ?
   new Date(value.endsWith('Z') || /[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z').toLocaleString('zh-CN', { timeZone }) : '—'
 const message = (reason: unknown) => reason instanceof Error ? reason.message : '操作失败，请稍后重试'
@@ -215,7 +215,7 @@ function Logs({ search }: { search: boolean }) {
   const searches = useQuery({ queryKey: ['maintenance', 'search-logs', parameters.toString()], queryFn: () => getSearchLogs(parameters.toString()), enabled: search })
   const state = search ? searches : ops
   const fields: Array<[string, string, string]> = [['since', '开始时间', 'datetime-local'], ['until', '结束时间', 'datetime-local'], ['user_id', '操作人 ID', 'number']]
-  if (!search) fields.push(['action', '动作', 'text'], ['object_type', '对象类型', 'text'], ['object_id', '对象 ID', 'text'], ['result', '结果', 'text'])
+  if (!search) fields.push(['submission_id', '送审单号', 'number'], ['action', '动作', 'text'], ['object_type', '对象类型', 'text'], ['object_id', '对象 ID', 'text'], ['result', '结果', 'text'])
   const submit = (event: FormEvent) => {
     event.preventDefault()
     setFilters(Object.fromEntries(Object.entries(values).filter(([, value]) => value).map(([key, value]) =>
@@ -224,7 +224,7 @@ function Logs({ search }: { search: boolean }) {
   }
   return <div className="space-y-4">
     <form onSubmit={submit} className="grid grid-cols-2 items-end gap-3 2xl:grid-cols-4">{fields.map(([key, label, type]) =>
-      <label className="text-sm" key={key}>{label}<input className="field mt-1" type={type} value={values[key] ?? ''} onChange={event => setValues({ ...values, [key]: event.target.value })} /></label>)}
+      <label className="text-sm" key={key}>{label}<input className="field mt-1" type={type} min={key === 'submission_id' ? 1 : undefined} value={values[key] ?? ''} onChange={event => setValues({ ...values, [key]: event.target.value })} /></label>)}
       {search && <label className="text-sm"><input type="checkbox" checked={values.unclicked === 'true'} onChange={event => setValues({ ...values, unclicked: event.target.checked ? 'true' : '' })} /> 只看无点击记录</label>}
       <div className="flex items-center gap-3"><Button type="submit">查询</Button>{available(search ? 'ops.searchlog_export' : 'ops.oplog_export', false) && <a className={linkClass} href={exportLogs(search, parameters.toString())}>{search ? '导出无点击查询' : '导出 CSV'}</a>}</div>
     </form>
@@ -233,9 +233,14 @@ function Logs({ search }: { search: boolean }) {
       {search ? <Table columns={['查询时间', '账号', '查询', '检索模式', '结果／点击', '耗时', '降级提示']}>{searches.data?.items.map(row => <tr key={row.id}>
         <td>{time(row.ts)}</td><td>{row.username ?? row.user_id}</td><td>{row.query}</td><td>{searchModeLabels[row.mode]}</td><td>{row.result_count}／{row.clicks}</td>
         <td>{row.duration_ms} ms</td><td>{row.warnings.join('、') || '—'}</td></tr>)}</Table>
-        : <Table columns={['操作时间', '账号／角色', '动作', '对象', '结果／来源', '详情']}>{ops.data?.items.map(row => <tr key={row.id}>
+        : <Table columns={['操作时间', '账号／角色', '动作', '对象', '回执', '结果／来源', '详情']}>{ops.data?.items.map(row => <tr key={row.id}>
           <td>{time(row.ts)}</td><td>{row.username ?? row.user_id ?? '系统'}／{row.role}</td><td>{row.action}</td>
-          <td>{row.object_type} #{row.object_id ?? '—'}</td><td>{row.result}／{row.client_host}</td>
+          <td>{row.object_type} #{row.object_id ?? '—'}</td>
+          <td>{row.submission_id ? <button type="button" className="rounded border border-blue-200 px-2 py-1 text-blue-800" onClick={() => {
+            const next = { submission_id: String(row.submission_id) }
+            setValues(next); setFilters(next); setPage(1)
+          }}>送审单 #{row.submission_id}</button> : row.request_receipt_id ? `请求回执 #${row.request_receipt_id}` : '—'}</td>
+          <td>{row.result}／{row.client_host}{row.result_message && <p className="mt-1 break-words text-sm text-slate-700">{row.result_message}</p>}</td>
           <td><details><summary>查看</summary><pre className="max-w-sm whitespace-pre-wrap break-all text-xs">{JSON.stringify({ 变更前: row.before, 变更后: row.after }, null, 2)}</pre></details></td></tr>)}</Table>}
       <p className="mt-2 text-sm">共 {state.data?.total ?? 0} 条</p>
       <Pager page={page} setPage={setPage} more={page * 50 < (state.data?.total ?? 0)} />
@@ -269,7 +274,7 @@ function Errors() {
             generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,
           })}>{row.retry === 'formal_vector' ? '重试此商品向量' : '重试此索引代次'}</Button>}
         {row.retry === 'candidate' && <Link className={linkClass} to="/settings">检查候选索引</Link>}
-        {row.retry === 'actor' && row.batch_id && <Link className={linkClass} to={`/batches/${row.batch_id}`}>由原操作人继续</Link>}
+        {row.retry === 'actor' && row.batch_id && <Link className={linkClass} to={`/batches/${row.batch_id}`}>{row.kind === 'review_submit' ? '查看原批次送审回执' : '由原操作人继续'}</Link>}
         {row.kind === 'archive_broken' && <Link className={linkClass} to="/archive/repairs">修复申请列表</Link>}</td>
     </tr>)}</Table>{errors.data?.total === 0 && <Quiet>暂无待处理异常。</Quiet>}
     {retry.error && <p role="alert" className="text-red-800">{message(retry.error)}</p>}

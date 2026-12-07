@@ -3,7 +3,7 @@ import { Button, Panel } from '../components/ui'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { appendProduct, bulkUpdate, changeOwner, getReview, patchProduct, removeProduct, retryProductAi, setRelations, submitReview,
+import { appendProduct, bulkUpdate, changeOwner, getReview, patchProduct, removeProduct, retryProductAi, setRelations,
   type DraftValue, type Pending, type ProductPatch, type ProductUpdate, type ReviewData, type ReviewProduct } from '../api/review'
 import { getOperation, updateOperation, type OperationInput } from '../api/operations'
 import { SupplementReviewPanel } from '../components/ops/SupplementWorkspace'
@@ -12,6 +12,7 @@ import { clearDraft, draftKey, draftValues, readDraft, recoveryFields, sendDraft
 import { DraftSaver, type SaveStatus } from '../lib/draftSaver'
 import { formatBytes, splitTerms } from '../lib/terms'
 import { useAuthStore } from '../stores/auth'
+import { SubmissionStatus, useSubmission } from '../components/review/SubmissionStatus'
 import { ProductList, RoundHistory } from '../components/review/ProductList'
 import { TerminateBatchButton } from '../components/TerminateBatchButton'
 import { Thumb } from '../components/review/Thumb'
@@ -79,7 +80,7 @@ function ReviewWorkspace({ id }: { id: number }) {
   const valid = Number.isInteger(id) && id > 0
   const user = useAuthStore(state => state.user)
   const client = useQueryClient()
-  const key = useMemo(() => ['review', id], [id])
+  const key = useMemo(() => ['review', id, user?.id], [id, user?.id])
   const [save, setSave] = useState<{ state: SaveStatus; message?: string }>({ state: 'saved' })
   const [supplementDirty, setSupplementDirty] = useState(false)
   const [compareOriginal, setCompareOriginal] = useState(false)
@@ -88,7 +89,7 @@ function ReviewWorkspace({ id }: { id: number }) {
   const [drafts, setDrafts] = useState<Record<number, number[]>>({})
   const [sideBySide, setSideBySide] = useState(false)
   const [modal, setModal] = useState<Modal>(null)
-  const [busy, setBusy] = useState(false)
+  const [working, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [note, setNote] = useState(() => { try { return localStorage.getItem(`review-note-${user?.id}-${id}`) ?? '' } catch { return '' } })
   // 每次服务端确认一次写入就加一，用来丢弃在写入之前发出的旧查询结果。
@@ -141,8 +142,16 @@ function ReviewWorkspace({ id }: { id: number }) {
   useEffect(() => { try { if (note) localStorage.setItem(`review-note-${user?.id}-${id}`, note); else localStorage.removeItem(`review-note-${user?.id}-${id}`) } catch { /* 存储不可用时备注只保留在本页。 */ } }, [note, id, user?.id])
 
   const data = review.data
+  const submission = useSubmission(id, valid, receipt => {
+    if (receipt.status === 'succeeded') {
+      if (data?.batch.status !== '已驳回' || receipt.round > data.batch.round) setNote('')
+      for (const queryKey of [['batches'], ['batch', id], ['todos']]) void client.invalidateQueries({ queryKey })
+    }
+    void client.invalidateQueries({ queryKey: key })
+  })
+  const busy = working || submission.sending || submission.processing
   const isSupplement = data?.batch.kind === 'supplement'
-  const supplement = useQuery({ queryKey: ['operation', id], queryFn: () => getOperation(id), enabled: isSupplement, retry: false })
+  const supplement = useQuery({ queryKey: ['operation', id, user?.id], queryFn: () => getOperation(id), enabled: isSupplement, retry: false })
   const supplementData = supplement.data
   const assignments = (supplementData?.params.products ?? []) as { id: number; existing_product_id: number | null }[]
   const products = data?.products ?? []
@@ -209,7 +218,7 @@ function ReviewWorkspace({ id }: { id: number }) {
     if (!(await saver.flush())) throw new Error('还有修改没有保存成功，请先重试保存')
     const operation = await updateOperation(id, input)
     await client.cancelQueries({ queryKey: key })
-    client.setQueryData(['operation', id], operation)
+    client.setQueryData(['operation', id, user?.id], operation)
     writes.current++
     client.setQueryData(key, await getReview(id))
     setDrafts({})
@@ -269,6 +278,16 @@ function ReviewWorkspace({ id }: { id: number }) {
     }}>恢复并保存草稿</Button><Button primary={false} disabled={busy} onClick={() => {
       recoverable.forEach(({ entry }) => clearDraft(entry)); setHandledDrafts(true)
     }}>放弃草稿，使用服务器版本</Button></div></Panel>
+  const submit = async () => {
+    setError('')
+    try {
+      if (!(await saver.flush())) throw new Error('还有修改没有保存成功，请先重试保存')
+      await submission.submit({ note })
+    } catch (reason) {
+      setError(message(reason))
+      await review.refetch()
+    }
+  }
   const isUploader = user?.id === batch.uploader_id
   return <div className="space-y-4">
     {storageWarning && <p role="alert">浏览器无法保存本机草稿，请等到所有修改已保存后再离开。</p>}
@@ -284,20 +303,21 @@ function ReviewWorkspace({ id }: { id: number }) {
         <div className="min-w-0"><h1 className="truncate text-lg font-semibold">{batch.project_code} {batch.company_name} {batch.project_name}
           <span className="ml-3 text-sm font-normal text-slate-600">· {batch.recommended_path ? '推荐位置：' + batch.recommended_path : '归属待终审核定'}</span></h1>
           <p className="mt-1.5 text-xs text-slate-500">{batch.batch_no} · {batch.status} · 责任人 {batch.owner_name}
-            {ownerEnabled && ['待核对', '已驳回'].includes(batch.status) && user?.roles.includes('admin') && <button type="button" className="ml-2 text-blue-700 underline underline-offset-4" onClick={() => setModal('owner')}>更换责任人</button>}
+            {ownerEnabled && ['待核对', '已驳回'].includes(batch.status) && user?.roles.includes('admin') && <button type="button" className="ml-2 text-blue-700 underline underline-offset-4" disabled={busy} onClick={() => setModal('owner')}>更换责任人</button>}
             <Link to={`/batches/${batch.id}`} className="ml-3 text-blue-700 underline underline-offset-4">批次详情</Link></p>
-          <p data-testid="pending" className={`mt-2 text-sm ${todo.length ? 'text-amber-900' : 'text-emerald-800'}`}>{todo.length ? `待处理：${todo.join(' · ')}` : editable ? '待处理项已清零，可以提交审核。' : `第 ${batch.round} 轮 · ${batch.status}`}</p>
+          <p data-testid="pending" className={`mt-2 text-sm ${todo.length ? 'text-amber-900' : 'text-emerald-800'}`}>{submission.processing || submission.sending ? '请查看本轮送审进度。' : todo.length ? `待处理：${todo.join(' · ')}` : editable ? '待处理项已清零，可以提交审核。' : `第 ${batch.round} 轮 · ${batch.status}`}</p>
+          <SubmissionStatus state={submission} />
           {editable && (!submitEnabled || !available('review.edit')) && <UnderConstruction>仍可查看核对内容</UnderConstruction>}
           {!editable && batch.note_to_reviewer && <p className="mt-2 text-sm">给审核的备注：{batch.note_to_reviewer}</p>}
           {!editable && <p className="mt-1 text-xs text-slate-500">{['待核对', '已驳回'].includes(batch.status) ? '只有当前批次责任人可以修改，当前为只读。' : `批次状态为「${batch.status}」，当前为只读。`}</p>}
         </div>
         {editable && <div className="flex w-full max-w-80 flex-col items-end gap-2">
-          {submitEnabled && <textarea aria-label="给审核的备注" rows={2} maxLength={2000} className="field !rounded-xl !px-3 !py-2 text-sm" placeholder="给审核的备注（可不填；对存放位置有异议写在这里）" value={note} onChange={event => setNote(event.target.value)} />}
+          {submitEnabled && <textarea disabled={busy} aria-label="给审核的备注" rows={2} maxLength={2000} className="field !rounded-xl !px-3 !py-2 text-sm" placeholder="给审核的备注（可不填；对存放位置有异议写在这里）" value={note} onChange={event => setNote(event.target.value)} />}
           <div className="flex items-center gap-3">
             <span role="status" data-testid="save-status" className={`text-xs ${save.state === 'error' ? 'text-red-800' : 'text-slate-500'}`}>{saveLabels[save.state]}{save.state === 'error' && save.message ? `：${save.message}` : ''}
               {save.state === 'error' && <button type="button" className="ml-2 underline underline-offset-4" onClick={() => void saver.flush()}>重试</button>}</span>
-            {submitEnabled && <Button disabled={busy || !pending.can_submit || supplementaryTodo.length > 0 || unsavedRelations || save.state !== 'saved'} title={todo.length ? `提交前还需处理：${todo.join('、')}` : undefined}
-              onClick={() => void run(() => submitReview(id, note), () => { setNote(''); void client.invalidateQueries({ queryKey: ['batches'] }); void client.invalidateQueries({ queryKey: ['batch', id] }) })}>提交审核</Button>}</div>
+            {submitEnabled && <Button disabled={busy || submission.loading || !!submission.error || submission.receipt?.status === 'succeeded' || !pending.can_submit || supplementaryTodo.length > 0 || unsavedRelations || save.state !== 'saved'} title={todo.length ? `提交前还需处理：${todo.join('、')}` : undefined}
+              onClick={() => void submit()}>{submission.sending ? '正在发送…' : submission.processing ? '送审处理中' : submission.retryable ? '重新提交审核' : '提交审核'}</Button>}</div>
         </div>}
       </div>
       {error && !modal && <p role="alert" className="mt-2 text-sm text-red-800">{error}</p>}

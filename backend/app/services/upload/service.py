@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import json
 import re
 import secrets
 import threading
@@ -18,7 +19,7 @@ from sqlalchemy.orm import Session
 from app.db.models import Batch, BatchFile, BatchProduct, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
 from app.errors import AppError
 from app.schemas.auth import Role
-from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, UploadFileResponse
+from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, RetryAiInput, UploadFileResponse
 from app.services.admin.company_map import active_company, batch_affiliation, match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
 from app.services.features.jobs import paused_ai_feature
@@ -244,7 +245,7 @@ class UploadService:
                   and has_visual_evidence(product, file_by_id[product.batch_file_id])}
         paused = (paused_ai_feature(session, batch.id, self.auth.features.unavailable(session))
                   if batch.status == AI else None)
-        return BatchResponse(id=batch.id, batch_no=batch.batch_no, project_code=batch.project_code,
+        return BatchResponse(id=batch.id, ai_run=batch.payload.get("ai_run"), batch_no=batch.batch_no, project_code=batch.project_code,
             pause_reason=f"{FEATURES[paused].label}已暂停，批次进度已保留" if paused else None,
             folder_name=str(batch.payload["folder_name"]), original_folder_name=str(batch.payload["original_folder_name"]),
             status=batch.status, queued=bool(batch.payload.get("queued")), won=batch.won, updated_at=batch.updated_at,
@@ -294,7 +295,7 @@ class UploadService:
     @staticmethod
     def _description_view(session: Session, batch: Batch) -> PreDescriptionView:
         singles = batch.payload.get("ai_single", {})
-        return PreDescriptionView(batch_id=batch.id, status=batch.status, folder_name=batch.payload["folder_name"],
+        return PreDescriptionView(batch_id=batch.id, ai_run=batch.payload.get("ai_run"), status=batch.status, folder_name=batch.payload["folder_name"],
             kind=batch.kind, editable=descriptions.editable(batch), products=[
                 PreDescriptionProduct(id=product.id, batch_file_id=file.id, kind=product.kind,
                     display_name=product.display_name, file_name=file.rel_path.rsplit("/", 1)[-1],
@@ -357,7 +358,7 @@ class UploadService:
                 "成功", host)
             return self._description_view(session, batch)
 
-    def retry_ai(self, batch_id: int, login: LoginContext, host: str) -> BatchResponse:
+    def retry_ai(self, batch_id: int, login: LoginContext, host: str, body: RetryAiInput | None = None) -> BatchResponse:
         with self._transfer(login, host) as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             batch = session.get(Batch, batch_id)
@@ -372,6 +373,8 @@ class UploadService:
             if batch.status == "待核对" and (user.id != batch.owner_id or not set(user.roles) & {"uploader", "first_reviewer", "final_reviewer"}):
                 raise AppError("forbidden", "只有当前责任人可以重新识别核对中的批次", 403)
             self.auth.features.require(session, "ai.retry", business=True)
+            if body is not None and body.expected_run != batch.payload.get("ai_run"):
+                raise AppError("ai_run_changed", "此批次已开始新一轮识别，请查看最新进度", 409)
             self._verify_for_ai(session, batch, login, host)
             if batch.kind == "supplement" and not any(
                 is_main_image(file) and not file.removed and file.conflict != "duplicate"
@@ -455,8 +458,17 @@ class UploadService:
             raise AppError("h_code_exhausted", "该年份历史编号已用完", 409)
         return f"H{year:04d}-{number:04d}"
 
+    @staticmethod
+    def _historical_manifest_digest(body: CreateBatchRequest) -> str:
+        data = body.model_dump(mode="json", exclude={"files", "acks"})
+        data["automatic_company"] = "company_id" not in body.model_fields_set
+        data["files"] = sorted((entry.model_dump(mode="json") for entry in body.files), key=lambda entry: entry["rel_path"])
+        data["acks"] = sorted(set(body.acks))
+        encoded = json.dumps(data, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
     def create(self, body: CreateBatchRequest, login: LoginContext, host: str,
-               project_id: int | None = None) -> BatchResponse:
+               project_id: int | None = None, *, creation_key: str | None = None) -> BatchResponse:
         with self.lock:
             with self.database.session() as session:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
@@ -464,6 +476,20 @@ class UploadService:
                 self._check_login(session, login)
                 if user is None or not user.enabled or not set(user.roles) & {"uploader", "first_reviewer", "final_reviewer"}:
                     raise AppError("forbidden", "当前账号没有上传权限", 403)
+                intent = {}
+                if creation_key and project_id is None and body.folder_name.partition("_")[0] == "H":
+                    self.auth.features.require(session, "upload.historical_project", business=True)
+                    intent = {"creation_key_hash": token_hash(creation_key),
+                              "creation_manifest_hash": self._historical_manifest_digest(body)}
+                    previous = session.scalar(select(Batch).where(Batch.uploader_id == user.id,
+                        Batch.kind == "ingest", Batch.payload["creation_key_hash"].as_string() == intent["creation_key_hash"]))
+                    if previous is not None:
+                        if previous.payload["creation_manifest_hash"] != intent["creation_manifest_hash"]:
+                            raise AppError("upload_intent_changed", "本次历史项目的上传清单或选项已变化，请重新确认创建", 409)
+                        OplogService(session).write(user.id, ",".join(user.roles), "重复创建请求定位到原上传批次",
+                            "batch", str(previous.id), None, {"project_code": previous.project_code}, "成功", host)
+                        # 令牌只在首次返回。原批次继续走同账号的前缀核验和令牌轮换。
+                        return self._snapshot(session, previous)
                 project = project_for_supplement(session, project_id) if project_id is not None else None
                 if project is not None and active_batch_id(session, project.id) is not None:
                     raise AppError("project_busy", "此项目已有未完成的操作批次", 409)
@@ -499,7 +525,7 @@ class UploadService:
                 batch = Batch(batch_no=secrets.token_hex(16), project_code=code, kind="supplement" if project is not None else "ingest", status=UPLOADING,
                     project_id=project_id, owner_id=user.id, uploader_id=user.id,
                     upload_session_id=login.session_id, temp_path="", won=project.won if project is not None else body.won,
-                    payload={"folder_name": folder, "original_folder_name": body.folder_name, "queued": False,
+                    payload={**intent, "folder_name": folder, "original_folder_name": body.folder_name, "queued": False,
                              "directories": [item.rel_path for item in body.files if item.is_dir], "upload_token_hash": token_hash(token),
                              "historical_year": body.historical_year if result.project_code == "H" else None},
                     recommended_path=result.won_path if (project is not None or body.won) else result.lost_path)
@@ -811,6 +837,7 @@ class UploadService:
                 if batch.uploader_id != login.user.id:
                     raise AppError("thumb_unverified", "旧送审图须由上传人重新核实后才能重试 AI", 409)
                 batch.upload_session_id = login.session_id
+        self._check_login(session, login)
 
     def confirm(self, batch_id: int, login: LoginContext, host: str) -> BatchResponse:
         with self._transfer(login, host) as session:

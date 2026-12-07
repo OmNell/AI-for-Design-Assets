@@ -4,6 +4,7 @@ export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public detail: unknown = null) { super(message) }
 }
 export async function requestResponse(path: string, options: RequestInit = {}): Promise<Response> {
+  const sessionAtStart = useAuthStore.getState()
   let response: Response
   try { response = await fetch(path, { ...options, credentials: 'same-origin',
     headers: { ...(options.body && !(options.body instanceof FormData) ? { 'Content-Type': 'application/json' } : {}), ...options.headers } }) }
@@ -17,7 +18,9 @@ export async function requestResponse(path: string, options: RequestInit = {}): 
     const code = 'code' in body && typeof body.code === 'string' ? body.code : 'request_failed'
     const message = code === 'nas_session_expired' ? 'NAS 连接已超时，请重新登录' :
       'message' in body && typeof body.message === 'string' ? body.message : '请求未能完成，请稍后重试'
-    if (response.status === 401) useAuthStore.getState().clear(path === '/api/auth/login' ? '' : message)
+    if (response.status === 401 && useAuthStore.getState() === sessionAtStart) {
+      sessionAtStart.clear(path === '/api/auth/login' ? '' : message)
+    }
     throw new ApiError(response.status, code, code === 'feature_disabled' ? `正在建设中 · ${message}` : message, 'detail' in body ? body.detail : null)
   }
   return response

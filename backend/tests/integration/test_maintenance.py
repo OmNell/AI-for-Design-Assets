@@ -13,7 +13,8 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from app.db.models import BackupRecord, Batch, BatchFile, CatalogFile, InspectionFinding, InspectionRun, Job, Link, Oplog, PostopPlan, Product, Project
+from app.db.models import BackupRecord, Batch, BatchFile, CatalogFile, CleanupPlan, InspectionFinding, InspectionRun, Job, Link, Oplog, PostopPlan, Product, Project
+from app.errors import AppError
 from app.main import create_app
 from app.services import archive
 from app.services.archive import publication
@@ -98,6 +99,59 @@ def test_inspection_filters_china_calendar_dates_and_pages_history(maintained):
     assert [row["path"] for row in findings] == ["测试/1"]
     assert flow.call("admin", "GET", f"{base}/runs?start_date=2026-11-25&end_date=2026-11-24").status_code == 422
     assert flow.call("other", "GET", f"{base}/findings?{dates}").status_code == 403
+
+
+def test_archive_submission_reuses_receipt_while_nas_is_slow(maintained, monkeypatch):
+    from app.services.archive import repair
+
+    flow, project, settings, _ = maintained
+    paths = create_paths(settings)
+    broken = settings.paths.dev_nas_dir / paths.join(Region.FORMAL, project.current_path) / archive.PROJECT_FILE
+    broken.write_text("broken", encoding="utf-8")
+    created = flow.call("admin", "POST", f"/api/projects/{project.id}/ops/archive_repair", {"params": {}})
+    assert created.status_code == 200, created.text
+    base = f"/api/batches/{created.json()['batch_id']}"
+    entered, release = Event(), Event()
+    changes = repair.changes
+    calls = []
+
+    def delayed(fs, root, before):
+        calls.append(root)
+        entered.set()
+        assert release.wait(5)
+        return changes(fs, root, before)
+
+    monkeypatch.setattr(repair, "changes", delayed)
+    route = base + "/submission"
+    first = flow.call("admin", "POST", route, {"params": {}})
+    assert first.status_code == 202, first.text
+    try:
+        assert entered.wait(3)
+        duplicate = flow.call("admin", "POST", route, {"params": {}})
+        assert duplicate.status_code == 202, duplicate.text
+        assert duplicate.json()["id"] == first.json()["id"]
+        assert flow.call("admin", "GET", route).json()["requests"] == 2
+    finally:
+        release.set()
+    assert flow.client.app.state.jobs.wait_idle(5)
+    assert flow.call("admin", "GET", route).json()["status"] == "succeeded"
+    assert len(calls) == 1 and broken.read_text(encoding="utf-8") == "broken"
+    logs = flow.call("admin", "GET", "/api/admin/oplog?action=提交入库后操作审核").json()
+    identifier = first.json()["id"]
+    assert logs["total"] == 1 and logs["items"][0]["submission_id"] == identifier
+    # A generic request can use the same numeric receipt as a review job.
+    with flow.client.app.state.database.session() as session:
+        session.add(Oplog(role="admin", action="确认巡检发现请求", object_type="batch", object_id="1",
+                          after={"receipt_id": identifier, "message": "请求已处理"}, result="已处理", client_host="test"))
+    trace = flow.call("admin", "GET", f"/api/admin/oplog?submission_id={identifier}").json()
+    assert [row["action"] for row in trace["items"]] == ["提交入库后操作审核", "合并重复送审请求", "受理送审请求"]
+    assert all(row["submission_id"] == identifier and row["result_message"] for row in trace["items"])
+    generic = flow.call("admin", "GET", "/api/admin/oplog?action=确认巡检发现请求").json()["items"][0]
+    assert generic["request_receipt_id"] == identifier and generic["submission_id"] is None
+    exported = flow.call("admin", "GET", f"/api/admin/oplog/export?submission_id={identifier}").text
+    assert "合并重复送审请求" in exported and "确认巡检发现请求" not in exported
+    assert flow.call("other", "GET", f"/api/admin/oplog?submission_id={identifier}").status_code == 403
+    assert flow.call("admin", "GET", "/api/admin/oplog?submission_id=0").status_code == 422
 
 
 def test_readonly_drift_and_two_review_archive_repair(maintained):
@@ -307,6 +361,42 @@ def test_historical_empty_batch_can_be_previewed_and_removed(empty_batch):
     assert response.status_code == 200, response.text
     assert not root.exists() and root.parent.is_dir()
     assert all(item["label"] != root.name for item in flow.call("admin", "GET", "/api/admin/temp-cleanup").json())
+
+
+def test_cleanup_claim_precedes_slow_verification_and_rechecks_references(empty_batch, monkeypatch):
+    flow, root = empty_batch
+    app = flow.client.app
+    service = app.state.cleanup
+    login = app.state.auth.context(flow.cookies["admin"], "test")
+    plan = service.preview(service._key(root.name), login, "test")
+    entered, release = Event(), Event()
+    entries = service._entries
+
+    def delayed(*args, **kwargs):
+        entered.set()
+        assert release.wait(5)
+        return entries(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_entries", delayed)
+    with ThreadPoolExecutor() as pool:
+        running = pool.submit(service.execute, plan.id, root.name, login, "test")
+        try:
+            assert entered.wait(3)
+            with app.state.database.session() as session:
+                assert session.get(CleanupPlan, plan.id).confirmed_at is not None
+            with pytest.raises(AppError, match="已使用") as duplicate:
+                service.execute(plan.id, root.name, login, "test")
+            assert duplicate.value.code == "cleanup_stale"
+            with app.state.database.session() as session:
+                session.get(Batch, flow.bid).status = "入库异常"
+        finally:
+            release.set()
+        with pytest.raises(AppError) as stopped:
+            running.result(timeout=3)
+        assert stopped.value.code == "cleanup_active"
+    assert root.is_dir() and len(list((root / "项目").iterdir())) == 7
+    logs = flow.call("admin", "GET", "/api/admin/oplog?action=临时区清理中断").json()
+    assert logs["total"] == 1 and logs["items"][0]["after"]["deleted_directories"] == 0
 
 
 @pytest.mark.parametrize("change", ["new-file", "replace-directory"])

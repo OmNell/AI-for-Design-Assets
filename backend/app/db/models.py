@@ -55,6 +55,7 @@ class TodoAcknowledgement(Base):
 
 class Oplog(Record, Base):
     __tablename__ = "oplog"
+    __table_args__ = (Index("ix_oplog_object", "object_type", "object_id"),)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     role: Mapped[str] = mapped_column(String)
@@ -67,9 +68,16 @@ class Oplog(Record, Base):
     client_host: Mapped[str] = mapped_column(String)
 
 
+class ActiveAction(Base):
+    """仅保存在途请求。历史由只追加的操作日志保留。"""
+    __tablename__ = "active_actions"
+    receipt_id: Mapped[int] = mapped_column(ForeignKey("oplog.id"), primary_key=True)
+    scope: Mapped[str | None] = mapped_column(String, unique=True)
+
+
 class Job(Record, Base):
     __tablename__ = "jobs"
-    __table_args__ = (Index("ix_jobs_status_scheduled_at", "status", "scheduled_at"),)
+    __table_args__ = (Index("ix_jobs_status_scheduled_at", "status", "scheduled_at"), Index("ix_jobs_kind", "kind"))
     kind: Mapped[str] = mapped_column(String)
     payload: Mapped[object] = mapped_column(JSON)
     status: Mapped[str] = mapped_column(String, default="queued")

@@ -304,15 +304,46 @@ class DraftService:
             self.review._log(session, user, "更新入库后操作草稿", "batch", batch.id, before, params, host)
             return self._response(session, batch, project, user)
 
-    def submit(self, batch_id: int, body: OperationBody, login: LoginContext, host: str) -> ReviewResponse:
+    def prepare_submission_params(self, batch: Batch, params: dict) -> dict:
+        if batch.kind not in LIGHT_KINDS:
+            raise AppError("invalid_operation", "补充批次请从原核对页面提交", 422)
+        return self._parse(batch.kind, params or self._changes(batch), strict=True)
+
+    def submit(self, batch_id: int, body: OperationBody, login: LoginContext, host: str,
+               key: str | None = None) -> ReviewResponse:
+        return self.review.submissions.submit_sync(batch_id, body.note, login, host, params=body.params, key=key)
+
+    def execute_submission(self, batch_id: int, body: OperationBody, login: LoginContext, host: str,
+                           job_id: int, expected_version: str) -> None:
+        with self.auth.database.session() as session:
+            batch, project, user = self._batch(session, batch_id, login)
+            self.review.submissions.check_operation(session, batch, login, expected_version)
+            self._locked(batch, user)
+            self.auth.features.require(session, "review.submit", business=True)
+            params = self.prepare_submission_params(batch, body.params)
+            self._validate_light(session, batch, project, user, params)
+            if batch.kind == "archive_repair":
+                original = archive.from_catalog(session, project)
+                fs = self.auth.pool.get(login.session_id)
+                root = self.upload.paths.join(Region.FORMAL, project.current_path)
+                scope = repair.changes(fs, root, original)
+                if all(entry["before"] == entry["after"] for entry in scope.values()):
+                    try:
+                        if not archive.verify(session, project, fs, root):
+                            raise AppError("archive_intact", "档案完整，无需发起修复", 409)
+                    except archive.ArchiveError:
+                        pass
+
+        # NAS 检查期间允许查询回执、更新草稿或退出，冻结前使用新事务核对最新状态。
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            batch, project, user = self._batch(session, batch_id, login)
+            batch, user = self.review._readable(session, batch_id, login.user)
+            self.review.submissions.check_operation(session, batch, login, expected_version)
             self._locked(batch, user)
-            if batch.kind not in LIGHT_KINDS:
-                raise AppError("invalid_operation", "补充批次请从原核对页面提交", 422)
+            project = session.get(Project, batch.project_id)
+            if project is None or not project.current_path:
+                raise AppError("project_not_found", "正式项目不存在", 404)
             self.auth.features.require(session, "review.submit", business=True)
-            params = self._parse(batch.kind, body.params or self._changes(batch), strict=True)
             self._validate_light(session, batch, project, user, params)
             operation = self._freeze(session, project, params)
             immediate = batch.kind == "void" and params.get("immediate_delete", False)
@@ -330,21 +361,16 @@ class DraftService:
                        "review": view.model_dump(mode="json"), "evidence": {}, "confirmation_oplog_ids": [],
                        "directories": [], "preflight_acks": [], "files": [], "operation": operation}
             if batch.kind == "archive_repair":
-                fs = self.auth.pool.get(login.session_id)
-                root = self.upload.paths.join(Region.FORMAL, project.current_path)
-                scope = repair.changes(fs, root, operation["before"])
-                if all(entry["before"] == entry["after"] for entry in scope.values()):
-                    try:
-                        if not archive.verify(session, project, fs, root):
-                            raise AppError("archive_intact", "档案完整，无需发起修复", 409)
-                    except archive.ArchiveError:
-                        pass
+                if operation["before"] != original:
+                    raise AppError("review_changed", "档案核验期间项目资料已变化，请刷新后重新提交", 409)
                 operation["repair"] = scope
                 operation["after"] = {"files": scope}
             else:
                 operation["after"] = self._difference(prevalidate(session, batch, content))
             digest = self.review._digest(content)
             before = {"status": batch.status, "round": batch.round}
+            self.upload._check_login(session, login)
+            self.auth.pool.get(login.session_id)
             batch.round, batch.note_to_reviewer = view.batch.round, view.batch.note_to_reviewer
             batch.status, batch.review_snapshot_hash = SUBMITTED, digest
             batch.payload = {**{key: value for key, value in batch.payload.items() if key not in ("review_location", "claim_nonce")},
@@ -353,9 +379,9 @@ class DraftService:
             batch.first_reviewer_id = batch.final_reviewer_id = None
             session.add(ReviewSnapshot(batch_id=batch.id, round=batch.round, submitted_by=user.id, digest=digest, content=content))
             self.review._log(session, user, "提交入库后操作审核", "batch", batch.id, before,
-                {"status": SUBMITTED, "round": batch.round, "review_snapshot_hash": digest, "params": params}, host)
-            view.batch.review_snapshot_hash = digest
-            return view
+                {"status": SUBMITTED, "round": batch.round, "review_snapshot_hash": digest,
+                 "params": params, "receipt_id": job_id}, host)
+            self.review.submissions.committed(session, job_id)
 
     @staticmethod
     def _required_relations(session: Session, batch: Batch, before: archive.Manifest) -> list[int]:

@@ -23,6 +23,8 @@ from app.schemas.review import (BulkRequest, DraftValue, FolderFile, FolderGroup
                                 RelationView, ReviewBatch, ReviewField, ReviewProduct, ReviewResponse, TagValue, TagView)
 from app.services.ai.orchestrator import RELATION_FLAGS, REVIEWING, AiService, active_products
 from .history import round_history
+from .submissions import ReviewSubmissions
+from app.services.jobs import JobQueue
 from app.services.ai.field_catalog import fixed_fields, FIXED_FIELDS
 from app.services.ai import pre_descriptions as descriptions
 from app.services.ai.vision import has_visual_evidence
@@ -42,7 +44,6 @@ SUBMITTED = "待初审"
 REJECTED = "已驳回"
 VALUE_MAX = 500
 FREE_TEXT_MAX = 5000
-NOTE_MAX = 2000
 RECYCLE = "_回收区"
 RECHECK = "relation_recheck"
 KIND_DIRS = {"set": "套装", "item": "单品"}
@@ -66,9 +67,10 @@ def undo_nas_on_error() -> Iterator[ExitStack]:
 
 
 class ReviewService:
-    def __init__(self, auth: AuthService, thumbs: ThumbService, ai: AiService, catalog: CatalogService) -> None:
+    def __init__(self, auth: AuthService, thumbs: ThumbService, ai: AiService, catalog: CatalogService, jobs: JobQueue) -> None:
         self.auth, self.thumbs, self.ai, self.catalog = auth, thumbs, ai, catalog
         self.paths = create_paths(auth.config)
+        self.submissions = ReviewSubmissions(self, jobs)
         self.operation_snapshot: Callable[[Session, Batch, dict], dict] | None = None
 
     # ---- 权限与读取 ----
@@ -90,14 +92,18 @@ class ReviewService:
             raise AppError("forbidden", "无权查看该批次", 403)
         return batch, user
 
+    @staticmethod
+    def _require_owner(batch: Batch, user: User) -> None:
+        if user.id != batch.owner_id or not set(user.roles) & UPLOAD_ROLES:
+            raise AppError("forbidden", "只有当前批次责任人可以核对和送审", 403)
+
     def _writable(self, session: Session, batch_id: int, actor: User) -> tuple[Batch, User]:
         session.connection().exec_driver_sql("BEGIN IMMEDIATE")
         user = self._user(session, actor)
         batch = session.get(Batch, batch_id)
         if batch is None:
             raise AppError("batch_not_found", "批次不存在", 404)
-        if user.id != batch.owner_id or not set(user.roles) & UPLOAD_ROLES:
-            raise AppError("forbidden", "只有当前批次责任人可以核对", 403)
+        self._require_owner(batch, user)
         if batch.kind not in {"ingest", "supplement"}:
             raise AppError("invalid_operation", "请通过入库后操作页面编辑此批次", 409)
         if batch.status not in REVIEWING:
@@ -421,6 +427,7 @@ class ReviewService:
                 fs = self.auth.pool.get(login.session_id)
                 before_digest = {"fingerprint": file.fingerprint, "kind": file.fingerprint_kind}
                 UploadService._record_fingerprint(batch, file, fingerprint(fs, path, file.size))
+                UploadService._check_login(session, login)
                 self._log(session, user, "补算核对主图完整指纹", "batch_file", file.id, before_digest,
                           {"fingerprint": file.fingerprint, "kind": "full"}, host)
             before = {"ai_status": product.ai_status, "ai_error": product.ai_error}
@@ -640,23 +647,31 @@ class ReviewService:
             content["operation"] = self.operation_snapshot(session, batch, content)
         return content
 
-    def submit(self, batch_id: int, note: str, login: LoginContext, host: str) -> ReviewResponse:
-        note = note.strip()
-        if len(note) > NOTE_MAX:
-            raise AppError("value_too_long", f"备注最多 {NOTE_MAX} 字", 422)
+    def submit(self, batch_id: int, note: str, login: LoginContext, host: str,
+               key: str | None = None) -> ReviewResponse:
+        return self.submissions.submit_sync(batch_id, note, login, host, key=key)
+
+    def execute_submission(self, batch_id: int, note: str, login: LoginContext, host: str,
+                           job_id: int, expected_version: str) -> None:
         with self.auth.lock, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, login.user)
             self.auth.features.require(session, "review.submit", business=True)
             content = self._submission(session, batch, user, note)
-            digest = self._digest(content)
+            if self._digest(content) != expected_version:
+                raise AppError("review_changed", "核对内容已发生变化，请刷新后重新提交", 409)
             root = self.paths.join(Region.TEMP, batch.batch_no, self._folder(batch))
         # 大文件重读放在写事务外，期间其他设备可以工作。入库执行时还需再次校验冻结指纹。
         fs = self.auth.pool.get(login.session_id)
-        for file in content["files"]:
+        last_progress = time.monotonic()
+        for checked, file in enumerate(content["files"], start=1):
             path = safe_join(root, file["rel_path"])
             if (not fs.exists(path) or fs.stat(path).size != file["size"]
                     or fingerprint(fs, path, file["size"]) != file["fingerprint"]):
-                raise AppError("review_file_changed", "临时文件与已上传的完整指纹不一致", 409, {"file_id": file["id"]})
+                raise AppError("review_file_changed", "临时文件与已上传的完整指纹不一致", 409, {"file_id": file["id"], "rel_path": file["rel_path"]})
+            now = time.monotonic()
+            if now - last_progress >= 0.5 or checked == len(content["files"]):
+                self.submissions.progress(job_id, checked, login)
+                last_progress = now
         # 枚举待审目录，避免把清单外文件随整目录一起交给后续入库。
         children: dict[str, set[str]] = defaultdict(set)
         directories = {"", *content["directories"]}
@@ -686,21 +701,20 @@ class ReviewService:
             UploadService._check_login(session, login)
             self.auth.pool.get(login.session_id)
             self.auth.features.require(session, "review.submit", business=True)
-            if self._digest(self._submission(session, batch, user, note)) != digest:
+            if self._digest(self._submission(session, batch, user, note)) != expected_version:
                 raise AppError("review_changed", "核对内容已发生变化，请刷新后重新提交", 409)
             before = {"status": batch.status, "round": batch.round}
             view = ReviewResponse.model_validate(content["review"])
             batch.round, batch.note_to_reviewer = view.batch.round, view.batch.note_to_reviewer
-            batch.status, batch.review_snapshot_hash = SUBMITTED, digest
+            batch.status, batch.review_snapshot_hash = SUBMITTED, expected_version
             payload = {key: value for key, value in batch.payload.items() if key not in ("review_location", "claim_nonce")}
             batch.payload = {**payload, "stage_since": utcnow().isoformat()}
             batch.final_path = None
             batch.first_reviewer_id = batch.final_reviewer_id = None
-            session.add(ReviewSnapshot(batch_id=batch.id, round=batch.round, submitted_by=user.id, digest=digest, content=content))
+            session.add(ReviewSnapshot(batch_id=batch.id, round=batch.round, submitted_by=user.id, digest=expected_version, content=content))
             self._log(session, user, "提交审核", "batch", batch.id, before,
-                      {"status": SUBMITTED, "round": batch.round, "review_snapshot_hash": digest}, host)
-            view.batch.review_snapshot_hash = digest
-            return view
+                      {"status": SUBMITTED, "round": batch.round, "review_snapshot_hash": expected_version, "receipt_id": job_id}, host)
+            self.submissions.committed(session, job_id)
 
     def change_owner(self, batch_id: int, user_id: int, actor: User, host: str) -> OwnerResponse:
         with self.auth.lock, self.auth.database.session() as session:

@@ -108,13 +108,14 @@ def test_role_validation_and_missing_user(client: TestClient) -> None:
     assert client.get("/api/admin/roles").status_code == 401
 
 
-def test_expired_token_cleared_and_rejected(client: TestClient) -> None:
+def test_expired_token_rejected_without_overwriting_browser_cookie(client: TestClient) -> None:
     login(client)
     with client.app.state.database.session() as session:
         session.execute(update(UserSession).values(expires_at=utcnow() - timedelta(seconds=1)))
     response = client.get("/api/auth/me")
     assert response.status_code == 401 and response.json()["code"] == "session_expired"
-    assert COOKIE_NAME not in client.cookies
+    assert "set-cookie" not in response.headers
+    assert client.get("/api/auth/me").status_code == 401
 
 
 def test_nas_expiry_invalidates_old_tokens_even_after_new_login(client: TestClient) -> None:
@@ -125,9 +126,25 @@ def test_nas_expiry_invalidates_old_tokens_even_after_new_login(client: TestClie
     response = client.get("/api/auth/me")
     assert response.status_code == 401 and response.json()["code"] == "nas_session_expired"
     assert response.json()["message"] == "NAS 连接已超时，请重新登录"
+    login(client, "admin-demo")
+    stale = client.get("/api/auth/me", headers={"Cookie": f"{COOKIE_NAME}={old_token}"})
+    assert stale.status_code == 401 and "set-cookie" not in stale.headers
+    assert client.get("/api/auth/me").json()["username"] == "admin-demo"
+
+
+def test_delayed_nas_error_cannot_remove_another_accounts_login(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    def expired(*args: object) -> None:
+        raise NasSessionExpired("expired")
+
     login(client)
-    client.cookies.set(COOKIE_NAME, old_token, domain="testserver.local", path="/")
-    assert client.get("/api/auth/me").status_code == 401
+    previous = client.cookies[COOKIE_NAME]
+    login(client, "admin-demo")
+    with monkeypatch.context() as stale_request:
+        stale_request.setattr(client.app.state.auth, "context", expired)
+        stale = client.get("/api/auth/me", headers={"Cookie": f"{COOKIE_NAME}={previous}"})
+    assert stale.status_code == 401 and stale.json()["code"] == "nas_session_expired"
+    assert "set-cookie" not in stale.headers
+    assert client.get("/api/auth/me").json()["username"] == "admin-demo"
 
 
 def test_disabling_user_revokes_all_tokens(client: TestClient) -> None:

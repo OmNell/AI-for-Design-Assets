@@ -3,12 +3,13 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Request
 
+from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, feature_access, require_role
 from app.db.models import User
 from app.schemas.auth import Role
 from app.schemas.nas_settings import NasApply, NasBrowse, NasCandidate, NasCheck, NasNodes, NasStatus, NasTest, NasValidation
 
-router = APIRouter(prefix="/api/admin/nas")
+router = APIRouter(prefix="/api/admin/nas", route_class=ActionRoute)
 Admin = Annotated[User, Depends(require_role(Role.ADMIN))]
 
 
@@ -38,7 +39,8 @@ def validate(request: Request, actor: Admin, body: NasCandidate) -> NasValidatio
     return request.app.state.nas_settings.validate(actor, body, client_host(request))
 
 
-@router.post("/apply", response_model=NasStatus)
+@router.post("/apply", response_model=NasStatus,
+             dependencies=[track("应用存储配置", "settings")])
 def apply(request: Request, actor: Admin, body: NasApply) -> NasStatus:
     feature_access(request, "nas.config_apply")
     return request.app.state.nas_settings.apply(actor, body, client_host(request))

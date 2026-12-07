@@ -186,3 +186,25 @@ it('定时备份暂停时仍显示最近成功和下次计划时间', async () =
   expect(descriptions[1]).toContain('2026/12/1')
   expect(descriptions[1]).toContain('定时备份已暂停')
 })
+
+it('日志直接显示送审单号和失败原因，点击单号只追踪该送审单并保留导出筛选', async () => {
+  const base = { ts: '2026-12-07T01:00:00Z', username: '测试账号', role: 'admin', object_type: 'batch',
+    object_id: '2', client_host: 'test', before: null, after: null }
+  const failed = { ...base, id: 12, submission_id: 41, request_receipt_id: null, action: '送审核验失败',
+    result: '失败', result_message: '临时文件的校验值发生变化' }
+  const generic = { ...base, id: 9, request_receipt_id: 41, submission_id: null, action: '保存草稿请求',
+    result: '已处理', result_message: '请求已处理' }
+  const urls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    urls.push(url)
+    return response(url.includes('submission_id=41') ? { total: 1, items: [failed] } : { total: 2, items: [failed, generic] })
+  }))
+  mount('/admin/maintenance?tab=logs')
+  await until(() => !!button('送审单 #41'))
+  expect(container.querySelector('tbody p')!.textContent).toBe(failed.result_message)
+  expect(container.textContent).toContain('请求回执 #41')
+  act(() => button('送审单 #41')!.click())
+  await until(() => container.querySelectorAll('tbody tr').length === 1)
+  expect(urls.some(url => url.includes('submission_id=41'))).toBe(true)
+  expect(container.querySelector('a[href*="/oplog/export"]')?.getAttribute('href')).toContain('submission_id=41')
+})

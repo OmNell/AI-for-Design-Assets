@@ -35,16 +35,13 @@ def error_response(status: int, code: str, message: str, detail: object | None =
 def register_handlers(app: FastAPI) -> None:
     @app.exception_handler(AppError)
     async def application_error(request: Request, error: AppError) -> JSONResponse:
-        response = error_response(error.status_code, error.code, error.message, error.detail)
-        if error.status_code == 401:
-            response.delete_cookie("nas_workbench_session", path="/", httponly=True, samesite="lax")
-        return response
+        # A response for an earlier session may arrive after another account has signed in.
+        # Login and explicit logout own the browser cookie; authentication errors only report state.
+        return error_response(error.status_code, error.code, error.message, error.detail)
 
     @app.exception_handler(NasSessionExpired)
     async def nas_expired(request: Request, error: NasSessionExpired) -> JSONResponse:
-        response = error_response(401, "nas_session_expired", "NAS 连接已超时，请重新登录")
-        response.delete_cookie("nas_workbench_session", path="/", httponly=True, samesite="lax")
-        return response
+        return error_response(401, "nas_session_expired", "NAS 连接已超时，请重新登录")
 
     @app.exception_handler(NasPermissionDenied)
     async def nas_denied(request: Request, error: NasPermissionDenied) -> JSONResponse:

@@ -8,6 +8,7 @@ import { ReviewPage, applyPatch, mergePatch } from './ReviewPage'
 import { FeatureAvailability } from '../components/FeatureVisibility'
 import type { OperationData, OperationInput } from '../api/operations'
 import { useAuthStore } from '../stores/auth'
+import type { SubmissionReceipt } from '../api/submission'
 import type { Pending, ProductPatch, ReviewData, ReviewProduct } from '../api/review'
 
 let root: Root
@@ -29,6 +30,7 @@ const review = (products: ReviewProduct[], pending: Partial<Pending> = {}, batch
 
 /** 模拟服务端：保存 PATCH 的标签，其他写接口原样回传当前数据。 */
 function serve(state: ReviewData) {
+  let receipt: SubmissionReceipt | null = null
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit = {}) => {
     const method = options.method ?? 'GET'
     if (url.includes('/thumbs/')) return response({ code: 'thumbnail_failed', message: '', detail: { retryable: false } }, 404)
@@ -55,7 +57,13 @@ function serve(state: ReviewData) {
       state.pending = clean
       return response({ product: target, pending: state.pending })
     }
-    if (url.endsWith('/submit')) state.batch = { ...state.batch, status: '待初审', editable: false }
+    if (url.endsWith('/submission')) {
+      if (method === 'POST') {
+        state.batch = { ...state.batch, status: '待初审', editable: false }
+        receipt = { id: 7, batch_id: 1, round: 1, status: 'succeeded', requests: 1, files_checked: 2, files_total: 2, message: '', error_code: null }
+      }
+      return response(receipt)
+    }
     return response(state)
   }))
 }
@@ -88,6 +96,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.open = true } })
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.open = false } })
   localStorage.clear()
+  sessionStorage.clear()
   calls = []
   query = new QueryClient({ defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } } })
   useAuthStore.getState().setUser({ id: 1, username: 'one', display_name: null, roles: ['uploader'], enabled: true })
@@ -122,7 +131,7 @@ it.each(['待核对', '已驳回'])('替换暂停后可在%s页面改为另存�
   await until(() => !button('提交审核').disabled)
   expect(operation.params.files).toEqual([{ id: 7, choice: 'keep_both' }])
   act(() => button('提交审核').click())
-  await until(() => calls.some(call => call.url.endsWith('/submit')))
+  await until(() => calls.some(call => call.url.endsWith('/submission')))
 })
 
 it('顶部显示项目、待终审核定的归属和剩余核对项', async () => {
@@ -366,8 +375,8 @@ it('待处理清零后可填写备注并提交审核，提交后变为只读', a
   expect(host.querySelector('[data-testid="pending"]')!.textContent).toBe('待处理项已清零，可以提交审核。')
   type(host.querySelector<HTMLTextAreaElement>('[aria-label="给审核的备注"]')!, '位置有异议')
   act(() => button('提交审核').click())
-  await until(() => calls.some(call => call.url.endsWith('/submit')))
-  expect(calls.find(call => call.url.endsWith('/submit'))!.body).toEqual({ note: '位置有异议' })
+  await until(() => calls.some(call => call.url.endsWith('/submission')))
+  expect(calls.find(call => call.url.endsWith('/submission'))!.body).toEqual({ note: '位置有异议' })
   await until(() => host.textContent!.includes('批次状态为「待初审」，当前为只读。'))
   expect(button('提交审核')).toBeUndefined()
   expect(input('material').disabled).toBe(true)
@@ -464,4 +473,95 @@ it('草稿合并保留最新文字，界面预览把人工修改标成已改', (
   expect(preview.tags.material.source).toBe('ai')
   expect(preview.free_text_source).toBe('manual')
   expect(preview.flags).toEqual([])
+})
+
+it('收到回执前禁用重复提交，响应丢失或刷新后读回同一送审单，中断后可重新发起', async () => {
+  const state = review([product(1, '酒瓶')])
+  serve(state)
+  const fallback = fetch
+  const base: SubmissionReceipt = { id: 31, batch_id: 1, round: 1, status: 'running', requests: 1,
+    files_total: 9, files_checked: 3, message: '正在读取文件', error_code: null }
+  let receipt: SubmissionReceipt | null = null
+  let dropResponse!: () => void
+  const keys: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (!url.endsWith('/submission')) return fallback(url, options)
+    if (options?.method === 'POST') {
+      keys.push(new Headers(options.headers).get('Idempotency-Key')!)
+      if (keys.length === 1) {
+        receipt = { ...base }
+        await new Promise<void>(resolve => { dropResponse = resolve })
+        throw new TypeError('network disconnected')
+      }
+      state.batch = { ...state.batch, status: '待初审', editable: false }
+      receipt = { ...base, id: 32, status: 'succeeded', files_checked: 9 }
+    }
+    return response(receipt)
+  }))
+  mount()
+  await until(() => !!button('提交审核') && !button('提交审核').disabled)
+  act(() => { button('提交审核').click(); button('提交审核').click() })
+  await until(() => !!button('正在发送…'))
+  expect(button('正在发送…').disabled).toBe(true)
+  expect(keys).toHaveLength(1)
+  await act(async () => dropResponse())
+  await until(() => !!button('送审处理中'))
+  expect(host.textContent).toContain('送审单 #31')
+  expect(host.textContent).toContain('已核验 3 / 9 个文件')
+  remount()
+  await until(() => !!button('送审处理中'))
+  expect(button('送审处理中').disabled).toBe(true)
+  receipt = { ...base, status: 'interrupted', message: '服务重启，请重新提交' }
+  await until(() => !!button('重新提交审核') && !button('重新提交审核').disabled)
+  expect(host.textContent).toContain('服务重启，请重新提交')
+  act(() => button('重新提交审核').click())
+  await until(() => host.textContent!.includes('送审单 #32') && host.textContent!.includes('当前为只读'))
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).not.toBe(keys[0])
+})
+
+it('切换账号后按新账号读取送审进度与责任人权限', async () => {
+  const state = review([product(1, '酒瓶')])
+  serve(state)
+  const fallback = fetch
+  const receipt = { id: 49, batch_id: 1, round: 1, status: 'queued', requests: 2, files_total: 9, files_checked: 0, message: '', error_code: null }
+  const viewers: number[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (!url.endsWith('/submission')) return fallback(url, options)
+    viewers.push(useAuthStore.getState().user!.id)
+    return response(receipt)
+  }))
+  mount(); await until(() => !!button('送审处理中'))
+  state.batch = { ...state.batch, editable: false }
+  act(() => useAuthStore.getState().setUser({ id: 2, username: 'reviewer', display_name: null, roles: ['first_reviewer'], enabled: true }))
+  await until(() => host.textContent!.includes('只有当前批次责任人可以修改') && host.textContent!.includes('送审单 #49'))
+  expect(viewers).toContain(2)
+  expect(button('送审处理中')).toBeUndefined()
+  expect(host.textContent).toContain('已收到 2 次请求')
+})
+
+it('连接中断且尚无回执时，刷新重试相同备注沿用原请求号', async () => {
+  const state = review([product(1, '酒瓶')])
+  serve(state)
+  const fallback = fetch
+  const keys: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.endsWith('/submission') && options?.method === 'POST') {
+      keys.push(new Headers(options.headers).get('Idempotency-Key')!)
+      if (keys.length === 1) throw new TypeError('unreachable')
+    }
+    return fallback(url, options)
+  }))
+  mount()
+  await until(() => !!button('提交审核') && !button('提交审核').disabled)
+  type(host.querySelector<HTMLTextAreaElement>('[aria-label="给审核的备注"]')!, '请核对归属')
+  act(() => button('提交审核').click())
+  await until(() => !!button('重新查询送审状态'))
+  remount()
+  await until(() => !!button('提交审核') && !button('提交审核').disabled)
+  act(() => button('提交审核').click())
+  await until(() => host.textContent!.includes('已送交初审'))
+  expect(keys).toHaveLength(2)
+  expect(keys[1]).toBe(keys[0])
+  expect(keys[0]).toMatch(/^[a-f0-9]{32}$/)
 })

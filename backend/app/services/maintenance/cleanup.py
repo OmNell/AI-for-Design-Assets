@@ -140,9 +140,14 @@ class CleanupService:
                     "size": sum(row["size"] for row in files)})
             return entries
 
+    def _eligible_target(self, session: Session, target: str, batch_id: int | None) -> Batch | None:
+        batch = self._batches(session).get(target.split("/", 1)[0].casefold())
+        if (batch.id if batch else None) != batch_id or self._busy(session, target, batch):
+            raise AppError("cleanup_active", "当前状态或文件归属已变化，禁止清理", 409)
+        return batch
+
     def preview(self, key: str, login: LoginContext, host: str) -> CleanupPlan:
-        with self.auth.lock, self.auth.database.session() as session:
-            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        with self.auth.database.session() as session:
             fs = self._actor(session, login)
             candidate = next(((path, batch) for path, batch in self._targets(session, fs) if self._key(path) == key), None)
             if candidate is None:
@@ -150,9 +155,14 @@ class CleanupService:
             target, batch = candidate
             if self._busy(session, target, batch):
                 raise AppError("cleanup_active", "活动或异常待恢复批次禁止清理", 409)
+            batch_id = batch.id if batch else None
             entries = self._entries(fs, session, target, batch, digest=True)
+        with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            self._actor(session, login)
+            self._eligible_target(session, target, batch_id)
             row = CleanupPlan(user_id=login.user.id, session_id=login.session_id,
-                              batch_id=batch.id if batch else None, target=target, entries=entries)
+                              batch_id=batch_id, target=target, entries=entries)
             session.add(row)
             session.flush()
             self._log(session, login, "登记临时区清理清单", row, "成功", host)
@@ -235,48 +245,45 @@ class CleanupService:
         return AppError(code, message, status, {**asdict(result), "reason": reason})
 
     def execute(self, plan_id: int, confirmation: str, login: LoginContext, host: str) -> CleanupPlan:
-        with self.auth.lock:
+        with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            self._actor(session, login)
+            row = session.get(CleanupPlan, plan_id)
+            if row is None or (row.user_id, row.session_id) != (login.user.id, login.session_id):
+                raise AppError("cleanup_not_found", "本设备没有该清理清单", 404)
+            self.auth.features.require(session, "ops.cleanup_execute")
+            if row.confirmed_at is not None or utcnow() - timedelta(minutes=15) > row.created_at.replace(tzinfo=utcnow().tzinfo):
+                raise AppError("cleanup_stale", "清理清单已使用或过期，请重新预览", 409)
+            if confirmation != row.target:
+                raise AppError("cleanup_confirmation_required", "输入的名称与清单不一致", 422)
+            self._eligible_target(session, row.target, row.batch_id)
+            row.confirmed_at = utcnow()
+            self._log(session, login, "确认临时区清理", row, "成功", host)
+
+        actor = None
+        result = CleanupResult()
+        try:
             with self.auth.database.session() as session:
-                session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                fs = self._actor(session, login)
-                row = session.get(CleanupPlan, plan_id)
-                if row is None or (row.user_id, row.session_id) != (login.user.id, login.session_id):
-                    raise AppError("cleanup_not_found", "本设备没有该清理清单", 404)
-                self.auth.features.require(session, "ops.cleanup_execute")
-                if row.confirmed_at is not None or utcnow() - timedelta(minutes=15) > row.created_at.replace(tzinfo=utcnow().tzinfo):
-                    raise AppError("cleanup_stale", "清理清单已使用或过期，请重新预览", 409)
-                if confirmation != row.target:
-                    raise AppError("cleanup_confirmation_required", "输入的名称与清单不一致", 422)
-                batch = session.get(Batch, row.batch_id) if row.batch_id else None
-                referenced = self._batches(session).get(row.target.split("/", 1)[0].casefold())
-                if referenced != batch or self._busy(session, row.target, batch):
-                    raise AppError("cleanup_active", "当前状态或文件归属已变化，禁止清理", 409)
-                if self._entries(fs, session, row.target, batch, digest=True) != row.entries:
+                actor = self._actor(session, login)
+                batch = self._eligible_target(session, row.target, row.batch_id)
+                if self._entries(actor, session, row.target, batch, digest=True) != row.entries:
                     raise AppError("cleanup_stale", "实际文件或目录与确认清单不一致，请重新预览", 409)
-                row.confirmed_at = utcnow()
-                self._log(session, login, "确认临时区清理", row, "成功", host)
-            result = CleanupResult()
-            failure = None
-            with self.auth.database.session() as session:
+            # 物理删除前再次检查会话、功能开关和引用，删除期间阻止批次被重新占用。
+            with self.auth.lock, self.auth.database.session() as session:
                 session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-                actor = None
+                actor = self._actor(session, login)
+                self.auth.features.require(session, "ops.cleanup_execute")
+                self._eligible_target(session, row.target, row.batch_id)
+                self._remove(actor, row, result)
+                self._log(session, login, "完成临时区清理", row, "成功", host, asdict(result))
+        except Exception as error:
+            if actor is not None:
                 try:
-                    actor = self._actor(session, login)
-                    self.auth.features.require(session, "ops.cleanup_execute")
-                    batch = session.get(Batch, row.batch_id) if row.batch_id else None
-                    if self._batches(session).get(row.target.split("/", 1)[0].casefold()) != batch or self._busy(session, row.target, batch):
-                        raise AppError("cleanup_active", "清理前批次状态或文件引用已变化", 409)
-                    self._remove(actor, row, result)
-                except Exception as error:
-                    if actor is not None:
-                        try:
-                            self._inspect_remainder(actor, row, result)
-                        except NasError:
-                            pass  # 连接或权限不足时，保留未知的剩余数量。
-                    failure = self._failure(error, result)
-                    self._log(session, login, "临时区清理中断", row, "失败", host, failure.detail)
-                else:
-                    self._log(session, login, "完成临时区清理", row, "成功", host, asdict(result))
-            if failure:
-                raise failure
+                    self._inspect_remainder(actor, row, result)
+                except NasError:
+                    pass  # 连接或权限不足时，保留未知的剩余数量。
+            failure = self._failure(error, result)
+            with self.auth.database.session() as session:
+                self._log(session, login, "临时区清理中断", row, "失败", host, failure.detail)
+            raise failure from error
         return row

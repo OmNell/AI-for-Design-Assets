@@ -123,6 +123,7 @@ it('字段版本冲突保留编辑内容并展示错误', async () => {
 it('从首页进入作废批次可看到立即删除结果及当前资产状态', async () => {
   const value = { ...batch('已入库'), kind: 'void', display_status: '项目作废并物理删除完成', asset_status: '项目已物理删除' }
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/submission')) return response(null)
     if (url.endsWith('/execution')) return response({ status: '已入库', step: 9, step_name: '发布完成' })
     if (url.endsWith('/operation')) return response({})
     return response(value)
@@ -140,7 +141,7 @@ it('详情只读显示进度、字段标黄、图级标黄与套装推荐关系'
     { id: 2, batch_file_id: 2, kind: 'set', display_name: '套装', ai_status: 'done', ai_error: null, tags: {}, free_text: '套装图片', flags: [], relation_items: [{ batch_product_id: 1, source: 'ai' }], relation_confirmed: false },
     { id: 3, batch_file_id: 3, kind: 'set', display_name: '空套装', ai_status: 'done', ai_error: null, tags: {}, free_text: '', flags: ['empty_relation'], relation_items: [], relation_confirmed: false },
   ] }
-  vi.stubGlobal('fetch', vi.fn(async () => response(value)))
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => response(url.endsWith('/submission') ? null : value)))
   detail()
   await until(() => host.textContent!.includes('推荐包含的单品'))
   expect(host.textContent).toContain('位置待定')
@@ -183,10 +184,28 @@ it('整批失败可重试，随后填写原因并确认终止', async () => {
   expect(button('终止批次')).toBeUndefined()
 })
 
+it('进行中的整批识别须明确确认，并带上打开弹窗时的轮次', async () => {
+  const requests: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
+    if (url.endsWith('/retry-ai')) requests.push(JSON.parse(String(options?.body)))
+    return response({ ...batch(), ai_run: 'first' })
+  }))
+  detail()
+  await until(() => !!button('重新开始整批识别'))
+  act(() => button('重新开始整批识别').click())
+  const dialog = document.querySelector('dialog')!
+  expect(dialog.textContent).toContain('取消本轮未完成的任务')
+  expect(requests).toHaveLength(0)
+  act(() => query.setQueryData(['batch', 1], { ...batch(), ai_run: 'second' }))
+  const confirm = [...dialog.querySelectorAll('button')].find(element => element.textContent === '确认重新开始')!
+  await act(async () => confirm.click())
+  expect(requests).toEqual([{ expected_run: 'first' }])
+})
+
 it('AI 处理时轮询详情，结束后停止轮询', async () => {
   vi.useFakeTimers()
   const fetcher = vi.fn().mockResolvedValueOnce(response(batch())).mockResolvedValueOnce(response(batch('待核对')))
-  vi.stubGlobal('fetch', fetcher)
+  vi.stubGlobal('fetch', (url: string) => url.endsWith('/submission') ? Promise.resolve(response(null)) : fetcher())
   try {
     detail()
     await act(async () => { await vi.advanceTimersByTimeAsync(20) })

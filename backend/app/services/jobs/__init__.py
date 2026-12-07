@@ -366,6 +366,8 @@ class JobQueue:
                 self.features.require(session, "ops.job_retry", *origin, *job_features(session, job))
             if job.status != "failed":
                 raise AppError("job_not_failed", "只有失败任务可以重试", 409)
+            if job.kind == "review_submit":
+                raise AppError("submission_retry_by_owner", "请由批次责任人在核对页重新发起送审", 409)
             if job.kind in ("ingest", "postop", "catalog_thumb"):
                 raise AppError("ingest_resume_required", "入库须由本轮终审本人从批次继续", 409)
             if job.kind in ("inspection", "backup"):

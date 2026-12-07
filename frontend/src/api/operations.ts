@@ -99,7 +99,6 @@ export const createSupplement = (project: number, content: SelectionBody & { won
 export const getOperation = (id: number): Promise<OperationData> => request(base(id))
 export const updateOperation = (id: number, content: OperationInput): Promise<OperationData> => request(base(id), json('PUT', { params: content }))
 export const previewOperation = (id: number): Promise<OperationData> => request(`${base(id)}/preview`)
-export const submitOperation = (id: number, params: OperationInput, note: string): Promise<ReviewData> => request(`${base(id)}/submit`, json('POST', { params, note }))
 export const getExecution = (id: number): Promise<OperationExecution> => request(`/api/operations/${id}/execution`)
 export const executeOperation = (id: number, confirm_code?: string): Promise<OperationExecution> =>
   request(`/api/operations/${id}/execute`, json('POST', { confirm_code }))

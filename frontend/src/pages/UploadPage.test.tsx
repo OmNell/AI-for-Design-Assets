@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useAuthStore } from '../stores/auth'
 import { UploadPage } from './UploadPage'
 
 const project = 'P2026-0001_企业_项目'
@@ -26,6 +27,8 @@ afterEach(() => {
   act(() => root.unmount())
   query.clear()
   host.remove()
+  sessionStorage.clear()
+  useAuthStore.getState().clear()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -83,7 +86,7 @@ async function selectUploadDirectory(won = true, name = project) {
       yield {
         kind: 'directory', name: '单品',
         async *values() {
-          yield { kind: 'file', name: '主图.jpg', getFile: async () => new File(['图片'], '主图.jpg') }
+          yield { kind: 'file', name: '主图.jpg', getFile: async () => new File(['图片'], '主图.jpg', { lastModified: 1700000000000 }) }
         },
       }
     },
@@ -237,4 +240,65 @@ it.each([
   expect(body.folder_name).toBe(folder)
   if (mode === '暂不指定') expect(body).not.toHaveProperty('company_id')
   else expect(body.company_id).toBe(expected)
+})
+
+it('历史编号建批回执丢失后刷新重试找回原批次，核对续传差异后才开始传输', async () => {
+  useAuthStore.getState().setUser({ id: 1, username: 'tester', display_name: null, roles: ['uploader'], enabled: true })
+  const folder = 'H_企业_旧设计'
+  const record = { id: 41, batch_no: 'B41', status: '上传中断', project_code: 'H2018-0001',
+    folder_name: 'H2018-0001_企业_旧设计', won: true, queued: false, upload_token: null, files: [], directories: [] }
+  const keys: string[] = []
+  const resumed: Array<{ accept_changes: boolean; confirmed_differences?: unknown; prefixes: unknown }> = []
+  const diffs = { changed: ['单品/主图.jpg'], added: [], missing: [], directories: [] }
+  vi.stubGlobal('fetch', vi.fn(async (path: string, options: RequestInit) => {
+    if (path === '/api/batches/precheck') return Response.json({ ...precheck, project_code: 'H', code_status: 'need_h_code' })
+    if (path === '/api/batches') {
+      keys.push(new Headers(options.headers).get('Idempotency-Key')!)
+      if (keys.length === 1) throw new TypeError('lost')
+      return Response.json(keys.length === 2 ? record : { ...record, id: 42, status: '待初审' })
+    }
+    if (path === '/api/batches/41') return Response.json(record)
+    if (path === '/api/batches/41/resume') {
+      const body = JSON.parse(String(options.body))
+      resumed.push(body)
+      return Response.json(body.accept_changes ? { ...record, status: '已暂存' } : { ...record, differences: diffs })
+    }
+    throw new Error('未预期的接口')
+  }))
+  async function until(check: () => boolean) {
+    for (let i = 0; i < 100; i++) {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 5)) })
+      if (check()) return
+    }
+    throw new Error('历史项目没有到达预期状态')
+  }
+  async function confirm() {
+    await selectUploadDirectory(true, folder)
+    const input = host.querySelector<HTMLInputElement>('input[type="number"]')!
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '2018')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => button('开始上传')!.click())
+    await act(async () => document.querySelector<HTMLButtonElement>('dialog[open] button')!.click())
+  }
+  await confirm()
+  await until(() => document.querySelector('dialog[open]')?.textContent?.includes('尚未收到历史项目的建批回执') === true)
+  act(() => root.unmount()); root = createRoot(host)
+  await confirm()
+  await until(() => !!button('确认差异，变化文件重新上传'))
+  expect(keys).toHaveLength(2)
+  expect(keys[0]).toMatch(/^[0-9a-f]{32}$/)
+  expect(keys[1]).toBe(keys[0])
+  expect(resumed).toHaveLength(1)
+  expect(resumed[0]).toMatchObject({ accept_changes: false, prefixes: {} })
+  await act(async () => button('确认差异，变化文件重新上传')!.click())
+  await until(() => host.textContent!.includes('已到达临时区'))
+  expect(resumed[1]).toMatchObject({ accept_changes: true, confirmed_differences: diffs })
+  expect(keys).toHaveLength(2)
+  act(() => root.unmount()); root = createRoot(host)
+  await confirm()
+  await until(() => keys.length === 3)
+  expect(keys[2]).not.toBe(keys[0])
+  expect(resumed).toHaveLength(2)
 })

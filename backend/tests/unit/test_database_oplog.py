@@ -10,8 +10,10 @@ from app.services.oplog import OplogService
 
 
 def test_schema_and_sqlite_pragmas(database: Database) -> None:
-    assert set(inspect(database.engine).get_table_names()) == {"users", "sessions", "settings", "oplog", "jobs", "projects", "batches", "batch_files", "preflight_acks", "alembic_version", "tag_fields", "batch_products", "company_industry_map", "ai_calls", "ai_alerts", "h_code_sequences", "review_snapshots", "industries", "review_rounds", "review_pins", "files", "products", "product_tags", "product_relations", "history_versions", "links", "ingest_plans", "product_embeddings", "inspection_findings", "access_logs", "query_cache", "search_logs", "search_clicks", "embedding_indexes", "postop_plans", "product_embedding_history", "expected_deletions", "inspection_runs", "backup_records", "cleanup_plans", "todo_acknowledgements"}
+    assert set(inspect(database.engine).get_table_names()) == {"users", "sessions", "settings", "oplog", "jobs", "projects", "batches", "batch_files", "preflight_acks", "alembic_version", "tag_fields", "batch_products", "company_industry_map", "ai_calls", "ai_alerts", "h_code_sequences", "review_snapshots", "industries", "review_rounds", "review_pins", "files", "products", "product_tags", "product_relations", "history_versions", "links", "ingest_plans", "product_embeddings", "inspection_findings", "access_logs", "query_cache", "search_logs", "search_clicks", "embedding_indexes", "postop_plans", "product_embedding_history", "expected_deletions", "inspection_runs", "backup_records", "cleanup_plans", "todo_acknowledgements", "active_actions"}
     with database.engine.connect() as connection:
+        assert [row.name for row in connection.exec_driver_sql("PRAGMA index_info(ix_jobs_kind)")] == ["kind"]
+        assert [row.name for row in connection.exec_driver_sql("PRAGMA index_info(ix_oplog_object)")] == ["object_type", "object_id"]
         assert connection.scalar(text("PRAGMA journal_mode")) == "wal"
         assert connection.scalar(text("PRAGMA busy_timeout")) == 5000
         assert connection.scalar(text("PRAGMA foreign_keys")) == 1

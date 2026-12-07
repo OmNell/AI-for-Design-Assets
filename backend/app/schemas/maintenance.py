@@ -118,6 +118,10 @@ class LogFilter(BaseModel):
     limit: int = Field(default=50, ge=1, le=200)
 
 
+class OperationLogFilter(LogFilter):
+    submission_id: int | None = Field(default=None, ge=1, le=2**63 - 1)
+
+
 class LogView(RecordView):
     ts: datetime
     user_id: int | None
@@ -130,6 +134,9 @@ class LogView(RecordView):
     after: object | None
     result: str
     client_host: str
+    submission_id: int | None = None
+    request_receipt_id: int | None = None
+    result_message: str | None = None
 
 
 class SearchLogView(RecordView):

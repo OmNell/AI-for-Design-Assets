@@ -139,8 +139,9 @@ def test_active_upload_survives_expiry_but_logout_requires_resume(upload_client:
     if termination == "expire":
         with client.app.state.database.session() as session:
             session.execute(update(UserSession).values(expires_at=utcnow() - timedelta(hours=1)))
-        assert client.get('/api/auth/me').status_code == 401
-        assert COOKIE_NAME not in client.cookies
+        expired = client.get('/api/auth/me')
+        assert expired.status_code == 401 and "set-cookie" not in expired.headers
+        client.cookies.delete(COOKIE_NAME)  # Browser expires its own cookie at Max-Age.
         client.app.state.upload.expire_idle()
         assert client.get('/api/batches').status_code == 401
         assert client.get(f'/api/batches/{batch["id"]}/upload-state', headers=headers(batch)).status_code == 401
@@ -582,3 +583,33 @@ def test_resume_changed_bytes_require_restart(upload_client: TestClient, finishe
         expected += b"2222"
     assert finish(client, resumed).json()["files"][0]["fingerprint"] == hashlib.sha256(expected).hexdigest()
     assert file_path(client, batch).read_bytes() == expected
+
+
+def test_historical_create_replay_preserves_number_and_requires_proven_resume(upload_client: TestClient) -> None:
+    client = upload_client
+    payload = {**body("H_企业_历史"), "historical_year": 2025}
+    same = {"Idempotency-Key": "a-single-create-intent"}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        attempts = list(pool.map(lambda _: client.post("/api/batches", json=payload, headers=same), range(2)))
+    assert all(response.status_code == 200 for response in attempts)
+    created, replayed = sorted((response.json() for response in attempts), key=lambda batch: batch["upload_token"] is None)
+    assert created["id"] == replayed["id"] and created["project_code"] == "H2025-0001"
+    assert created["upload_token"] and replayed["upload_token"] is None
+    assert chunk(client, created, 0, b"abcd").status_code == 200
+
+    replay = client.post("/api/batches", json={**payload, "files": list(reversed(payload["files"]))}, headers=same)
+    assert replay.json()["upload_token"] is None and replay.json()["files"][0]["bytes_received"] == 4
+    assert client.post("/api/batches", json={**payload, "won": False}, headers=same).json()["code"] == "upload_intent_changed"
+    resume_path = f'/api/batches/{created["id"]}/resume'
+    different = client.post(resume_path, json={**payload, **prefix(b"xxxx")}).json()
+    assert different["upload_token"] is None and different["differences"]["changed"]
+    resumed = client.post(resume_path, json={**payload, **prefix(b"abcd")}).json()
+    assert resumed["id"] == created["id"] and resumed["upload_token"] and resumed["upload_token"] != created["upload_token"]
+    with client.app.state.database.session() as session:
+        stored = session.get(Batch, created["id"]).payload
+        assert all(secret not in str(stored) for secret in (same["Idempotency-Key"], created["upload_token"], resumed["upload_token"]))
+    second = client.post("/api/batches", json=payload, headers={"Idempotency-Key": "new-intent"}).json()
+    assert second["project_code"] == "H2025-0002"
+    assert client.post("/api/auth/login", json={"username": "two", "password": "fake"}).status_code == 200
+    independent = client.post("/api/batches", json=payload, headers=same).json()
+    assert independent["project_code"] == "H2025-0003"

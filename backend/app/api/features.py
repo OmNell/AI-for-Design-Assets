@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StringConstraints
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, require_login_context
 from app.db.models import BackupRecord, Oplog, Setting
 from app import __version__
@@ -17,7 +18,7 @@ from app.services.features.impact import BACKUP_TASK_KEYS, backup_task_scope, de
 from app.services.features.registry import FEATURES
 from app.services.maintenance.settings import PUBLICATION_BACKUP_PENDING
 
-router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", route_class=ActionRoute)
 Login = Annotated[LoginContext, Depends(require_login_context)]
 
 
@@ -146,7 +147,8 @@ def preview(body: ProposedChanges, request: Request, login: Login) -> list[Previ
         return result
 
 
-@router.patch("/admin/feature-flags", response_model=FeatureSettings)
+@router.patch("/admin/feature-flags", response_model=FeatureSettings,
+             dependencies=[track("更新功能开关", "settings")])
 def update(body: SaveChanges, request: Request, login: Login) -> FeatureSettings:
     auth = request.app.state.auth
     with auth.lock, auth.database.session() as session:

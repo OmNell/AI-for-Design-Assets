@@ -3,15 +3,16 @@ from fastapi import APIRouter, Depends, Query, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 
+from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, require_login, require_login_context, require_role
 from app.db.models import User
 from app.services.auth.service import LoginContext
 from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.review import (BulkRequest, OwnerRequest, OwnerResponse, ProductPatch, ProductUpdate, RelationsRequest,
-                                ReviewResponse, SubmitRequest, TagValue)
+                                ReviewResponse, TagValue)
 
-router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", route_class=ActionRoute)
 
 
 @router.get("/batches/{id}/products", response_model=ReviewResponse)
@@ -19,12 +20,14 @@ def products(id: int, request: Request, user: User = Depends(require_login)) -> 
     return request.app.state.review.read(id, user)
 
 
-@router.patch("/batches/{id}/products/{pid}", response_model=ProductUpdate)
+@router.patch("/batches/{id}/products/{pid}", response_model=ProductUpdate,
+             dependencies=[track("保存商品核对结果", "batch", "id", exclusive=False)])
 def patch(id: int, pid: int, body: ProductPatch, request: Request, user: User = Depends(require_login)) -> ProductUpdate:
     return request.app.state.review.patch(id, pid, body, user, client_host(request))
 
 
-@router.post("/batches/{id}/products/bulk", response_model=ReviewResponse)
+@router.post("/batches/{id}/products/bulk", response_model=ReviewResponse,
+             dependencies=[track("批量更新商品标签", "batch", "id", exclusive=False)])
 def bulk(id: int, body: BulkRequest, request: Request, user: User = Depends(require_login)) -> ReviewResponse:
     return request.app.state.review.bulk(id, body, user, client_host(request))
 
@@ -35,17 +38,20 @@ def tag_values(request: Request, field: str = Query(min_length=1, max_length=64)
     return request.app.state.review.tag_values(field, q, batch_id, login, client_host(request))
 
 
-@router.post("/batches/{id}/products/{pid}/retry-ai", response_model=ProductUpdate)
+@router.post("/batches/{id}/products/{pid}/retry-ai", response_model=ProductUpdate,
+             dependencies=[track("重试单图识别", "batch", "id")])
 def retry_ai(id: int, pid: int, request: Request, login: LoginContext = Depends(require_login_context)) -> ProductUpdate:
     return request.app.state.review.retry_ai(id, pid, login, client_host(request))
 
 
-@router.put("/batches/{id}/products/{pid}/relations", response_model=ProductUpdate)
+@router.put("/batches/{id}/products/{pid}/relations", response_model=ProductUpdate,
+             dependencies=[track("核对套装关系", "batch", "id", exclusive=False)])
 def relations(id: int, pid: int, body: RelationsRequest, request: Request, user: User = Depends(require_login)) -> ProductUpdate:
     return request.app.state.review.relations(id, pid, body.item_ids, body.confirm_kind, user, client_host(request))
 
 
-@router.post("/batches/{id}/products", response_model=ReviewResponse)
+@router.post("/batches/{id}/products", response_model=ReviewResponse,
+             dependencies=[track("追加商品主图", "batch", "id")])
 async def append(id: int, request: Request, login: LoginContext = Depends(require_login_context)) -> ReviewResponse:
     service = request.app.state.review
     limit = service.append_limit()
@@ -67,16 +73,13 @@ async def append(id: int, request: Request, login: LoginContext = Depends(requir
                                    login, client_host(request))
 
 
-@router.delete("/batches/{id}/products/{pid}", response_model=ReviewResponse)
+@router.delete("/batches/{id}/products/{pid}", response_model=ReviewResponse,
+             dependencies=[track("移除商品主图", "batch", "id")])
 def remove(id: int, pid: int, request: Request, login: LoginContext = Depends(require_login_context)) -> ReviewResponse:
     return request.app.state.review.remove(id, pid, login, client_host(request))
 
 
-@router.post("/batches/{id}/submit", response_model=ReviewResponse)
-def submit(id: int, body: SubmitRequest, request: Request, login: LoginContext = Depends(require_login_context)) -> ReviewResponse:
-    return request.app.state.review.submit(id, body.note, login, client_host(request))
-
-
-@router.put("/admin/batches/{id}/owner", response_model=OwnerResponse)
+@router.put("/admin/batches/{id}/owner", response_model=OwnerResponse,
+             dependencies=[track("变更批次责任人", "batch", "id")])
 def change_owner(id: int, body: OwnerRequest, request: Request, actor: User = Depends(require_role(Role.ADMIN))) -> OwnerResponse:
     return request.app.state.review.change_owner(id, body.user_id, actor, client_host(request))

@@ -3,11 +3,12 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, feature_access, require_login_context
 from app.schemas.search import BuildIndex, ClickRequest, IndexStatus, SearchRequest, SearchResult
 from app.services.auth.service import LoginContext
 
-router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", route_class=ActionRoute)
 Login = Annotated[LoginContext, Depends(require_login_context)]
 
 
@@ -28,12 +29,14 @@ def indexes(request: Request, login: Login) -> IndexStatus:
     return request.app.state.indexes.read(login)
 
 
-@router.post("/admin/vector-indexes", response_model=IndexStatus, status_code=202)
+@router.post("/admin/vector-indexes", response_model=IndexStatus, status_code=202,
+             dependencies=[track("建立向量索引", "vector_index")])
 def build(body: BuildIndex, request: Request, login: Login) -> IndexStatus:
     return request.app.state.indexes.create(body, login, client_host(request))
 
 
-@router.post("/admin/vector-indexes/{generation}/{action}", response_model=IndexStatus)
+@router.post("/admin/vector-indexes/{generation}/{action}", response_model=IndexStatus,
+             dependencies=[track("管理索引版本", "vector_index", "generation")])
 def index_action(generation: int, action: Literal["retry", "switch", "rollback", "cancel"],
                  request: Request, login: Login, product_id: Annotated[int | None, Query(gt=0)] = None) -> IndexStatus:
     return request.app.state.indexes.action(generation, action, login, client_host(request), product_id=product_id)

@@ -49,6 +49,5 @@ export function appendProduct(id: number, kind: 'set' | 'item', file: File, file
   return request(`${base(id)}/products`, { method: 'POST', body: form })
 }
 export const removeProduct = (id: number, pid: number): Promise<ReviewData> => request(`${base(id)}/products/${pid}`, { method: 'DELETE' })
-export const submitReview = (id: number, note: string): Promise<ReviewData> => request(`${base(id)}/submit`, { method: 'POST', body: JSON.stringify({ note }) })
 export const changeOwner = (id: number, user_id: number): Promise<{ id: number; owner_id: number; owner_name: string }> =>
   request(`/api/admin/batches/${id}/owner`, { method: 'PUT', body: JSON.stringify({ user_id }) })

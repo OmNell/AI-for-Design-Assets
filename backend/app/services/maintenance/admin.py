@@ -14,7 +14,7 @@ from app.db.models import (AiAlert, BackupRecord, Batch, CatalogFile, EmbeddingI
                            Job, Oplog, Product, ProductEmbedding, Project, SearchClick, SearchLog, User, utcnow)
 from app.errors import AppError
 from app.schemas.jobs import JobResponse
-from app.schemas.maintenance import (BackupView, ErrorItem, ErrorPage, ErrorSource, FindingView, LogFilter, LogPage, LogView,
+from app.schemas.maintenance import (BackupView, ErrorItem, ErrorPage, ErrorSource, FindingView, LogFilter, LogPage, LogView, OperationLogFilter,
     RepairCandidate, RepairResult, RunView, SearchLogPage, SearchLogView, ThumbStatus)
 from app.schemas.postops import OperationBody
 from app.services.ai.orchestrator import PROCESSING
@@ -32,6 +32,31 @@ from app.services.postops.supplement import active_batch_id
 from app.services.search.indexes import IndexService, active_products
 from app.services.thumbs.images import ImageDecodeError, VARIANT_SIZES, render_variants
 from app.services.upload.service import UploadService
+
+
+# These events use job IDs. Ordinary request receipts use operation-log IDs.
+SUBMISSION_EVENTS = {
+    "受理送审请求": "已受理，等待核验。",
+    "合并重复送审请求": "本次请求沿用已有送审单。",
+    "提交审核": "批次已进入待初审。",
+    "提交入库后操作审核": "操作批次已进入待初审。",
+    "送审已中断": None,
+    "送审核验失败": None,
+    "送审请求未受理": None,
+}
+
+
+def operation_log(row: Oplog, username: str | None) -> LogView:
+    detail = row.after if isinstance(row.after, dict) else {}
+    view = LogView.model_validate(row)
+    view.username = username
+    if row.object_type == "batch" and row.action in SUBMISSION_EVENTS:
+        view.submission_id = detail.get("receipt_id")
+        view.result_message = detail.get("reason") or SUBMISSION_EVENTS[row.action]
+    elif row.action.endswith("请求"):
+        view.request_receipt_id = row.id if row.result == "已受理" else detail.get("receipt_id")
+        view.result_message = detail.get("message")
+    return view
 
 
 def csv_cell(value: object) -> object:
@@ -162,22 +187,26 @@ class AdminService:
                 query = query.where(compare(value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value))
         return query.where(model.user_id == filters.user_id) if filters.user_id else query
 
-    def logs(self, actor: User, filters: LogFilter, export: bool = False) -> LogPage | str:
+    def logs(self, actor: User, filters: OperationLogFilter, export: bool = False) -> LogPage | str:
         query = self._date_filter(select(Oplog, User.username).outerjoin(User), Oplog, filters)
         for name in ("action", "object_type", "object_id", "result"):
             if value := getattr(filters, name):
                 query = query.where(getattr(Oplog, name) == value)
+        if filters.submission_id is not None:
+            query = query.where(Oplog.object_type == "batch", Oplog.action.in_(SUBMISSION_EVENTS),
+                                Oplog.after["receipt_id"].as_integer() == filters.submission_id)
         with self.auth.database.session() as session:
             self.queue._require_admin(session, actor)
             ordered = query.order_by(Oplog.id.desc())
             if export:
-                rows = session.execute(ordered)
-                return csv_export(("时间", "账号", "角色", "操作", "对象类型", "对象 ID", "结果", "来源", "变更前", "变更后"),
-                    ((row.ts, username, row.role, row.action, row.object_type, row.object_id, row.result, row.client_host,
-                      json.dumps(row.before, ensure_ascii=False), json.dumps(row.after, ensure_ascii=False))
-                     for row, username in rows))
+                rows = (operation_log(row, username) for row, username in session.execute(ordered))
+                return csv_export(("时间", "账号", "角色", "操作", "对象类型", "对象 ID", "结果", "来源", "变更前", "变更后",
+                                   "送审单号", "请求回执号", "结果说明"),
+                    ((row.ts, row.username, row.role, row.action, row.object_type, row.object_id, row.result, row.client_host,
+                      json.dumps(row.before, ensure_ascii=False), json.dumps(row.after, ensure_ascii=False),
+                      row.submission_id, row.request_receipt_id, row.result_message) for row in rows))
             total = session.scalar(select(func.count()).select_from(query.subquery()))
-            items = [LogView.model_validate(row).model_copy(update={"username": username}) for row, username in
+            items = [operation_log(row, username) for row, username in
                      session.execute(ordered.offset((filters.page-1)*filters.limit).limit(filters.limit))]
             return LogPage(total=total, items=items)
 

@@ -7,17 +7,18 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
+from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, feature_access, require_login_context, require_role
 from app.db.models import User
 from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.jobs import JobResponse
 from app.schemas.maintenance import (BackupSchedule, BackupView, CleanupConfirm, CleanupPreview, CleanupTarget, ErrorItem, ErrorPage, ErrorSource, FindingView,
-    LogFilter, LogPage, RepairCandidate, RepairRequest, RepairResult, RunView, SearchLogPage, ThumbRebuild, ThumbStatus)
+    LogFilter, LogPage, OperationLogFilter, RepairCandidate, RepairRequest, RepairResult, RunView, SearchLogPage, ThumbRebuild, ThumbStatus)
 from app.services.auth.service import LoginContext
 from app.services.maintenance.settings import SystemJob, SystemParameters
 
-router = APIRouter(prefix="/api")
+router = APIRouter(prefix="/api", route_class=ActionRoute)
 admin = require_role(Role.ADMIN)
 
 
@@ -26,12 +27,14 @@ def settings(request: Request, actor: User = Depends(admin)) -> SystemParameters
     return request.app.state.system.parameters
 
 
-@router.put("/settings/system", response_model=SystemParameters)
+@router.put("/settings/system", response_model=SystemParameters,
+             dependencies=[track("更新系统参数", "settings")])
 def update_settings(body: SystemParameters, request: Request, actor: User = Depends(admin)) -> SystemParameters:
     return request.app.state.system.save(body, actor, client_host(request))
 
 
-@router.post("/admin/maintenance/{kind}/run", response_model=JobResponse, status_code=202)
+@router.post("/admin/maintenance/{kind}/run", response_model=JobResponse, status_code=202,
+             dependencies=[track("执行维护任务", "maintenance", "kind")])
 def trigger(kind: SystemJob, request: Request, actor: User = Depends(admin)) -> JobResponse:
     return JobResponse.model_validate(request.app.state.system.trigger(kind, actor, client_host(request)))
 
@@ -55,7 +58,8 @@ def finding(identifier: int, request: Request, actor: User = Depends(admin)) -> 
     return request.app.state.maintenance.finding(actor, identifier)
 
 
-@router.post("/admin/inspection/findings/{identifier}/ack", response_model=FindingView)
+@router.post("/admin/inspection/findings/{identifier}/ack", response_model=FindingView,
+             dependencies=[track("确认巡检发现", "finding", "identifier")])
 def ack(identifier: int, request: Request, actor: User = Depends(admin)) -> FindingView:
     return request.app.state.maintenance.ack(actor, identifier, client_host(request))
 
@@ -90,24 +94,26 @@ def cleanup(request: Request, login: LoginContext = Depends(require_login_contex
     return request.app.state.cleanup.listing(login)
 
 
-@router.post("/admin/temp-cleanup/preview/{key}", response_model=CleanupPreview)
+@router.post("/admin/temp-cleanup/preview/{key}", response_model=CleanupPreview,
+             dependencies=[track("核对临时区清单", "cleanup")])
 def preview_cleanup(key: str, request: Request, login: LoginContext = Depends(require_login_context)) -> CleanupPreview:
     return CleanupPreview.model_validate(request.app.state.cleanup.preview(key, login, client_host(request)))
 
 
-@router.post("/admin/temp-cleanup/execute/{identifier}", response_model=CleanupPreview)
+@router.post("/admin/temp-cleanup/execute/{identifier}", response_model=CleanupPreview,
+             dependencies=[track("执行临时区清理", "cleanup", "identifier")])
 def execute_cleanup(identifier: int, body: CleanupConfirm, request: Request,
                     login: LoginContext = Depends(require_login_context)) -> CleanupPreview:
     return CleanupPreview.model_validate(request.app.state.cleanup.execute(identifier, body.confirmation, login, client_host(request)))
 
 
 @router.get("/admin/oplog", response_model=LogPage)
-def logs(filters: Annotated[LogFilter, Query()], request: Request, actor: User = Depends(admin)) -> LogPage:
+def logs(filters: Annotated[OperationLogFilter, Query()], request: Request, actor: User = Depends(admin)) -> LogPage:
     return request.app.state.maintenance.logs(actor, filters)
 
 
 @router.get("/admin/oplog/export")
-def export_logs(filters: Annotated[LogFilter, Query()], request: Request, actor: User = Depends(admin)) -> Response:
+def export_logs(filters: Annotated[OperationLogFilter, Query()], request: Request, actor: User = Depends(admin)) -> Response:
     feature_access(request, "ops.oplog_export")
     return Response(request.app.state.maintenance.logs(actor, filters, export=True), media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="operations.csv"', "Cache-Control": "no-store"})
@@ -141,13 +147,15 @@ def repairs(request: Request, login: LoginContext = Depends(require_login_contex
     return request.app.state.maintenance.repairs(login)
 
 
-@router.post("/archive/repairs", response_model=list[RepairResult], status_code=201)
+@router.post("/archive/repairs", response_model=list[RepairResult], status_code=201,
+             dependencies=[track("批量申请修复档案", "archive", exclusive=False)])
 def repair_many(body: RepairRequest, request: Request, login: LoginContext = Depends(require_login_context)) -> list[RepairResult]:
     feature_access(request, "ops.archive_repair")
     return request.app.state.maintenance.request_repairs(body.project_ids, login, client_host(request))
 
 
-@router.post("/projects/{project_id}/archive/repair", response_model=RepairResult, status_code=201)
+@router.post("/projects/{project_id}/archive/repair", response_model=RepairResult, status_code=201,
+             dependencies=[track("申请修复档案", "project", "project_id")])
 def repair(project_id: int, request: Request, login: LoginContext = Depends(require_login_context)) -> RepairResult:
     feature_access(request, "ops.archive_repair")
     result = request.app.state.maintenance.request_repairs([project_id], login, client_host(request))[0]
@@ -156,7 +164,8 @@ def repair(project_id: int, request: Request, login: LoginContext = Depends(requ
     return result
 
 
-@router.post("/admin/thumbnails/rebuild", response_model=list[JobResponse], status_code=202)
+@router.post("/admin/thumbnails/rebuild", response_model=list[JobResponse], status_code=202,
+             dependencies=[track("重建缩略图", "thumbnail", exclusive=False)])
 def rebuild(body: ThumbRebuild, request: Request, login: LoginContext = Depends(require_login_context)) -> list[JobResponse]:
     return request.app.state.maintenance.rebuild_thumbs(body.product_ids, login, client_host(request),
                                                         missing_only=body.missing_only, all_missing=body.all_missing)

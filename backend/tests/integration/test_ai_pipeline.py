@@ -131,6 +131,21 @@ def test_all_failed_retry_owner_admin_and_unknown_location(client: TestClient) -
     assert client.post(f"/api/batches/{staged['id']}/retry-ai").status_code == 409
 
 
+def test_stale_retry_cannot_replace_new_ai_run(client: TestClient) -> None:
+    batch = confirm(client, uploaded(client, ['单品/调用失败.jpg']))
+    base = f"/api/batches/{batch['id']}"
+    observed = client.get(base + '/pre-descriptions').json()['ai_run']
+    assert observed and observed == batch['ai_run']
+    first = client.post(base + '/retry-ai', json={'expected_run': observed})
+    assert first.status_code == 200
+    new_run = first.json()['ai_run']
+    assert new_run != observed
+    assert client.app.state.jobs.wait_idle()
+    repeated = client.post(base + '/retry-ai', json={'expected_run': observed})
+    assert repeated.status_code == 409 and repeated.json()['code'] == 'ai_run_changed'
+    assert client.get(base).json()['ai_run'] == new_run
+
+
 def test_cancel_pending_and_running_ai_does_not_publish_late_result(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.services.ai.client import FakeAiClient
     original = FakeAiClient.generate

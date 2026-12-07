@@ -43,6 +43,7 @@ function serve(routes: (url: string, method: string, body: unknown) => unknown) 
     if (url.includes('/thumbs/')) return response({ code: 'thumbnail_failed', message: '', detail: { retryable: false } }, 404)
     const body: unknown = typeof options.body === 'string' ? JSON.parse(options.body) : null
     if (method !== 'GET') calls.push({ url, method, body })
+    if (url.endsWith('/submission') && method === 'GET') return response(null)
     const result = await routes(url, method, body)
     return result instanceof Response ? result : response(result)
   }))
@@ -362,7 +363,8 @@ it('保存草稿时冻结改名输入，提交与预览使用同一方案', asyn
   let finish!: () => void
   const pending = new Promise<void>(resolve => { finish = resolve })
   serve(async (url, method) => {
-    if (url.endsWith('/products') || url.endsWith('/submit')) return reviewData('待初审')
+    if (url.endsWith('/products')) return reviewData('待初审')
+    if (url.endsWith('/submission')) return { id: 2, batch_id: 1, round: 1, status: 'succeeded', requests: 1, files_checked: 0, files_total: 0, message: '', error_code: null }
     if (method === 'PUT') await pending
     if (url.endsWith('/preview')) return { ...operation, params: { project_name: '方案甲' },
       after: { project: { project_name: { before: '原名', after: '方案甲' } } } }
@@ -655,7 +657,8 @@ it('作废默认保留文件，选择立即删除后需预览清单并输入编�
   const original = { batch_id: 1, project_id: 1, kind: 'void', status: '待核对', editable: true,
     before: immediateDraft.before, params: {}, conflicts: [] }
   serve((url, method) => {
-    if (url.endsWith('/products') || url.endsWith('/submit')) return reviewData('待初审')
+    if (url.endsWith('/products')) return reviewData('待初审')
+    if (url.endsWith('/submission')) return { id: 2, batch_id: 1, round: 1, status: 'succeeded', requests: 1, files_checked: 0, files_total: 0, message: '', error_code: null }
     if (url.endsWith('/preview') || method === 'PUT') return { ...original, ...immediateDraft }
     return original
   })

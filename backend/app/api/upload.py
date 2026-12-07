@@ -4,13 +4,14 @@ from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
+from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, require_role, require_login, require_login_context
 from app.db.models import User
 from app.schemas.auth import Role
-from app.schemas.upload import BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionView, ResumeRequest, TerminateBatchRequest
+from app.schemas.upload import BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionView, ResumeRequest, RetryAiInput, TerminateBatchRequest
 from app.services.auth.service import COOKIE_NAME, UPLOAD_DEVICE_COOKIE, LoginContext
 
-router = APIRouter(prefix="/api/batches")
+router = APIRouter(prefix="/api/batches", route_class=ActionRoute)
 
 
 def cached_user(request: Request) -> User:
@@ -42,9 +43,11 @@ def precheck(body: PrecheckRequest, request: Request, user: User = Depends(requi
     return request.app.state.upload.checked_preview(body, user, client_host(request), resume_id)
 
 
-@router.post("", response_model=BatchResponse)
-def create(body: CreateBatchRequest, request: Request, login: LoginContext = Depends(require_login_context)) -> BatchResponse:
-    return request.app.state.upload.create(body, login, client_host(request))
+@router.post("", response_model=BatchResponse,
+             dependencies=[track("创建入库批次", "upload", exclusive=False)])
+def create(body: CreateBatchRequest, request: Request, login: LoginContext = Depends(require_login_context),
+           idempotency_key: str | None = Header(None, min_length=1, max_length=128)) -> BatchResponse:
+    return request.app.state.upload.create(body, login, client_host(request), creation_key=idempotency_key)
 
 
 @router.get("", response_model=list[BatchResponse])
@@ -63,9 +66,11 @@ def detail(id: int, request: Request, user: User = Depends(require_login)) -> Ba
     return request.app.state.upload.view(id, user)
 
 
-@router.post("/{id}/retry-ai", response_model=BatchResponse)
-def retry_ai(id: int, request: Request, login: LoginContext = Depends(require_login_context)) -> BatchResponse:
-    return request.app.state.upload.retry_ai(id, login, client_host(request))
+@router.post("/{id}/retry-ai", response_model=BatchResponse,
+             dependencies=[track("重试整批识别", "batch", "id")])
+def retry_ai(id: int, request: Request, body: RetryAiInput | None = None,
+             login: LoginContext = Depends(require_login_context)) -> BatchResponse:
+    return request.app.state.upload.retry_ai(id, login, client_host(request), body)
 
 
 @router.get("/{id}/upload-state", response_model=BatchResponse)
@@ -91,7 +96,8 @@ def pause(id: int, request: Request, login: LoginContext = Depends(upload_user))
     return request.app.state.upload.pause(id, login, client_host(request))
 
 
-@router.post("/{id}/cancel", response_model=BatchResponse)
+@router.post("/{id}/cancel", response_model=BatchResponse,
+             dependencies=[track("终止批次", "batch", "id")])
 def terminate(id: int, body: TerminateBatchRequest, request: Request, login: LoginContext = Depends(require_login_context)) -> BatchResponse:
     return request.app.state.upload.terminate(id, login, body.reason, client_host(request), confirmed=body.confirmed)
 
@@ -101,17 +107,20 @@ def pre_descriptions(id: int, request: Request, login: LoginContext = Depends(re
     return request.app.state.upload.pre_descriptions(id, login)
 
 
-@router.put("/{id}/products/{product_id}/pre-description", response_model=PreDescriptionView)
+@router.put("/{id}/products/{product_id}/pre-description", response_model=PreDescriptionView,
+             dependencies=[track("保存商品预描述", "batch", "id", exclusive=False)])
 def save_pre_description(id: int, product_id: int, body: PreDescriptionInput, request: Request,
                          login: LoginContext = Depends(require_login_context)) -> PreDescriptionView:
     return request.app.state.upload.save_pre_description(id, product_id, body, login, client_host(request))
 
 
-@router.post("/{id}/confirm", response_model=BatchResponse)
+@router.post("/{id}/confirm", response_model=BatchResponse,
+             dependencies=[track("确认预描述", "batch", "id")])
 def confirm(id: int, request: Request, login: LoginContext = Depends(require_login_context)) -> BatchResponse:
     return request.app.state.upload.confirm(id, login, client_host(request))
 
 
-@router.post("/{id}/resume", response_model=BatchResponse)
+@router.post("/{id}/resume", response_model=BatchResponse,
+             dependencies=[track("恢复上传", "batch", "id")])
 def resume(id: int, body: ResumeRequest, request: Request, login: LoginContext = Depends(require_login_context)) -> BatchResponse:
     return request.app.state.upload.resume(id, body, login, client_host(request))

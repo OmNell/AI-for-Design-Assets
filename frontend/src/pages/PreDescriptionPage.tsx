@@ -4,6 +4,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { confirmBatch, getPreDescriptions, retryAi, savePreDescription,
   type DescriptionState, type PreDescriptionInput, type PreDescriptionProduct } from '../api/upload'
+import { ApiError } from '../api/client'
 import { retryProductAi } from '../api/review'
 import { ImageViewer } from '../components/review/ImageViewer'
 import { Thumb } from '../components/review/Thumb'
@@ -69,7 +70,10 @@ function PreDescriptionWorkspace({ id }: { id: number }) {
     if (busy) return
     setBusy(true); setError('')
     try { await action() }
-    catch (reason: unknown) { setError(reason instanceof Error ? reason.message : '操作未完成，请重试') }
+    catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : '操作未完成，请重试')
+      if (reason instanceof ApiError && reason.code === 'ai_run_changed') await query.refetch()
+    }
     finally { setBusy(false) }
   }
   const select = (product: PreDescriptionProduct) => { setCurrent(product.id); setError('') }
@@ -84,7 +88,7 @@ function PreDescriptionWorkspace({ id }: { id: number }) {
     description: text, version: product.version, fingerprint: product.fingerprint,
   }))
   const start = () => run(async () => {
-    const result = await (staged ? confirmBatch(id) : retryAi(id))
+    const result = await (staged ? confirmBatch(id) : retryAi(id, query.data.ai_run ?? null))
     cache.setQueryData(['batch', id], result)
     await Promise.all([['batches'], key, ['operation', id]].map(queryKey => cache.invalidateQueries({ queryKey })))
     navigate(result.status === '待核对' ? batchPath + '/review' + suffix : batchPath + suffix)

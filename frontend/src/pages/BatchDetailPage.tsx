@@ -1,5 +1,5 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
-import { Badge, Button, Card, Panel } from '../components/ui'
+import { Badge, Button, Card, Dialog, Panel } from '../components/ui'
 import { useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -8,6 +8,7 @@ import { getOperation, operationHref, operationLabels } from '../api/operations'
 import { OperationDiff } from '../components/ops/OperationDiff'
 import { OperationExecution } from '../components/ops/OperationExecution'
 import { useAuthStore } from '../stores/auth'
+import { SubmissionStatus, useSubmission } from '../components/review/SubmissionStatus'
 import { IngestPanel } from '../components/IngestPanel'
 import { TerminateBatchButton } from '../components/TerminateBatchButton'
 import { ThumbnailPreview } from '../components/ThumbnailPreview'
@@ -38,15 +39,23 @@ export function BatchDetailPage() {
   const batch = useQuery({ queryKey: ['batch', id], queryFn: () => getBatch(id), refetchOnWindowFocus: true, enabled: Number.isInteger(id) && id > 0, retry: false,
     refetchInterval: result => ['AI 处理中', '入库中'].includes(result.state.data?.status ?? '') ? 1000 : false,
   })
+  const showSubmission = ['待核对', '已驳回', '待初审', '待终审', '入库中', '入库异常', '已入库'].includes(batch.data?.status ?? '')
+  const submission = useSubmission(id, showSubmission, receipt => {
+    if (receipt.status === 'succeeded' && ['待核对', '已驳回'].includes(batch.data?.status ?? '')) void batch.refetch()
+  })
   const isOperation = !!batch.data?.kind && batch.data.kind !== 'ingest'
   const operation = useQuery({ queryKey: ['operation', id], queryFn: () => getOperation(id), retry: false, enabled: isOperation &&
     ['待初审', '待终审', '入库中', '入库异常', '已入库', '已终止'].includes(batch.data?.status ?? '') })
+  const [restart, setRestart] = useState<{ batchId: number; run: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const act = async (action: () => Promise<Batch>) => {
     setBusy(true); setError('')
     try { query.setQueryData(['batch', id], await action()); await query.invalidateQueries({ queryKey: ['batches'] }) }
-    catch (reason: unknown) { setError(reason instanceof Error ? reason.message : '操作未完成，请重试') }
+    catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : '操作未完成，请重试')
+      await batch.refetch()
+    }
     finally { setBusy(false) }
   }
   if (!Number.isInteger(id) || id <= 0) return <Panel><p role="alert">批次编号不正确</p></Panel>
@@ -70,6 +79,7 @@ export function BatchDetailPage() {
         <Badge tone={value.asset_status.includes('物理删除') ? 'danger' : value.asset_status.includes('作废') ? 'warning' : 'info'}>{value.asset_status}</Badge>
       </span>}
     </div>
+    {showSubmission && <SubmissionStatus state={submission} />}
     {kind && value.project_id && <Link to={`/projects/${value.project_id}/operations`} className="mt-3 inline-block text-sm text-blue-700 underline">查看正式资产与操作</Link>}
     {!light && <p className="mt-4 break-all text-sm">推荐位置：{value.recommended_path || '位置待定'}</p>}
     {value.status === 'AI 处理中' && value.pause_reason && <UnderConstruction>{value.pause_reason}</UnderConstruction>}
@@ -79,13 +89,24 @@ export function BatchDetailPage() {
       : <Link to={'/batches/' + id + '/pre-descriptions'} className="ui-button ui-primary">填写主图预描述</Link>)}
       {!light && canOperate && (pending || value.status === 'AI 处理失败') && <Link to={'/batches/' + id + '/pre-descriptions' + suffix}
         className="self-center text-blue-700 underline">查看或修改主图预描述</Link>}
-      {available('ai.retry') && !light && ['AI 处理中', 'AI 处理失败', '待核对'].includes(value.status) && (value.status === '待核对' ? user?.id === value.owner_id : canRetry) && <Button disabled={busy} onClick={() => void act(() => retryAi(id))}>重试整批 AI</Button>}
-      {['上传中', '上传中断', '已暂存', 'AI 处理中', 'AI 处理失败', '待核对', '已驳回', '待初审', '待终审'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <TerminateBatchButton id={id} disabled={busy} onTerminated={result => {
+      {available('ai.retry') && !light && ['AI 处理中', 'AI 处理失败', '待核对'].includes(value.status) && (value.status === '待核对' ? user?.id === value.owner_id : canRetry) && <Button disabled={busy || submission.processing} onClick={() => {
+        if (value.status === 'AI 处理中') setRestart({ batchId: id, run: value.ai_run ?? null })
+        else void act(() => retryAi(id, value.ai_run ?? null))
+      }}>{busy ? '正在请求重新识别…' : value.status === 'AI 处理中' ? '重新开始整批识别' : '重试整批 AI'}</Button>}
+      {['上传中', '上传中断', '已暂存', 'AI 处理中', 'AI 处理失败', '待核对', '已驳回', '待初审', '待终审'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <TerminateBatchButton id={id} disabled={busy || submission.processing} onTerminated={result => {
         query.setQueryData(['batch', id], result)
         void query.invalidateQueries({ queryKey: ['batches'] })
       }} />}
       {reviewing && <Link to={`${reviewPath}${suffix}`} className="self-center text-blue-700 underline">{pending ? light ? '查看或编辑操作' : '进入核对页' : '查看提交版本'}</Link>}
       {['上传中', '上传中断'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <Link to={`/upload?resume=${id}${replace ? `&replace=${replace}` : ''}`} className="text-sm text-blue-700 underline underline-offset-4">继续上传</Link>}</div>
+    <Dialog open={restart?.batchId === id} title="重新开始整批识别" onClose={() => setRestart(null)}>
+      <p className="text-sm">本轮识别仍在进行。重新开始会取消本轮未完成的任务，并重新识别全部主图。</p>
+      <Button className="mt-4" onClick={() => {
+        if (!restart || restart.batchId !== id) return
+        setRestart(null)
+        void act(() => retryAi(id, restart.run))
+      }}>确认重新开始</Button>
+    </Dialog>
   </Panel>
     {['入库中', '入库异常', '已入库'].includes(value.status) && (kind
       ? <OperationExecution batchId={id} kind={kind} projectId={value.project_id} />

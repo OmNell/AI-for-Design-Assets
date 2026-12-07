@@ -5,12 +5,13 @@ from typing import Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, require_role
 from app.db.models import User
 from app.errors import AppError
 from app.schemas.auth import Role
 
-router = APIRouter(prefix="/api/admin/recovery")
+router = APIRouter(prefix="/api/admin/recovery", route_class=ActionRoute)
 admin = require_role(Role.ADMIN)
 
 
@@ -56,7 +57,8 @@ def report(identifier: int, request: Request, actor: User = Depends(admin)) -> d
     return request.app.state.recovery_admin.report(actor, identifier)
 
 
-@router.post("/{action}", response_model=RecoveryRun, status_code=202)
+@router.post("/{action}", response_model=RecoveryRun, status_code=202,
+             dependencies=[track("提交恢复任务", "recovery", "action")])
 def submit(action: Literal["scan", "detect", "apply", "stage"], request: Request, body: RecoveryAction | None = None,
            actor: User = Depends(admin)) -> dict:
     data = body or RecoveryAction()

@@ -98,7 +98,12 @@ class BatchSummary(BaseModel):
     updated_at: datetime
 
 
+class RetryAiInput(BaseModel):
+    expected_run: str | None = Field(max_length=128)
+
+
 class BatchResponse(BaseModel):
+    ai_run: str | None = None
     id: int
     batch_no: str
     project_code: str
@@ -183,6 +188,7 @@ class PreDescriptionProduct(BaseModel):
 
 
 class PreDescriptionView(BaseModel):
+    ai_run: str | None = None
     batch_id: int
     status: str
     folder_name: str
