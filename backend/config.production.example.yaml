@@ -20,6 +20,12 @@ ai:
   model_vision: ''
   model_text: ''
   model_embed: ''
+# 库内二创由管理页另行启用。图片外发须单独授权。
+remix:
+  allow_images: false
+  max_calls: 12
+  total_timeout_s: 180
+  call_timeout_s: 45
 upload:
   chunk_mb: 8
   parallel_files: 3

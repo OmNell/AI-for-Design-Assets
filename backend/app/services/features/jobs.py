@@ -6,6 +6,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from app.db.models import Batch, Job
 
 SIMPLE = {
+    "remix_prompt": "catalog.remix",
     "thumb": "thumbnail.batch_generate",
     "ai_tag_batch": "ai.batch_tag",
     "catalog_thumb": "ops.thumbnail_rebuild",

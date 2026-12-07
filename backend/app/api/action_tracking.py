@@ -32,7 +32,9 @@ class TrackedAction:
         try:
             yield
         except AppError as error:
-            service.finish(receipt, "失败", error.code, error.message)
+            # 二创冲突回显用户的具体要求，仅在本人业务页展示正文。
+            reason = "当前方案需要澄清，请在二创页查看。" if error.code == "remix_plan_conflict" else error.message
+            service.finish(receipt, "失败", error.code, reason)
             raise
         except (RequestValidationError, HTTPException):
             service.finish(receipt, "失败", "request_rejected", "请求参数或当前权限未通过检查。")

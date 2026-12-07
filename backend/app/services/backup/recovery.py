@@ -221,11 +221,11 @@ def stage_backup(package: Path, target: Path, *, destination_config: Settings | 
             _feature_snapshot(destination.paths.data_dir / "app.db") if destination else (None, {}, True))
         compare = current_revision is not None
         settings_diff = {
-            key: {"current": not current_damaged and current_values.get(key, True),
-                  "staged": not staged_damaged and staged_values.get(key, True)}
+            key: {"current": not current_damaged and current_values.get(key, FEATURES[key].default_enabled),
+                  "staged": not staged_damaged and staged_values.get(key, FEATURES[key].default_enabled)}
             for key in FEATURES
-            if compare and (not current_damaged and current_values.get(key, True))
-            != (not staged_damaged and staged_values.get(key, True))
+            if compare and (not current_damaged and current_values.get(key, FEATURES[key].default_enabled))
+            != (not staged_damaged and staged_values.get(key, FEATURES[key].default_enabled))
         }
         report["feature_controls"] = {"binding_verified": bound, "staged_revision": staged_revision,
                                       "current_revision": current_revision, "different": len(settings_diff) if compare else None}

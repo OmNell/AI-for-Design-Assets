@@ -1,6 +1,7 @@
 """百炼 OpenAI 兼容调用；不记录提示词、图片、API Key 或 NAS 信息。"""
 from __future__ import annotations
 
+import asyncio
 import base64
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -58,9 +59,10 @@ def collect_search_usage() -> Iterator[list[dict[str, object]]]:
 
 
 class AiCallError(Exception):
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
         super().__init__(message)
         self.message = message
+        self.retryable = retryable
 
 
 class _AttemptError(Exception):
@@ -90,9 +92,11 @@ class _CallLimiter:
             self.condition.notify_all()
 
     @contextmanager
-    def slot(self) -> Iterator[None]:
+    def slot(self, deadline: float | None = None) -> Iterator[None]:
         with self.condition:
-            self.condition.wait_for(lambda: self.active < self.limit)
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            if not self.condition.wait_for(lambda: self.active < self.limit, timeout=remaining):
+                raise AiCallError("等待模型调用名额超时")
             self.active += 1
         try:
             yield
@@ -244,6 +248,7 @@ class AiClient:
         self.cipher = cipher
         self.retry_delay_seconds = retry_delay_seconds
         self.http = httpx.Client(timeout=config.timeout_s, transport=transport, follow_redirects=False, trust_env=False)
+        self._remix_transport = transport
         self._secret = ""
         _LIMITER.configure(config.concurrency)
 
@@ -267,8 +272,7 @@ class AiClient:
         self._secret = key
         return key
 
-    @contextmanager
-    def _request(self, endpoint: str, model: str, payload: dict[str, object]) -> Iterator[httpx.Response]:
+    def _connection(self, endpoint: str, model: str) -> tuple[str, dict[str, str]]:
         if not model.strip():
             raise _AttemptError("模型名尚未配置")
         key = self._key()
@@ -278,9 +282,13 @@ class AiClient:
                 raise ValueError("接口地址格式不正确")
         except (ValueError, httpx.InvalidURL):
             raise _AttemptError("AI接口地址格式不正确") from None
+        return str(base).rstrip("/") + endpoint, {"Authorization": f"Bearer {key}"}
+
+    @contextmanager
+    def _request(self, endpoint: str, model: str, payload: dict[str, object]) -> Iterator[httpx.Response]:
+        url, headers = self._connection(endpoint, model)
         try:
-            with self.http.stream("POST", str(base).rstrip("/") + endpoint, json=payload,
-                                  headers={"Authorization": f"Bearer {key}"}) as response:
+            with self.http.stream("POST", url, json=payload, headers=headers) as response:
                 yield response
         except httpx.ConnectTimeout:
             raise _AttemptError("AI连接超时，未能建立连接", retryable=True) from None
@@ -314,15 +322,23 @@ class AiClient:
         with self._request(endpoint, model, payload) as response:
             return self._response_json(response, diagnostics=diagnostics)
 
-    def _chat(self, model: str, payload: dict[str, object], *, diagnostics: bool = False) -> _Result:
+    @staticmethod
+    def _chat_payload(model: str, payload: dict[str, object]) -> dict[str, object]:
         if model.strip().casefold() == _OMNI_TEXT_MODEL:
-            payload = {**payload, "stream": True, "modalities": ["text"], "stream_options": {"include_usage": True}}
+            return {**payload, "stream": True, "modalities": ["text"], "stream_options": {"include_usage": True}}
+        return payload
+
+    def _chat(self, model: str, payload: dict[str, object], *, diagnostics: bool = False) -> _Result:
+        payload = self._chat_payload(model, payload)
         with self._request("/chat/completions", model, payload) as response:
-            if response.is_success and payload.get("stream") is True and response.headers.get(
-                "content-type", ""
-            ).split(";", 1)[0].strip().lower() == "text/event-stream":
-                return _stream_answer(response, diagnostics=diagnostics)
-            body = self._response_json(response, diagnostics=diagnostics)
+            return self._chat_result(response, diagnostics=diagnostics, stream=bool(payload.get("stream")))
+
+    def _chat_result(self, response: httpx.Response, *, diagnostics: bool, stream: bool) -> _Result:
+        if response.is_success and stream and response.headers.get(
+            "content-type", ""
+        ).split(";", 1)[0].strip().lower() == "text/event-stream":
+            return _stream_answer(response, diagnostics=diagnostics)
+        body = self._response_json(response, diagnostics=diagnostics)
         choices = body.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
             raise _AttemptError("AI响应格式不兼容：缺少对话结果", retryable=True, usage=_usage(body))
@@ -385,6 +401,62 @@ class AiClient:
             if self.retry_delay_seconds:
                 time.sleep(self.retry_delay_seconds * 2 ** attempt)
         raise AiCallError("AI调用失败")
+
+    async def _bounded_chat(self, model: str, payload: dict, deadline: float) -> _Result:
+        """单次二创请求有墙钟时限，包括分段响应、连接及流式输出。"""
+        url, headers = self._connection("/chat/completions", model)
+        if self._remix_transport is not None and not isinstance(self._remix_transport, httpx.AsyncBaseTransport):
+            raise _AttemptError("当前连接适配器不支持带时限的二创请求")
+        payload = self._chat_payload(model, payload)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _AttemptError("二创任务已超时")
+        try:
+            async with asyncio.timeout(remaining), httpx.AsyncClient(
+                transport=self._remix_transport, timeout=min(self.config.timeout_s, remaining),
+                follow_redirects=False, trust_env=False,
+            ) as http:
+                async with http.stream("POST", url, headers=headers, json=payload) as response:
+                    content = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        if len(content) + len(chunk) > 2 * 1024 * 1024:
+                            raise _AttemptError("模型响应过大")
+                        content.extend(chunk)
+                    plain = httpx.Response(response.status_code, content=bytes(content), headers={
+                        "content-type": response.headers.get("content-type", "")
+                    })
+                    return self._chat_result(plain, stream=bool(payload.get("stream")), diagnostics=False)
+        except (TimeoutError, httpx.TimeoutException):
+            raise _AttemptError("二创模型请求超时", retryable=True) from None
+        except httpx.HTTPError:
+            raise _AttemptError("二创模型连接失败", retryable=True) from None
+
+    def remix_once(self, kind: str, instruction: str, data: dict, *, image: bytes | None,
+                   deadline: float, before_request: Callable[[], None]) -> str:
+        model = self.config.model_vision if image is not None else self.config.model_text
+        if not model.strip() or not self.config.api_key_enc.get_secret_value():
+            raise AiCallError("模型未配置，请在 AI 设置中填写所需模型和 API Key")
+        content: object = json.dumps(data, ensure_ascii=False)
+        if image is not None:
+            validate_review_image(image)
+            content = [{"type": "text", "text": content}, {"type": "image_url", "image_url": {
+                "url": "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")}}]
+        payload = {"model": model, **_text_budget(model, 4096), "messages": [
+            {"role": "system", "content": instruction}, {"role": "user", "content": content}]}
+        with _LIMITER.slot(deadline):
+            before_request()
+            start = time.monotonic()
+            if start >= deadline:
+                raise AiCallError("二创模型请求超时")
+            try:
+                result = asyncio.run(self._bounded_chat(model, payload, deadline))
+            except _AttemptError as error:
+                self._record(model, "remix_" + kind, round((time.monotonic() - start) * 1000),
+                             error.usage, False, error.message, None, None)
+                raise AiCallError(error.message, retryable=error.retryable) from None
+            self._record(model, "remix_" + kind, round((time.monotonic() - start) * 1000),
+                         result.usage, True, None, None, None)
+            return result.value
 
     def generate(self, image: bytes, fields: list[FieldDefinition], items: list[dict[str, object]] | None = None,
                  filename: str = "", batch_id: int | None = None, product_id: int | None = None, *, pre_description: str) -> str:
@@ -450,6 +522,10 @@ class FakeAiClient(AiClient):
     def __init__(self, config: AiConfig, database: Database, cipher: SecretCipher,
                  transport: httpx.BaseTransport | None = None, retry_delay_seconds: float = 0) -> None:
         super().__init__(config, database, cipher, transport, retry_delay_seconds)
+
+    def remix_once(self, kind: str, instruction: str, data: dict, *, image: bytes | None,
+                   deadline: float, before_request: Callable[[], None]) -> str:
+        raise AiCallError("开发模式未连接二创模型；请在已配置百炼的试用环境中体验")
 
     def generate(self, image: bytes, fields: list[FieldDefinition], items: list[dict[str, object]] | None = None,
                  filename: str = "", batch_id: int | None = None, product_id: int | None = None, *, pre_description: str) -> str:

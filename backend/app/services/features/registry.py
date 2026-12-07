@@ -8,6 +8,7 @@ class Feature:
     label: str
     package: int
     impact: str
+    default_enabled: bool = True
 
 
 
@@ -39,6 +40,7 @@ FEATURES: dict[str, Feature] = {
     "audit.destination_edit": Feature("audit.destination_edit", "终审核定位置", 8, "暂停对应级的领取、通过和驳回，保留队列和既有意见。位置编辑同时依赖终审。读取、合法释放已领取批次、快照校验与角色约束继续有效。"),
     "ingest.publish": Feature("ingest.publish", "首次入库发布", 9, "首次入库发布关闭后，尚未终审通过的批次留在待终审。必须生成的新向量暂停后，批次不能提前发布。已合格的向量可按原规则复用。发号、档案、链接、校验与版本切换是同一次发布的步骤。"),
     "embedding.required": Feature("embedding.required", "必要向量生成", 9, "首次入库发布关闭后，尚未终审通过的批次留在待终审。必须生成的新向量暂停后，批次不能提前发布。已合格的向量可按原规则复用。发号、档案、链接、校验与版本切换是同一次发布的步骤。"),
+    "catalog.remix": Feature("catalog.remix", "库内产品二创", 10, "控制会话、模型调用、二创结果和导出。关闭后保留历史。", False),
     "catalog.browse": Feature("catalog.browse", "正式资产浏览", 10, "浏览包括历史版本列表。预览包括正式资产缩略图。下载覆盖单文件、批量、HEAD、Range 和永久链接下载。永久链接暂停时保留原 ID 和映射，恢复后原链接仍可解析。"),
     "catalog.preview": Feature("catalog.preview", "正式资产预览", 10, "浏览包括历史版本列表。预览包括正式资产缩略图。下载覆盖单文件、批量、HEAD、Range 和永久链接下载。永久链接暂停时保留原 ID 和映射，恢复后原链接仍可解析。"),
     "catalog.download": Feature("catalog.download", "正式文件下载", 10, "浏览包括历史版本列表。预览包括正式资产缩略图。下载覆盖单文件、批量、HEAD、Range 和永久链接下载。永久链接暂停时保留原 ID 和映射，恢复后原链接仍可解析。"),
@@ -81,6 +83,7 @@ FEATURES: dict[str, Feature] = {
 }
 
 DEPENDENCIES = {
+    "catalog.remix": ("catalog.browse", "catalog.preview"),
     "upload.historical_project": ("upload.new_project",),
     "ai.retry": ("ai.batch_tag",),
     "review.bulk_edit": ("review.edit",),

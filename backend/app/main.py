@@ -19,6 +19,8 @@ from app.api.search import router as search_router
 from app.services.search import SearchService
 from app.services.search.indexes import INDEX_JOB, IndexService
 from app.services.search.store import VectorStore
+from app.api.remix import router as remix_router
+from app.services.remix.service import RemixService, KIND as REMIX_JOB
 from app.api.catalog import router as catalog_router
 from app.services.catalog import CatalogService
 from app.api.ingest import router as ingest_router
@@ -168,6 +170,10 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             indexes = IndexService(ai, store)
             application.state.indexes = indexes
             application.state.search = SearchService(ai, application.state.catalog, store)
+            remix = RemixService(application.state.catalog, ai, jobs, application.state.search._redactor)
+            application.state.remix = remix
+            remix.recover()
+            jobs.register(REMIX_JOB, remix.worker, concurrency=2, retries=0, recoverable=False, state_callback=remix.job_changed)
             def after_publication(session: Session) -> None:
                 indexes.sync_after_publish(session)
                 system.schedule_after_publication(session)
@@ -275,6 +281,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     application.include_router(ingest_router)
     application.include_router(postops_router)
     application.include_router(postop_execution_router)
+    application.include_router(remix_router)
     application.include_router(catalog_router)
     application.include_router(search_router)
     static_root = static_dir.resolve()

@@ -39,6 +39,12 @@ ai:
   timeout_s: 60
   retries: 3
   stall_alert_min: 30
+# 二创仍须在功能开关中单独启用。仅经允许的 1024 像素无元数据 JPEG 可供模型观察。
+remix:
+  allow_images: false
+  max_calls: 12
+  total_timeout_s: 180
+  call_timeout_s: 45
 review:
   overdue_days: 3
   calendar_overrides: {}  # 公司排班例外，以 YYYY-MM-DD 为键，填 holiday（休息）或 workday（上班）

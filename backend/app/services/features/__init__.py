@@ -58,7 +58,7 @@ class FeatureFlags:
     def state(session: Session) -> tuple[Setting | None, int, dict[str, bool], bool]:
         row = session.scalar(select(Setting).where(Setting.key == KEY))
         if row is None:
-            return None, 0, {}, False
+            return None, 0, {key: False for key, feature in FEATURES.items() if not feature.default_enabled}, False
         return row, *FeatureFlags.decode(row.value)
 
     @staticmethod
@@ -72,12 +72,13 @@ class FeatureFlags:
             except (TypeError, ValueError):
                 return -1, {}, True
             if isinstance(flags, dict) and all(type(state) is bool for state in flags.values()):
-                return value["revision"], flags, False
+                defaults = {key: False for key, feature in FEATURES.items() if not feature.default_enabled}
+                return value["revision"], {**defaults, **flags}, False
         return -1, {}, True
 
     @staticmethod
     def blocker(values: dict[str, bool], key: str) -> str | None:
-        if not values.get(key, True):
+        if not values.get(key, FEATURES[key].default_enabled):
             return key
         return next((blocked for dependency in DEPENDENCIES.get(key, ())
                      if (blocked := FeatureFlags.blocker(values, dependency))), None)
@@ -108,7 +109,7 @@ class FeatureFlags:
 
     def describe(self, values: dict[str, bool]) -> list[dict]:
         return [{"key": item.key, "label": item.label, "package": item.package, "impact": item.impact,
-                 "enabled": values.get(item.key, True), "blocked_by": self.blocker(values, item.key)}
+                 "enabled": values.get(item.key, item.default_enabled), "blocked_by": self.blocker(values, item.key)}
                 for item in FEATURES.values()]
 
     def proposed(self, session: Session, revision: int, changes: dict[str, bool]) -> tuple[Setting | None, dict[str, bool], dict[str, bool]]:

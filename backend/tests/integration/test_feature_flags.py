@@ -66,9 +66,10 @@ def test_exclusive_owner_on_all_endpoints(client):
 
 def test_preview_atomic_revisions_and_limited_normal_view(client):
     initial = client.get(CONTROL).json()
-    assert initial["revision"] == 0 and len(initial["flags"]) == 66
+    assert initial["revision"] == 0 and len(initial["flags"]) == 67
     assert {flag["package"] for flag in initial["flags"]} == set(range(1, 15))
-    assert all(flag["enabled"] and flag["blocked_by"] is None for flag in initial["flags"])
+    assert all(flag["enabled"] and flag["blocked_by"] is None for flag in initial["flags"] if flag["key"] != "catalog.remix")
+    assert next(flag for flag in initial["flags"] if flag["key"] == "catalog.remix")["enabled"] is False
     changes = {"review.edit": False, "auth.business_login": False}
     preview = client.post(CONTROL + "/preview", json={"revision": 0, "changes": changes})
     assert preview.status_code == 200, preview.text
@@ -83,6 +84,7 @@ def test_preview_atomic_revisions_and_limited_normal_view(client):
     assert save(client, {"review.edit": True}).json()["code"] == "feature_settings_changed"
     assert save(client, changes, 1).json()["revision"] == 1
     assert client.get("/api/features").json() == {
+        "catalog.remix": "catalog.remix",
         "review.edit": "review.edit", "review.bulk_edit": "review.edit", "auth.business_login": "auth.business_login",
     }
     assert login(client, "yang").json()["code"] == "feature_disabled"

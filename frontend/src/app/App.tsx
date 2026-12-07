@@ -32,6 +32,7 @@ import { OperationPage } from '../pages/OperationPage'
 import { safeLoginReturn, canAccess, navigation, type NavigationItem } from './navigation'
 
 
+const RemixPage = lazy(() => import('../pages/RemixPage').then(m => ({ default: m.RemixPage })))
 const FeatureFlagsPage = lazy(() => import('../pages/FeatureFlagsPage').then(module => ({ default: module.FeatureFlagsPage })))
 const NasSettingsPage = lazy(() => import('../pages/NasSettingsPage').then(module => ({ default: module.NasSettingsPage })))
 const MaintenancePage = lazy(() => import('../pages/MaintenancePage').then(module => ({ default: module.MaintenancePage })))
@@ -99,6 +100,7 @@ function AuthBootstrap() {
       <Route path="/projects/:id/operations" element={<FeaturePage feature="catalog.browse"><ProjectOperationsPage /></FeaturePage>} />
       <Route path="/batches/:id/operation" element={<OperationPage />} />
       <Route path="/products/:id" element={<FeaturePage feature="catalog.browse"><ProductPage /></FeaturePage>} />
+      <Route path="/remix/:id" element={<FeaturePage feature="catalog.remix"><Suspense fallback={<p role="status">正在加载二创工作页…</p>}><RemixPage /></Suspense></FeaturePage>} />
       <Route path="/files/:id" element={<FilePage />} />
       <Route path="/l/:linkId" element={<FeaturePage feature="catalog.permanent_links"><AssetLinkPage /></FeaturePage>} />
       <Route path="/admin/asset-findings" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><FindingsPage /></RoleGuard>} />

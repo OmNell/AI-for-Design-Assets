@@ -4,11 +4,16 @@ import { useQuery } from '@tanstack/react-query'
 import { getProduct } from '../api/catalog'
 import { CopyLink } from '../components/CopyLink'
 import { useAssetOperations } from '../components/catalog/AssetDetails'
+import { useContext } from 'react'
+import { FeatureAvailability, useFeatureVisibility } from '../components/FeatureVisibility'
+import { RemixProductImages } from '../components/remix/RemixEntry'
 import { AssetPreview } from '../components/AssetPreview'
 
 export function ProductPage() {
   const id = Number(useParams().id)
   const operations = useAssetOperations()
+  const flags = useContext(FeatureAvailability)
+  const available = useFeatureVisibility()
   const valid = Number.isSafeInteger(id) && id > 0
   const query = useQuery({ queryKey: ['catalog-product', id], queryFn: () => getProduct(id), enabled: valid })
   if (!valid) return <Panel><p role="alert">商品编号不正确</p></Panel>
@@ -16,7 +21,8 @@ export function ProductPage() {
   if (query.isError) return <Panel><p role="alert">{query.error.message}</p><Link to="/projects" className="underline">返回项目列表</Link></Panel>
   const product = query.data
   return <div className="product-layout">
-    <Panel><AssetPreview key={product.file_id} fileId={product.file_id} name={product.display_name} /></Panel>
+    <Panel>{flags && available('catalog.remix') ? <RemixProductImages key={product.id} product={product.id} main={product.file_id} name={product.display_name} /> :
+      <AssetPreview key={product.file_id} fileId={product.file_id} name={product.display_name} />}</Panel>
     <Panel>
       <p className="text-sm text-slate-600">{product.product_code} · {product.kind === 'set' ? '套装' : '单品'} · 有效</p>
       <h1 className="mt-2 break-all text-2xl font-semibold">{product.display_name}</h1>

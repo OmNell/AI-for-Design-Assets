@@ -48,7 +48,7 @@ class ReadAsset:
         return "voided" if self.reference.project.status == "voided" else self.reference.file.status
 
 
-def reference(session: Session, file_id: int) -> Reference:
+def reference(session: Session, file_id: int, *, for_relocation: bool = True) -> Reference:
     file = session.get(CatalogFile, file_id)
     project = session.get(Project, file.project_id) if file else None
     if not project or project.status not in VISIBLE_PROJECTS:
@@ -58,7 +58,10 @@ def reference(session: Session, file_id: int) -> Reference:
     if file.status not in ("active", "voided", "replaced"):
         raise AppError("file_not_found", "文件不存在", 404)
     history = {}
-    for row in session.scalars(select(HistoryVersion).where(HistoryVersion.project_id == project.id).order_by(HistoryVersion.id)):
+    versions = select(HistoryVersion).where(HistoryVersion.project_id == project.id)
+    if not for_relocation:
+        versions = versions.where(HistoryVersion.file_id == file_id)
+    for row in session.scalars(versions.order_by(HistoryVersion.id)):
         history[row.file_id] = row
     if file_id in history and history[file_id].expected_missing:
         raise AppError("file_deleted", "该文件已物理删除", 410)
@@ -68,7 +71,7 @@ def reference(session: Session, file_id: int) -> Reference:
         return row.physical_rel_path or (old.new_rel_path if old else row.rel_path)
 
     occupied = {physical(row).casefold() for row in session.scalars(
-        select(CatalogFile).where(CatalogFile.project_id == project.id, CatalogFile.id != file_id))}
+        select(CatalogFile).where(CatalogFile.project_id == project.id, CatalogFile.id != file_id))} if for_relocation else set()
     return Reference(file, project, physical(file), occupied)
 
 

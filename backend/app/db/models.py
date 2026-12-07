@@ -546,3 +546,64 @@ class ExpectedDeletion(Base):
     intent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     quarantined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class RemixSession(Record, Base):
+    __tablename__ = "remix_sessions"
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id"))
+    file_id: Mapped[int] = mapped_column(ForeignKey("files.id"))
+    fingerprint: Mapped[str] = mapped_column(String)
+    source: Mapped[dict] = mapped_column(JSON)
+    observation: Mapped[str] = mapped_column(Text, default="")
+    plan: Mapped[dict] = mapped_column(JSON, default=dict)
+    sources: Mapped[dict] = mapped_column(JSON, default=dict)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    confirmed_revision: Mapped[int | None] = mapped_column(Integer)
+
+
+class RemixAction(Record, Base):
+    __tablename__ = "remix_actions"
+    __table_args__ = (UniqueConstraint("owner_id", "request_key"),)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    session_id: Mapped[int] = mapped_column(ForeignKey("remix_sessions.id"), index=True)
+    request_key: Mapped[str] = mapped_column(String)
+    operation: Mapped[str] = mapped_column(String)
+    digest: Mapped[str] = mapped_column(String)
+    result: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    state: Mapped[str] = mapped_column(String)
+    error: Mapped[str | None] = mapped_column(String)
+
+
+class RemixMessage(Record, Base):
+    __tablename__ = "remix_messages"
+    session_id: Mapped[int] = mapped_column(ForeignKey("remix_sessions.id"), index=True)
+    action_id: Mapped[int] = mapped_column(ForeignKey("remix_actions.id"))
+    role: Mapped[str] = mapped_column(String)
+    content: Mapped[str] = mapped_column(Text)
+    changes: Mapped[dict] = mapped_column(JSON, default=dict)
+    options: Mapped[list] = mapped_column(JSON, default=list)
+    questions: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class RemixConfirmation(Record, Base):
+    __tablename__ = "remix_confirmations"
+    __table_args__ = (UniqueConstraint("session_id", "revision"),)
+    session_id: Mapped[int] = mapped_column(ForeignKey("remix_sessions.id"))
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    snapshot: Mapped[dict] = mapped_column(JSON)
+
+
+class RemixRun(Record, Base):
+    __tablename__ = "remix_runs"
+    session_id: Mapped[int] = mapped_column(ForeignKey("remix_sessions.id"), index=True)
+    confirmation_id: Mapped[int] = mapped_column(ForeignKey("remix_confirmations.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String)
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    issues: Mapped[list] = mapped_column(JSON, default=list)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    revisions: Mapped[int] = mapped_column(Integer, default=0)
+    provenance: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str | None] = mapped_column(String)

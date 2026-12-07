@@ -104,6 +104,13 @@ class AiConfig(Section):
     stall_alert_min: int = Field(default=30, gt=0)
 
 
+class RemixConfig(Section):
+    allow_images: bool = False
+    max_calls: int = Field(default=12, ge=1, le=12)
+    total_timeout_s: int = Field(default=180, ge=1, le=900)
+    call_timeout_s: int = Field(default=45, ge=1, le=180)
+
+
 class ReviewConfig(Section):
     overdue_days: int = Field(default=3, gt=0)
     calendar_overrides: dict[date, Literal["workday", "holiday"]] = Field(default_factory=dict)
@@ -163,6 +170,7 @@ class Settings(BaseSettings):
     upload: UploadConfig = Field(default_factory=UploadConfig)
     jobs: JobsConfig = Field(default_factory=JobsConfig)
     ai: AiConfig = Field(default_factory=AiConfig)
+    remix: RemixConfig = Field(default_factory=RemixConfig)
     review: ReviewConfig = Field(default_factory=ReviewConfig)
     purge: PurgeConfig = Field(default_factory=PurgeConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)

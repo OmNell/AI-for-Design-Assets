@@ -366,6 +366,8 @@ class JobQueue:
                 self.features.require(session, "ops.job_retry", *origin, *job_features(session, job))
             if job.status != "failed":
                 raise AppError("job_not_failed", "只有失败任务可以重试", 409)
+            if job.kind == "remix_prompt":
+                raise AppError("remix_retry_by_owner", "请由方案本人在二创页面重试生成", 409)
             if job.kind == "review_submit":
                 raise AppError("submission_retry_by_owner", "请由批次责任人在核对页重新发起送审", 409)
             if job.kind in ("ingest", "postop", "catalog_thumb"):

@@ -16,7 +16,7 @@ const linkClass = 'text-sm text-blue-700 underline underline-offset-4'
 const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区清理', errors: '异常任务', logs: '操作日志', search: '搜索日志', settings: '系统参数', tools: '维护工具' }
 const kindNames: Record<string, string> = { moved: '违规移动', modified: '内容变化', unregistered: '未登记', missing: '文件丢失',
   archive_broken: '档案异常', inspection: '巡检', backup: '备份', catalog_thumb: '缩略图重建',
-  embed_index: '向量候选索引', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图', review_submit: '提交审核核验' }
+  embed_index: '向量候选索引', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图', review_submit: '提交审核核验', remix_prompt: '二创提示词生成' }
 const time = (value: string | null, timeZone?: string) => value ?
   new Date(value.endsWith('Z') || /[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z').toLocaleString('zh-CN', { timeZone }) : '—'
 const message = (reason: unknown) => reason instanceof Error ? reason.message : '操作失败，请稍后重试'
@@ -274,6 +274,7 @@ function Errors() {
             generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,
           })}>{row.retry === 'formal_vector' ? '重试此商品向量' : '重试此索引代次'}</Button>}
         {row.retry === 'candidate' && <Link className={linkClass} to="/settings">检查候选索引</Link>}
+        {row.kind === 'remix_prompt' && <span>由方案本人在二创页面重试</span>}
         {row.retry === 'actor' && row.batch_id && <Link className={linkClass} to={`/batches/${row.batch_id}`}>{row.kind === 'review_submit' ? '查看原批次送审回执' : '由原操作人继续'}</Link>}
         {row.kind === 'archive_broken' && <Link className={linkClass} to="/archive/repairs">修复申请列表</Link>}</td>
     </tr>)}</Table>{errors.data?.total === 0 && <Quiet>暂无待处理异常。</Quiet>}
