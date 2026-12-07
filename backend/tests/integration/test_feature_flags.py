@@ -113,6 +113,43 @@ def test_inflight_upload_and_independent_search(client):
     assert client.get(CONTROL).status_code == 403
 
 
+def test_v118_upgrade_requires_owner_opt_in_for_remix(settings, tmp_path):
+    from contextlib import closing
+    from alembic import command
+    from alembic.config import Config
+    from app.db.database import BACKEND_DIR, Database
+
+    with closing(Database(settings.paths.data_dir)) as old:
+        config = Config(str(BACKEND_DIR / "alembic.ini"))
+        config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+        with old.engine.begin() as connection:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            config.attributes["connection"] = connection
+            command.upgrade(config, "0028_action_receipts")
+        with old.session() as session:
+            session.add(Setting(key=KEY, value={"revision": 3, "flags": {"search.semantic": False}}, encrypted=False))
+
+    settings.paths.dev_nas_dir = tmp_path / "nas"
+    settings.feature_control = FeatureControlConfig(user_id=1, username="wang")
+    settings.bootstrap_admin = "wang"
+    settings.dev_users = [DevUser(username=name, password="dev-password", permissions={"formal": "read"}) for name in ("wang", "yang")]
+    with TestClient(create_app(settings, log_dir=tmp_path / "logs")) as client:
+        assert login(client, "wang").json()["can_manage_features"]
+        assert client.get(CONTROL).json()["revision"] == 3
+        assert not login(client, "yang").json()["can_manage_features"]
+        assert save(client, {"catalog.remix": True}, 3).status_code == 403
+        assert client.get("/api/features").json() == {"search.semantic": "search.semantic", "catalog.remix": "catalog.remix"}
+        for path in ["products/1/images", "files/1/products", "sessions/1", "sessions/1/result", "sessions/1/export"]:
+            denied = client.get("/api/remix/" + path)
+            assert denied.status_code == 403 and denied.json()["detail"]["feature"] == "catalog.remix"
+        assert client.post("/api/remix/sessions", json={"request_id": "demo", "product_id": 1, "file_id": 1}).status_code == 403
+        assert login(client, "wang").json()["can_manage_features"]
+        assert save(client, {"catalog.remix": True}, 3).json()["revision"] == 4
+        assert client.get("/api/features").json() == {"search.semantic": "search.semantic"}
+        assert save(client, {"catalog.remix": False}, 4).json()["revision"] == 5
+        assert client.get("/api/features").json()["catalog.remix"] == "catalog.remix"
+
+
 def test_damaged_value_requires_explicit_recovery(client):
     with client.app.state.database.session() as session:
         session.add(Setting(key=KEY, value={"revision": 2, "flags": {"search.quick": "no"}}, encrypted=False))
@@ -198,7 +235,7 @@ def test_paused_queue_filters_before_limit_and_preserves_attempts(database, sett
             features.checkpoint(session, "embedding.required")
         observed.append(context.job.kind)
 
-    for kind in ("thumb", "inspection", "backup"):
+    for kind in ("thumb", "inspection", "backup", "remix_prompt"):
         queue.register(kind, lambda ctx: observed.append(ctx.job.id))
     queue.register("asset_recovery_apply", apply, exclusive=True)
     flags = {"thumbnail.batch_generate": False, "embedding.required": False, "ops.backup_schedule": False}
@@ -208,6 +245,7 @@ def test_paused_queue_filters_before_limit_and_preserves_attempts(database, sett
         for _ in range(40):
             queue.enqueue("thumb", {}, session=session)
         scheduled = queue.enqueue("backup", {"slot": "2026-11-30 22:00"}, session=session)
+        remix = queue.enqueue("remix_prompt", {}, session=session)
         manual = queue.enqueue("backup", {"slot": None}, session=session)
         task = queue.enqueue("asset_recovery_apply", {"action": "apply"}, session=session)
         inspection = queue.enqueue("inspection", {"slot": None}, session=session)
@@ -217,6 +255,7 @@ def test_paused_queue_filters_before_limit_and_preserves_attempts(database, sett
     assert not queue.run_once()
     with database.session() as session:
         assert session.get(Job, scheduled.id).attempts == 0
+        assert session.get(Job, remix.id).attempts == 0
         waiting = session.get(Job, task.id)
         assert waiting.status == "queued" and waiting.attempts == 0
         assert waiting.payload["waiting_feature"] == "embedding.required"

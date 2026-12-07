@@ -1,14 +1,14 @@
 # NAS 设计资产工作台
 
-公司内网设计资产工作台。当前源码版本为 **V1.1.18**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
+公司内网设计资产工作台。当前源码版本为 **V1.1.19**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
 
-V1.1.18 在提交审核时生成送审单，可刷新查看文件核验进度。同一轮、内容相同的重复请求共用一次核验。管理员可按送审单号追溯每次请求和最终结果。[变更日志](docs/CHANGELOG.md#v1118--2026-12-07) · [部署手册](deploy/README.md) · [现场验收范围](docs/V1.1.7-专项交付报告.md)
+V1.1.19 在 V1.1.18 的送审回执和操作追踪基础上新增「库内产品二创」。新安装或从正式 V1.1.18 升级后，二创默认关闭。工作区、检索结果、项目、商品、文件详情及永久链接中的二创入口均隐藏。[变更日志](docs/CHANGELOG.md#v1119--2026-12-07) · [部署手册](deploy/README.md)
 
-采用 v1.1.17 Windows Docker 安装包部署的工作台，可从发布页下载离线升级包。[v1.1.18 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.18)
+已部署 Windows Docker 版的工作台，可在 GitHub 发布页下载离线升级包和校验值。[v1.1.19 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.19)
 
-本地开发分支在 V1.1.18 基础上新增「库内产品二创」。从工作区「产品二创」选图，或直接在智能检索结果、项目和商品详情中开始。选图后可与模型讨论设计方向、确认方案并导出原图与提示词。[试用说明与业务验收步骤](docs/库内产品二创-试用与验收.md)
+需要启用时，由绑定的开关负责人在「管理 → 功能开关 → WP10」开启「库内产品二创」。业务人员可选择已入库图片，与模型讨论设计方向，确认方案后生成提示词，导出原图与提示词。将参考图发送给视觉模型另由 `remix.allow_images` 控制，默认关闭。[试用说明与业务验收步骤](docs/库内产品二创-试用与验收.md)
 
-工作台提供 WP01–WP14 共 67 项独立功能开关，库内产品二创默认关闭。负责人可在「管理 → 功能开关」预览启停影响、保存原因并查阅变更历史。
+工作台提供 WP01–WP14 共 67 项独立功能开关。负责人可在「管理 → 功能开关」预览启停影响、保存原因并查阅变更历史。
 
 ## 获取源码
 
@@ -19,7 +19,7 @@ git clone https://github.com/OmNell/AI-for-Design-Assets.git
 cd AI-for-Design-Assets
 ```
 
-已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。需要检出固定版本时使用标签 `v1.1.18`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
+已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。需要检出固定版本时使用标签 `v1.1.19`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
 
 ## 开发环境
 
@@ -126,7 +126,7 @@ python -m alembic -c backend/alembic.ini current
 curl http://localhost:8080/api/health
 ```
 
-成功示例为 `{"version":"1.1.18","mode":"dev","database_available":true}`。数据库不可用时返回 503。API 错误采用 `{code,message,detail}`，敏感内部信息留在服务端。非 `/api` 页面路由回退到 `index.html`。未知 API 和缺失的 `/assets/` 资源返回结构化 404。前端未构建时首页返回 404，health 仍可用。
+成功示例为 `{"version":"1.1.19","mode":"dev","database_available":true}`。数据库不可用时返回 503。API 错误采用 `{code,message,detail}`，敏感内部信息留在服务端。非 `/api` 页面路由回退到 `index.html`。未知 API 和缺失的 `/assets/` 资源返回结构化 404。前端未构建时首页返回 404，health 仍可用。
 
 重建验收：停止后端，将开发环境的 `data/` 移至临时备份位置或删除，再启动；应自动生成新数据库及新密钥，health 恢复正常。此操作仅针对可丢弃的开发数据。
 

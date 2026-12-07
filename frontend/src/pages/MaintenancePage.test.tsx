@@ -49,6 +49,18 @@ function button(text: string) {
   return [...document.querySelectorAll('button')].find(node => node.textContent === text)
 }
 
+it('暂停二创后保留异常记录，隐藏进入二创重试的指引', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response({ total: 1, items: [
+    { kind: 'remix_prompt', object_id: 4, job_id: 5, retry: null, reason: '任务中断' },
+  ] })))
+  const path = '/admin/maintenance?tab=errors'
+  mount(path, false, {})
+  await until(() => container.textContent!.includes('由方案本人在二创页面重试'))
+  mount(path, false, { 'catalog.remix': 'catalog.remix' })
+  expect(container.textContent).toContain('任务中断')
+  expect(container.textContent).not.toContain('由方案本人在二创页面重试')
+})
+
 it('核对临时文件后需要逐项清单和二次确认', async () => {
   const calls: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {

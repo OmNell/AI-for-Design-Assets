@@ -1,4 +1,5 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
+import { useRemixAvailable } from '../components/remix/RemixEntry'
 import { changeIndex, searchModeLabels } from '../api/search'
 import { Button, Dialog, Panel, Table as DataTable } from '../components/ui'
 import { useState, type FormEvent, type ReactNode } from 'react'
@@ -250,6 +251,7 @@ function Logs({ search }: { search: boolean }) {
 
 function Errors() {
   const available = useFeatureVisibility()
+  const remixAvailable = useRemixAvailable()
   const cache = useQueryClient()
   const [source, setSource] = useState('all')
   const [page, setPage] = useState(1)
@@ -274,7 +276,7 @@ function Errors() {
             generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,
           })}>{row.retry === 'formal_vector' ? '重试此商品向量' : '重试此索引代次'}</Button>}
         {row.retry === 'candidate' && <Link className={linkClass} to="/settings">检查候选索引</Link>}
-        {row.kind === 'remix_prompt' && <span>由方案本人在二创页面重试</span>}
+        {row.kind === 'remix_prompt' && remixAvailable && <span>由方案本人在二创页面重试</span>}
         {row.retry === 'actor' && row.batch_id && <Link className={linkClass} to={`/batches/${row.batch_id}`}>{row.kind === 'review_submit' ? '查看原批次送审回执' : '由原操作人继续'}</Link>}
         {row.kind === 'archive_broken' && <Link className={linkClass} to="/archive/repairs">修复申请列表</Link>}</td>
     </tr>)}</Table>{errors.data?.total === 0 && <Quiet>暂无待处理异常。</Quiet>}

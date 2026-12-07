@@ -1,10 +1,14 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码为 V1.1.18，Windows 原生服务候选包的默认构建标识为 `v1.1.18-rc.1`。先按本文完成现场验收，再由公司负责人批准上线。[版本变更日志](../docs/CHANGELOG.md#v1118--2026-12-07)
+当前源码为 V1.1.19，Windows 原生服务候选包的默认构建标识为 `v1.1.19-rc.1`。现场上线前按本文核对部署环境。[版本变更日志](../docs/CHANGELOG.md#v1119--2026-12-07)
 
 ## Windows Docker 升级
 
-现有 v1.1.17 Windows Docker 安装和 12 月 7 日的送审热修安装均可使用离线升级包。下载后在部署主机解压，按包内说明升级现有工作台。[v1.1.18 发布及下载](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.18)
+适用于现有 V1.1.18 Windows Docker 安装，也支持使用 V1.1.17 原安装包或送审热修包的实例。下载离线升级 ZIP 并核对 SHA-256，解压至一个新的固定目录，保留原安装和历次升级目录。[v1.1.19 发布及下载](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.19)
+
+在维护窗口暂停写入，在新目录运行 `.\Upgrade.ps1 -Action Apply`。脚本从当前活动数据卷复制出新卷，再启动新版本执行数据库迁移。请预留一份现有数据卷及新镜像的空间。升级沿用目标电脑的数据、配置和密钥。
+
+核对健康接口的版本、既有项目和送审记录，以普通业务账号确认工作区、智能检索及资产详情的二创入口已隐藏。如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。
 
 ## Windows 原生服务部署前准备
 
@@ -34,7 +38,7 @@
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.18-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.19-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -75,13 +79,16 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.18 的 Alembic 头版本为 `0028_action_receipts`。从正式版 V1.1.17 升级时，应用启动后从 `0027_company_map_retirement` 自动迁移到本版。12 月 7 日的送审热修已经使用 `0028_action_receipts`。从 V1.1.16 升级时，应用会依次执行以下迁移。
+V1.1.19 的 Alembic 头版本为 `0029_product_remix`。从正式 V1.1.18 或 12 月 7 日的送审热修升级时，由 `0028_action_receipts` 自动执行最后一步。从 V1.1.17 升级时，由 `0027_company_map_retirement` 开始。从 V1.1.16 升级时，按顺序执行以下迁移。
 
 - `0026_todo_acknowledgements` 保存每个账号已确认的提醒。
 - `0027_company_map_retirement` 增加企业和行业的删除标记。现有条目升级后仍可选择，历史项目和审核记录保留原归属。管理员以后从对照表删除条目时，NAS 目录和原编号会保留。
 - `0028_action_receipts` 登记正在处理的业务请求，为操作日志的对象查询和任务类型查询增加索引。
+- `0029_product_remix` 新增二创会话、操作回执、消息、方案确认和生成记录五张表。原账号、资产、审核记录与 NAS 文件继续沿用。
 
-核对 `/api/health` 的版本。使用源码启动时应为 `1.1.18`，使用默认 Windows 原生候选包时应为 `v1.1.18-rc.1`。用测试批次提交审核，刷新后核对送审单号，并在运营管理的操作日志中按单号查找结果。再到「管理 → 对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
+核对 `/api/health` 的版本。使用源码启动时应为 `1.1.19`，使用默认 Windows 原生候选包时应为 `v1.1.19-rc.1`。用测试批次提交审核，刷新后核对送审单号，并在运营管理的操作日志中按单号查找结果。再到「管理 → 对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用原功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
+
+从正式 V1.1.18 升级时，WP10 的「库内产品二创」默认关闭。需要开放时，由绑定负责人在「管理 → 功能开关」单独启用，并检查正式资产浏览及预览已开启。参考图外发由部署配置 `remix.allow_images` 单独控制，默认关闭。已启用过二创的内部试用库会沿用其保存的开关状态。若将这类实例用作隐藏发布，负责人应先关闭二创并用普通账号复核。[二创使用和模型环境](../docs/库内产品二创-试用与验收.md)
 
 从 V1.1.9 等更早版本升级时，迁移会先补齐项目和企业的外键，再升级到当前版本。在停止旧服务并制作升级前快照后执行升级。失效的本地企业引用会置空，原档案编号会保留以供恢复核验。回退时使用升级前的应用和与其对应的数据库快照。
 
