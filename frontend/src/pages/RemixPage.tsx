@@ -122,7 +122,7 @@ function Workspace({id,user}: {id: number; user?: number}) {
         <form onSubmit={e => {e.preventDefault();send()}} className="space-y-2">
           <div className="space-y-1 rounded-md bg-slate-50 p-2 text-xs text-slate-700">
             <p>{detail.image_egress_allowed ? '已允许向模型发送经过缩小处理的参考图。' : '图片外发已关闭，本轮仅使用文字。'}请只填写允许发送给模型的设计要求。</p>
-            {detail.model_mode === 'dev' && <p>开发模式，未连接真实模型。可先编辑并保存方案。</p>}
+            <p>{detail.model_mode === 'dev' ? '开发模式，未连接真实模型。可先编辑并保存方案。' : '新对话、生成和评审会调用已配置的百炼模型。'}</p>
           </div>
           <label className="text-sm font-medium">你的设计要求或反馈
             <Textarea rows={3} value={text} maxLength={4000} onChange={e => setText(e.target.value)} disabled={busy === '发送'}

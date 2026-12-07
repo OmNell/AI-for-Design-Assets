@@ -48,7 +48,7 @@ def formal_model(ai: AiService, session: Session) -> Model | None:
     if revision is None:
         # WP09 指针未单独记录声明版本，优先验证原默认版本或当前部署声明。
         default = config.model_copy(update={"model_embed": formal.value["name"], "model_embed_version": ""})
-        revision = "" if _model_identity(default, ai.auth.config.mode == "dev")[1] == formal.value["version"] else config.model_embed_version
+        revision = "" if _model_identity(default, ai.auth.config.ai_mode == "dev")[1] == formal.value["version"] else config.model_embed_version
     return Model(formal.value["name"], formal.value["version"], formal.value["generation"], revision)
 
 
@@ -57,7 +57,7 @@ def model_for(ai: AiService, session: Session) -> Model:
     if formal is not None:
         return formal
     config = ai.settings._effective(session)
-    name, version = _model_identity(config, ai.auth.config.mode == "dev")
+    name, version = _model_identity(config, ai.auth.config.ai_mode == "dev")
     if not name:
         raise JobFailure("尚未配置正式向量模型", retryable=False)
     return Model(name, version, revision=config.model_embed_version)
@@ -65,11 +65,12 @@ def model_for(ai: AiService, session: Session) -> Model:
 
 def client_for(ai: AiService, model: Model):
     config = ai.settings.effective()
-    if (config.model_embed.strip() or "fake-embed", config.model_embed_version) == (model.name, model.revision):
+    dev = ai.auth.config.ai_mode == "dev"
+    if (_model_identity(config, dev)[0], config.model_embed_version) == (model.name, model.revision):
         client = ai.client()
     else:
         client = ai.client(config.model_copy(update={"model_embed": model.name, "model_embed_version": model.revision}))
-    if _model_identity(client.config, ai.auth.config.mode == "dev") != (model.name, model.version):
+    if _model_identity(client.config, dev) != (model.name, model.version):
         raise JobFailure("向量服务配置与索引身份不一致", retryable=False)
     return client
 

@@ -152,3 +152,13 @@ def test_duplicate_keys_and_nonenglish_keys_rejected() -> None:
         TagFieldsWrite.model_validate({"version": 1, "fields": [field, field]})
     with pytest.raises(ValidationError):
         TagFieldItem.model_validate({**field, "key": "中文", "label": "品类"})
+
+
+def test_dev_with_bailian_preserves_provider_and_enforces_https(services):
+    ai, _, actor = services
+    ai.auth.config.ai.provider = "bailian"
+    with pytest.raises(AppError, match="HTTPS"):
+        ai.save(actor, ai_body(base_url="http://example.test/v1"), "本机")
+    saved = ai.save(actor, ai_body(), "本机")
+    assert saved.api_key_set and ai.effective().provider == "bailian"
+    assert "provider" not in saved.model_dump()

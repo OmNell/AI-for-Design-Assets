@@ -161,7 +161,7 @@ class RemixService:
             tags = [{"label": FIXED_FIELDS.get(key, key), "value": entry["value"], "source": entry["source"]}
                     for key, entry in facts.get("confirmed_tags", {}).items()]
             return {**summary(room), "receipt": receipt, "created_at": room.created_at, "observation": room.observation,
-                    "model_mode": self.auth.config.mode, "image_egress_allowed": self.auth.config.remix.allow_images,
+                    "model_mode": self.auth.config.ai_mode, "image_egress_allowed": self.auth.config.remix.allow_images,
                     "plan": room.plan, "sources": room.sources, "confirmed_revision": room.confirmed_revision,
                     "source": {"product_name": facts["product_name"], "file_name": facts["file_name"],
                                "description": facts.get("description", ""), "description_source": facts.get("description_source", ""), "tags": tags},

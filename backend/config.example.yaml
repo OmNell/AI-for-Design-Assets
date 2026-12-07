@@ -28,6 +28,8 @@ upload:
   append_max_mb: 50
   fingerprint_algorithm: sha256
 ai:
+  # auto 随运行模式选择；模拟 NAS 联调真实百炼时显式设为 bailian，使用已配置的模型和密钥。
+  provider: auto
   base_url: https://dashscope.aliyuncs.com/compatible-mode/v1
   api_key_enc: ""
   model_vision: ""

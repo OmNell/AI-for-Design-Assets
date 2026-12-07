@@ -91,6 +91,7 @@ class JobsConfig(Section):
 
 
 class AiConfig(Section):
+    provider: Literal["auto", "bailian"] = "auto"
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
     api_key_enc: SecretStr = SecretStr("")
     model_vision: str = ""
@@ -176,6 +177,11 @@ class Settings(BaseSettings):
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     paths: PathsConfig = Field(default_factory=PathsConfig)
     recovery: RecoveryConfig = Field(default_factory=RecoveryConfig)
+
+    @property
+    def ai_mode(self) -> Literal["dev", "prod"]:
+        """模型模式独立于模拟 NAS；生产部署始终调用百炼。"""
+        return "prod" if self.ai.provider == "bailian" else self.mode
 
     @model_validator(mode="after")
     def unique_dev_users(self) -> Settings:

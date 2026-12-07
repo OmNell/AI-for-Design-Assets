@@ -1,7 +1,7 @@
 """库内二创：受约束的对话补丁、固定方案的有限生成与独立评审。"""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from functools import lru_cache
 import hashlib
@@ -118,6 +118,33 @@ class _Budget:
         self.before(self.calls)
 
 
+class _ContractError(ValueError):
+    """仅由本地校验构造，字段名经过白名单过滤；不能拷贝异常输入。"""
+    def __init__(self, problem: str, fields: Iterable[str] = ()) -> None:
+        names = sorted(set(fields) & set(Plan.model_fields))
+        self.feedback = problem + ("（" + "、".join(names) + "）" if names else "")
+        super().__init__(self.feedback)
+
+
+def _validation_feedback(exc: ValueError, schema: type[BaseModel]) -> str:
+    if isinstance(exc, _ContractError):
+        return exc.feedback
+    if not isinstance(exc, ValidationError):
+        return "请核对输出结构和引文依据"
+    allowed = set(schema.model_fields) | set(Plan.model_fields) | set(Issue.model_fields)
+    hints = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False)[:5]:
+        kind = {
+            "missing": "缺少必填字段", "extra_forbidden": "出现未允许字段",
+            "json_invalid": "不是完整 JSON 对象", "dict_type": "应为 JSON 对象",
+            "list_type": "应为 JSON 数组", "string_type": "应为字符串",
+            "literal_error": "值不在枚举中", "value_error": "字段组合不一致",
+        }.get(error["type"], "字段不符合规定的类型或长度")
+        path = ".".join(x for x in error["loc"] if isinstance(x, str) and x in allowed)
+        hints.append((path + " " if path else "") + kind)
+    return "；".join(dict.fromkeys(hints))
+
+
 def _structured(client: AiClient, budget: _Budget, task: str, data: dict, schema: type[Result],
                 clean: Sanitize, *, image: bytes | None = None,
                 check: Callable[[Result, dict], None] | None = None) -> Result:
@@ -150,11 +177,12 @@ def _structured(client: AiClient, budget: _Budget, task: str, data: dict, schema
             if check:
                 check(result, payload)
             return result
-        except (ValueError, ValidationError):
+        except ValueError as exc:
+            feedback = _validation_feedback(exc, schema)
             if repairs:
-                raise AiCallError("模型连续返回无效结构或缺少核对依据，可重试。") from None
+                raise AiCallError(f"模型连续返回无效结构或缺少核对依据：{feedback}。可重试。") from None
             repairs += 1
-            instruction = _template(task) + "\n上次回答未通过结构或依据校验。请按约定返回完整且有依据的 JSON。"
+            instruction = _template(task) + f"\n上次回答的校验问题：{feedback}。请按约定重新返回完整 JSON。"
 
 
 def _facts(facts: dict) -> dict:
@@ -187,9 +215,12 @@ def dialogue(client: AiClient, config: RemixConfig, *, facts: dict, draft: dict,
 
     def grounded(reply: DialogueReply, sent: dict) -> None:
         Plan.model_validate(reply.proposed_changes)
-        if (set(reply.evidence) != set(reply.proposed_changes)
-                or any(quote not in sent["user_message"] for quote in reply.evidence.values())):
-            raise ValueError("变更缺少本轮用户话语的依据")
+        key_difference = set(reply.evidence) ^ set(reply.proposed_changes)
+        if key_difference:
+            raise _ContractError("evidence 与 proposed_changes 的键必须完全相同", key_difference)
+        nonverbatim = [k for k, q in reply.evidence.items() if q not in sent["user_message"]]
+        if nonverbatim:
+            raise _ContractError("evidence 须从 user_message 逐字复制连续原文", nonverbatim)
 
     answer = _structured(client, budget, "dialogue", payload, DialogueReply, clean, check=grounded)
     guard()
@@ -219,14 +250,16 @@ def run_loop(client: AiClient, config: RemixConfig, *, plan: dict, facts: dict, 
         if result.decision != "pass":
             return
         required = {key for key, value in sent["fixed_plan"].items() if value and key != "questions"}
-        if set(result.evidence) != required or any(q not in sent["candidate"] for q in result.evidence.values()):
-            raise ValueError("通过结论须附各字段在候选文本中的对应原文")
+        if fields := set(result.evidence) ^ required:
+            raise _ContractError("通过时 evidence 的键须与非空方案字段一一对应", fields)
+        if fields := [k for k, q in result.evidence.items() if q not in sent["candidate"]]:
+            raise _ContractError("通过时 evidence 须从 candidate 逐字复制连续原文", fields)
 
     def check_candidate(result: Candidate, sent: dict) -> None:
         if not re.search(r"[\u3400-\u9fff]", result.prompt):
-            raise ValueError("候选应为中文自然语言指令")
+            raise _ContractError("候选应为中文自然语言指令")
         if clean({"candidate": result.prompt})["candidate"] != result.prompt:
-            raise ValueError("候选包含不允许对外传输的信息")
+            raise _ContractError("候选包含不允许对外传输的信息")
 
     try:
         if clean({"plan": frozen})["plan"] != frozen:

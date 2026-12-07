@@ -66,11 +66,11 @@ class AiService:
 
     def client(self, config: AiConfig | None = None) -> AiClient | FakeAiClient:
         config = config if config is not None else self.settings.effective()
-        signature = (self.auth.config.mode, config.base_url, config.api_key_enc.get_secret_value(), config.model_vision,
+        signature = (self.auth.config.ai_mode, config.base_url, config.api_key_enc.get_secret_value(), config.model_vision,
                      config.model_text, config.model_text_version, config.model_embed, config.model_embed_version, config.concurrency, config.timeout_s, config.retries)
         with self.auth.lock:
             if signature not in self._clients:
-                factory = FakeAiClient if self.auth.config.mode == "dev" else AiClient
+                factory = FakeAiClient if self.auth.config.ai_mode == "dev" else AiClient
                 self._clients[signature] = factory(config, self.auth.database, self.cipher)
             client = self._clients[signature]
             client.activate_limit()

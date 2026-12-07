@@ -275,3 +275,74 @@ def test_model_output_cannot_change_state_or_clear_an_unrelated_property_without
 def test_inspiration_explicitly_disclaims_original_outline():
     assert confirmation_problem({**INSPIRE, "goal": "不保留原磁带轮廓", "keep": "只保留记忆创意，不必保留外形",
                                  "change": "方形改成圆形"}) is None
+
+
+def test_remix_omni_observation_uses_direct_text_stream_and_passes_observation_to_text_model(tmp_path, database):
+    cipher = SecretCipher(tmp_path / "key")
+    config = AiConfig(model_vision="qwen3.8-omni-flash", model_text="qwen4-max", retries=0,
+                      api_key_enc=SecretStr(cipher.encrypt("fixture-token")))
+    received = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        received.append(payload["model"])
+        assert request.url.path.endswith("/chat/completions")
+        if payload["model"] == config.model_vision:
+            assert payload["stream"] is True and payload["modalities"] == ["text"]
+            assert payload["stream_options"] == {"include_usage": True}
+            assert payload["reasoning_effort"] == "none" and payload["max_tokens"] == 4096
+            assert payload["messages"][1]["content"][1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+            frames = [
+                {"choices": [{"delta": {"reasoning_content": "假的思考片段"}}]},
+                {"choices": [{"delta": {"content": '{"observation":"红色外观"}'}, "finish_reason": "stop"}]},
+                {"choices": [], "usage": {"total_tokens": 8}},
+            ]
+            events = "".join("data: " + json.dumps(frame) + "\n\n" for frame in frames)
+            return httpx.Response(200, text=events + "data: [DONE]\n\n", headers={"Content-Type": "text/event-stream"})
+        assert payload["model"] == config.model_text and payload["enable_thinking"] is False
+        assert payload["max_completion_tokens"] == 4096 and "reasoning_effort" not in payload
+        assert "stream" not in payload and "max_tokens" not in payload
+        data = json.loads(payload["messages"][1]["content"])
+        assert data["visual_observation"] == "红色外观"
+        reply = {"assistant_message": "想怎么调整配色？", "proposed_changes": {}, "evidence": {},
+                 "options": [], "questions": []}
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(reply)}, "finish_reason": "stop"}]})
+
+    image = BytesIO()
+    with Image.new("RGB", (20, 20), "red") as picture:
+        picture.save(image, format="JPEG")
+    client = AiClient(config, database, cipher, httpx.MockTransport(handler))
+    try:
+        reply = dialogue(client, RemixConfig(allow_images=True), facts={}, draft={}, history=[],
+                         message="帮我改改颜色", image=image.getvalue(), guard=lambda: None, clean=lambda data: data)
+        assert reply.observation == "红色外观" and received == [config.model_vision, config.model_text]
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize(("invalid", "expected_hint"), [
+    ({"proposed_changes": {"color": "红色"}, "evidence": {"color": "保密的伪引文"}},
+     "evidence 须从 user_message 逐字复制连续原文（color）"),
+    ({"proposed_changes": {"保密的未知字段": "保密内容"}, "evidence": {"保密的未知字段": "红色"}},
+     "出现未允许字段"),
+    ({"proposed_changes": [], "evidence": {}}, "proposed_changes 应为 JSON 对象"),
+])
+def test_dialogue_repair_identifies_only_safe_fields_and_error_kind(invalid, expected_hint):
+    valid = {"assistant_message": "按红色改壳。", "proposed_changes": {"color": "红色"},
+             "evidence": {"color": "红色"}, "options": [], "questions": []}
+    seen = []
+
+    class RepairScript(Script):
+        def remix_once(self, task, instruction, data, **kwargs):
+            seen.append(instruction)
+            return super().remix_once(task, instruction, data, **kwargs)
+
+    args = dict(facts={}, draft={}, history=[], message="只将外壳改成红色",
+                guard=lambda: None, clean=lambda data: data)
+    wrong = {**valid, **invalid}
+    answer = dialogue(RepairScript(wrong, valid), RemixConfig(), **args)
+    assert answer.proposed_changes == {"color": "红色"} and len(seen) == 2
+    assert expected_hint in seen[-1] and "保密" not in seen[-1] and args["message"] not in seen[-1]
+    with pytest.raises(AiCallError) as exc:
+        dialogue(RepairScript(wrong, wrong), RemixConfig(), **args)
+    assert expected_hint in exc.value.message and "保密" not in exc.value.message

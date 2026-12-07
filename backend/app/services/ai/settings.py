@@ -33,6 +33,7 @@ class AiSettingsService:
         values = base.model_dump()
         if isinstance(row.value, dict):
             values.update(row.value)
+            values["provider"] = base.provider  # 模型来源只由部署配置决定。
         return AiConfig.model_validate(values)
 
     def effective(self) -> AiConfig:
@@ -41,7 +42,7 @@ class AiSettingsService:
 
     @staticmethod
     def _public(config: AiConfig) -> AiSettingsResponse:
-        return AiSettingsResponse(**config.model_dump(exclude={"api_key_enc"}),
+        return AiSettingsResponse(**config.model_dump(exclude={"api_key_enc", "provider"}),
                                   api_key_set=bool(config.api_key_enc.get_secret_value()))
 
     def read(self, actor: User) -> AiSettingsResponse:
@@ -53,14 +54,14 @@ class AiSettingsService:
         with self.auth.lock, self.auth.database.session() as session:
             require_admin(session, actor)
             self.auth.features.require(session, "ai.config_edit")
-            if self.auth.config.mode == "prod":
+            if self.auth.config.ai_mode == "prod":
                 try:
                     url = httpx.URL(body.base_url)
                     valid_url = url.scheme == "https" and bool(url.host)
                 except (httpx.InvalidURL, ValueError):
                     valid_url = False
                 if not valid_url:
-                    raise AppError("invalid_ai_url", "生产模式的百炼接口地址必须使用 HTTPS", 422)
+                    raise AppError("invalid_ai_url", "百炼接口地址必须使用 HTTPS", 422)
             current = self._effective(session)
             before = self._public(current)
             values = body.model_dump(exclude={"api_key"})

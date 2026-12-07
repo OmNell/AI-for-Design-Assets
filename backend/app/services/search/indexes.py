@@ -140,7 +140,7 @@ class IndexService:
 
     def _model_issue(self, session: Session, model: vectors.Model) -> str | None:
         config = self.ai.settings._effective(session)
-        dev = self.auth.config.mode == "dev"
+        dev = self.auth.config.ai_mode == "dev"
         if not dev:
             key = config.api_key_enc.get_secret_value()
             if not key:
@@ -173,7 +173,7 @@ class IndexService:
                 raise AppError("candidate_exists", "已有候选索引，请重试或取消该候选", 409)
             config = self.ai.settings._effective(session).model_copy(update={
                 "model_embed": data.name, "model_embed_version": data.revision})
-            name, version = vectors._model_identity(config, self.auth.config.mode == "dev")
+            name, version = vectors._model_identity(config, self.auth.config.ai_mode == "dev")
             if (name, version) == (formal.name, formal.version):
                 raise AppError("same_model", "候选模型或版本须与正式索引不同", 422)
             index_max = session.scalar(select(func.max(EmbeddingIndex.generation))) or 0
@@ -247,7 +247,7 @@ class IndexService:
         if not state.verified or state.running:
             raise AppError("index_incomplete", "索引未完成完整性校验，暂不能切换", 409, state.model_dump())
         config = self.ai.settings._effective(session).model_copy(update={"model_embed": row.name, "model_embed_version": row.revision})
-        if vectors._model_identity(config, self.auth.config.mode == "dev") != (row.name, row.version):
+        if vectors._model_identity(config, self.auth.config.ai_mode == "dev") != (row.name, row.version):
             raise AppError("index_provider_changed", "向量服务配置已变化，无法使用该索引", 409)
         formal = self._formal_row(session)
         if formal is None:

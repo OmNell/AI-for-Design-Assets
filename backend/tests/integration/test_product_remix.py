@@ -331,3 +331,13 @@ def test_replay_returns_original_receipt_after_newer_revision_and_run(session_fl
     assert replay["receipt"] == first and replay["revision"] == new_rev
     assert len(replay["runs"]) == 2 and replay["runs"][0]["id"] == second["run_id"] != first["run_id"]
     assert ok(flow.call("one", "POST", BASE, create))["receipt"] == room["receipt"]
+
+
+def test_room_reports_live_model_with_simulated_storage(session_flow):
+    flow, _, _, room = session_flow
+    assert room["model_mode"] == "dev"
+    app_config = flow.client.app.state.remix.auth.config
+    app_config.ai.provider = "bailian"
+    assert app_config.mode == "dev"
+    detail = ok(flow.call("one", "GET", f"{BASE}/{room['id']}"))
+    assert detail["model_mode"] == "prod"

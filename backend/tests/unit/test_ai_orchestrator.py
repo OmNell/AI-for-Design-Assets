@@ -98,3 +98,29 @@ def test_ambiguous_company_alias_does_not_invent_location(service: tuple[AiServi
         session.add_all([CompanyIndustryMap(company_name=name, aliases=['企业'], company_seq=seq, industry_name='行业', industry_seq=1) for seq, name in enumerate(['甲企业', '乙企业'], 1)])
     with ai.auth.database.session() as session:
         assert ai._recommend(session, session.get(Batch, batch.id)) is None
+
+
+def test_live_ai_opt_in_keeps_dev_nas_and_checks_real_model(service):
+    from app.services.ai.client import AiCallError, AiClient, FakeAiClient
+    from app.services.ingest import vectors
+    from app.services.jobs import JobFailure
+
+    ai, _, _ = service
+    app_settings = ai.auth.config
+    fake = ai.client()
+    assert type(fake) is FakeAiClient and app_settings.ai_mode == "dev"
+    with ai.auth.database.session() as session:
+        mock_model = vectors.model_for(ai, session)
+    app_settings.ai.provider = "bailian"
+    assert app_settings.mode == "dev" and app_settings.ai_mode == "prod"
+    assert type(ai.client()) is AiClient
+    with ai.auth.database.session() as session, pytest.raises(JobFailure, match="尚未配置正式向量模型"):
+        vectors.model_for(ai, session)
+    app_settings.ai.model_embed = mock_model.name
+    with ai.auth.database.session() as session:
+        assert vectors.model_for(ai, session).version != mock_model.version
+    with pytest.raises(AiCallError, match="模型|Key"):
+        ai.client().remix_once("remix_dialogue", "试用", {}, image=None, deadline=0, before_request=lambda: pytest.fail("未配置不应请求模型"))
+    app_settings.ai.provider = "auto"
+    app_settings.mode = "prod"
+    assert app_settings.ai_mode == "prod" and type(ai.client()) is AiClient

@@ -91,7 +91,7 @@ class SearchService:
             config = self.ai.settings._effective(session)
             fields = [{"key": row.key, "label": row.label, "hint": redactor.clean(row.hint), "version": row.version}
                       for row in fixed_fields(session)]
-            signature = [query, config.model_text, config.base_url, config.model_text_version, fields]
+            signature = [self.auth.config.ai_mode, query, config.model_text, config.base_url, config.model_text_version, fields]
             key = vectors.text_hash(json.dumps(signature, ensure_ascii=False, sort_keys=True))
             cached = session.get(QueryCache, key)
             cached_conditions = cached.conditions if cached else None

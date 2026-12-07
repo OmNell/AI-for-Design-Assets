@@ -148,6 +148,7 @@ def _runtime_config(source: Settings, destination: Settings | None, cipher: Secr
         ai_key = (cipher.encrypt(destination_cipher.decrypt(destination_ai_key)) if destination_ai_key else "")
         if not any((destination_ai_key, config.ai.model_vision, config.ai.model_text, config.ai.model_embed)):
             raw["ai"] = source.ai.model_dump(mode="json")
+            raw["ai"]["provider"] = destination.ai.provider  # 是否允许真实模型调用由目标部署选择。
             ai_key = original_ai_key
     raw["nas"]["system_password_enc"] = nas_key
     raw["ai"]["api_key_enc"] = ai_key

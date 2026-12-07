@@ -98,3 +98,25 @@ def test_read_only_does_not_create_key_or_rewrite_acl(tmp_path, monkeypatch):
 
     monkeypatch.setattr(crypto, "restrict_key_permissions", unexpected_acl_change)
     assert SecretCipher(target, read_only=True).decrypt(token) == "测试密文"
+
+
+def test_ai_provider_opt_in_is_file_or_env_scoped(tmp_path, monkeypatch):
+    path = tmp_path / "config.yaml"
+    path.write_text("mode: dev\nai:\n  provider: bailian\n", encoding="utf-8")
+    assert load_settings(path).ai_mode == "prod"
+    monkeypatch.setenv("NASWB_AI__PROVIDER", "auto")
+    assert load_settings(path).ai_mode == "dev"
+    monkeypatch.setenv("NASWB_AI__PROVIDER", "fake")
+    with pytest.raises(ValidationError):
+        load_settings(path)
+
+
+def test_restored_model_config_preserves_target_provider(settings):
+    from app.services.backup.recovery import _runtime_config
+
+    source = settings.model_copy(deep=True)
+    source.ai.provider = "bailian"
+    source.ai.model_text = "configured-text-model"
+    restored = _runtime_config(source, settings, SecretCipher(settings.paths.data_dir))
+    assert restored["ai"]["model_text"] == source.ai.model_text
+    assert restored["ai"]["provider"] == "auto"

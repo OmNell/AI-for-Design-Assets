@@ -139,6 +139,13 @@ def _text_budget(model: str, tokens: int) -> dict[str, object]:
     return {"max_tokens": tokens}
 
 
+def _direct_answer_budget(model: str, tokens: int) -> dict[str, object]:
+    options = _text_budget(model, tokens)
+    if model.strip().casefold() == _OMNI_TEXT_MODEL:
+        options["reasoning_effort"] = "none"
+    return options
+
+
 def _provider_hint(body: object) -> str:
     if not isinstance(body, dict):
         return ""
@@ -441,7 +448,7 @@ class AiClient:
             validate_review_image(image)
             content = [{"type": "text", "text": content}, {"type": "image_url", "image_url": {
                 "url": "data:image/jpeg;base64," + base64.b64encode(image).decode("ascii")}}]
-        payload = {"model": model, **_text_budget(model, 4096), "messages": [
+        payload = {"model": model, **_direct_answer_budget(model, 4096), "messages": [
             {"role": "system", "content": instruction}, {"role": "user", "content": content}]}
         with _LIMITER.slot(deadline):
             before_request()
@@ -504,9 +511,7 @@ class AiClient:
                 if kind == "vision":
                     content = [{"type": "text", "text": "请用一句话回答图片的主色。"}, {"type": "image_url", "image_url": {
                         "url": "data:image/jpeg;base64," + base64.b64encode(_test_image()).decode("ascii")}}]
-                payload.update(_text_budget(model, _TEST_TOKENS))
-                if model.strip().casefold() == _OMNI_TEXT_MODEL:
-                    payload["reasoning_effort"] = "none"
+                payload.update(_direct_answer_budget(model, _TEST_TOKENS))
                 payload["messages"] = [{"role": "user", "content": content}]
                 action = lambda model=model, payload=payload: self._chat(model, payload, diagnostics=True)
             try:

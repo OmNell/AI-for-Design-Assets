@@ -76,6 +76,7 @@ it('从实际选中的项目细节图创建会话并使用绑定预览，缺少�
 
 it('组合两个设计方向后仅发送选定的提议，确认后创建一次任务并恢复通过状态',async () => {
   let state=structuredClone(empty)
+  state.model_mode='prod'
   respond((url,body) => {
     if (url.endsWith('/messages')) state={...state,revision:2,messages:[...state.messages,{id:2,role:'user',content:String(body.text),options:[],questions:[]}]}
     if (url.endsWith('/confirm')) state={...state,confirmed_revision:2}
@@ -84,6 +85,7 @@ it('组合两个设计方向后仅发送选定的提议，确认后创建一次�
   })
   mount('/remix/23')
   await wait(() => !!button('发送'))
+  expect(host.textContent).toContain('调用已配置的百炼模型')
   act(() => host.querySelectorAll<HTMLInputElement>('input[type=checkbox]').forEach(el => el.click()))
   act(() => button('发送')!.click())
   await wait(() => host.textContent!.includes('采用方向：哑光银；红色外壳'))
