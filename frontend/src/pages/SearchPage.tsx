@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { searchAssets, searchClick, searchModeLabels, type SearchFilters, type SearchHit, type SearchInput, type SearchMode, type SearchResult } from '../api/search'
+import { createSearchIntent, searchAssets, searchClick, searchModeLabels, type SearchFilters, type SearchHit, type SearchInput, type SearchMode, type SearchResult } from '../api/search'
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { getCatalogTree } from '../api/audit'
 import { thumbUrl } from '../api/catalog'
@@ -47,13 +47,14 @@ export function SearchPage() {
     pending.current?.abort()
     const controller = new AbortController()
     pending.current = controller
-    setInput(data)
+    const request = { ...data, intent_id: data.intent_id ?? createSearchIntent() }
+    setInput(request)
     setResult(undefined)
     setBusy(true)
     setError('')
     setSelected(undefined)
     try {
-      const found = await searchAssets(data, controller.signal)
+      const found = await searchAssets(request, controller.signal)
       if (revision !== sequence.current) return
       if (found.mode !== data.mode) throw new Error('返回的检索模式与请求不一致，请刷新工作台后重试')
       setResult(found)
@@ -72,8 +73,17 @@ export function SearchPage() {
   useEffect(() => {
     if (!entry) return
     setText(entry); setFilters(initialFilters); setMode('quick')
-    if (quick) void run({ ...initialFilters, query: entry, mode: 'quick', remove: [] })
-  }, [entry, location.key, quick, run])
+    if (!quick) return
+    const searchIntent = location.state?.searchIntent
+    if (typeof searchIntent !== 'string' || !/^[0-9a-f]{32}$/.test(searchIntent)) {
+      // 从书签或复制链接进入时，为这条浏览器历史记录补齐编号。
+      navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, {
+        replace: true, state: { ...location.state, searchIntent: createSearchIntent() },
+      })
+      return
+    }
+    void run({ ...initialFilters, query: entry, mode: 'quick', remove: [], intent_id: searchIntent })
+  }, [entry, location.key, location.pathname, location.search, location.hash, location.state, navigate, quick, run])
   useEffect(() => () => { sequence.current++; pending.current?.abort() }, [])
   useEffect(() => {
     if (input && !available(`search.${input.mode}`)) {
@@ -91,7 +101,7 @@ export function SearchPage() {
     setMode(next); setInput(undefined); setResult(undefined); setError(''); setBusy(false); setSelected(undefined)
   }
   const submit = () => void run({ ...filters, query: text.trim(), mode, remove: [] })
-  const remove = (condition: string) => { if (input) void run({ ...input, remove: [...input.remove, condition] }) }
+  const remove = (condition: string) => { if (input) void run({ ...input, intent_id: createSearchIntent(), remove: [...input.remove, condition] }) }
   const track = (kind: 'product' | 'project', id: number) => {
     if (result) void searchClick(result.search_id, kind, id).catch(() => undefined)
   }

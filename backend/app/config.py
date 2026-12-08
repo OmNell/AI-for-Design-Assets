@@ -146,6 +146,10 @@ class DevUser(Section):
     permissions: dict[Literal["formal", "temp", "backup"], Literal["none", "read", "write"]] = Field(default_factory=dict)
 
 
+class UsageConfig(Section):
+    excluded_usernames: list[str] = Field(default_factory=list)
+
+
 class FeatureControlConfig(Section):
     user_id: int | None = Field(default=None, gt=0)
     username: str = Field(default="", max_length=256)
@@ -164,6 +168,7 @@ class Settings(BaseSettings):
     )
     mode: Literal["dev", "prod"] = "dev"
     bootstrap_admin: str = ""
+    usage: UsageConfig = Field(default_factory=UsageConfig)
     feature_control: FeatureControlConfig = Field(default_factory=FeatureControlConfig)
     dev_users: list[DevUser] = Field(default_factory=list)
     server: ServerConfig = Field(default_factory=ServerConfig)

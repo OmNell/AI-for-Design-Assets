@@ -80,6 +80,8 @@ def test_upload_duplicate_out_of_order_complete_confirm(upload_client: TestClien
     done = finish(client, batch)
     assert done.status_code == 200 and done.json()["status"] == "已暂存"
     assert finish(client, batch).json()["status"] == "已暂存"
+    day = client.get("/api/usage/dashboard").json()["days"][-1]
+    assert (day["new_files"], day["files"], day["bytes"]) == (1, 1, 10)
     assert file_path(client, batch).read_bytes() == b"abcdefghij"
     assert done.json()["files"][0]["fingerprint"] == hashlib.sha256(b"abcdefghij").hexdigest()
     describe_all(client, f'/api/batches/{batch["id"]}')

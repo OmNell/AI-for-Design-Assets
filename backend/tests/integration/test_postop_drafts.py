@@ -70,6 +70,8 @@ def test_document_supplement_full_sha_and_no_ai(formal):
         "01定稿文件/新稿.ai": b"new content",
         "单品/旧杯.jpg": image_bytes("blue"),
     })
+    day = flow.call("one", "GET", "/api/usage/dashboard").json()["days"][-1]
+    assert (day["extra_files"], day["projects"]) == (3, 1)
     op = flow.call("one", "GET", base + "/operation").json()
     kinds = {row["rel_path"]: row["conflict"] for row in op["conflicts"]}
     assert kinds == {"01定稿文件/旧稿.ai": "conflict", "01定稿文件/新稿.ai": "new", "单品/旧杯.jpg": "duplicate"}

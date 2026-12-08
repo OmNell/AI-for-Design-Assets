@@ -73,6 +73,7 @@ FEATURES: dict[str, Feature] = {
     "ops.system_settings_edit": Feature("ops.system_settings_edit", "系统参数编辑", 13, "分别暂停对应写操作。保留已有诊断、读取和清理预览。清理执行仍须满足原有目标限制和确认。"),
     "ops.oplog_export": Feature("ops.oplog_export", "导出操作日志", 13, "日志查询和写入保留。后台重试也须检查原任务所属功能，避免绕过暂停。"),
     "ops.searchlog_export": Feature("ops.searchlog_export", "导出搜索日志", 13, "日志查询和写入保留。后台重试也须检查原任务所属功能，避免绕过暂停。"),
+    "ops.usage_dashboard": Feature("ops.usage_dashboard", "使用看板", 13, "开放使用趋势、每日汇总和管理员导出。暂停后隐藏入口并关闭查询，后台继续累计业务数据。"),
     "ops.job_retry": Feature("ops.job_retry", "后台任务手动重试", 13, "日志查询和写入保留。后台重试也须检查原任务所属功能，避免绕过暂停。"),
     "ops.thumbnail_rebuild": Feature("ops.thumbnail_rebuild", "正式缩略图重建", 13, "正式缩略图独立于批次缩略图。关闭重建时暂停新建、补齐和重试。索引取消及经原校验的回滚保留为恢复操作。"),
     "ops.vector_rebuild": Feature("ops.vector_rebuild", "正式和候选索引重建与补齐", 13, "正式缩略图独立于批次缩略图。关闭重建时暂停新建、补齐和重试。索引取消及经原校验的回滚保留为恢复操作。"),

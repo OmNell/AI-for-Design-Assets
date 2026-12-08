@@ -56,7 +56,7 @@ const remixButton = (element: Element | null) => [...element?.querySelectorAll('
 const projectRemix = () => [...host.querySelectorAll('a')].find(link => link.textContent?.includes('二创'))
 
 it('发送筛选条件、显示降级并在删除解释条件后重新检索', async () => {
-  const bodies: unknown[] = []
+  const bodies: { intent_id: string }[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
     if (url === '/api/catalog/tree') return new Response(JSON.stringify([{ industries: [{ id: 2, name: '酒业', companies: [] }] }]))
     bodies.push(JSON.parse(String(options.body)))
@@ -75,10 +75,37 @@ it('发送筛选条件、显示降级并在删除解释条件后重新检索', a
   expect(host.textContent).toContain('因 NAS 权限')
   expect(host.textContent).toContain('AI 搜索部分能力不可用')
   expect(host.textContent).toContain('没有找到匹配商品')
-  expect(bodies[0]).toEqual({ mode: 'semantic', query: '瓷器', won: true, industry: '2', company: '', remove: [] })
+  expect(bodies[0]).toEqual({ intent_id: expect.stringMatching(/^[0-9a-f]{32}$/), mode: 'semantic', query: '瓷器', won: true, industry: '2', company: '', remove: [] })
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="移除 材质 · 陶瓷、瓷器"]')!.click())
   await until(() => bodies.length === 2 && !host.textContent!.includes('已使用关键词检索'))
-  expect(bodies[1]).toEqual({ mode: 'semantic', query: '瓷器', won: true, industry: '2', company: '', remove: ['material'] })
+  expect(bodies[1].intent_id).not.toBe(bodies[0].intent_id)
+  expect(bodies[1]).toEqual({ intent_id: expect.stringMatching(/^[0-9a-f]{32}$/), mode: 'semantic', query: '瓷器', won: true, industry: '2', company: '', remove: ['material'] })
+})
+
+it('书签恢复和失败重试复用检索编号，主动重搜产生新编号', async () => {
+  const intents: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/catalog/tree') return new Response('[]')
+    intents.push(JSON.parse(String(options.body)).intent_id)
+    if (intents.length === 1) return new Response('{"message":"测试检索失败"}', { status: 503 })
+    return new Response(JSON.stringify({ ...base, mode: 'quick' }))
+  }))
+  const renderEntry = (key: string) => act(() => root.render(<MemoryRouter initialEntries={['/search?q=陶瓷']}>
+    <QueryClientProvider client={cache}><SearchPage key={key} /></QueryClientProvider>
+  </MemoryRouter>))
+  renderEntry('opened')
+  await until(() => host.textContent!.includes('测试检索失败'))
+  const retry = [...host.querySelectorAll('button')].find(button => button.textContent?.includes('重试'))
+  expect(retry).toBeDefined()
+  act(() => retry!.click())
+  await until(() => intents.length === 2)
+  renderEntry('restored')
+  await until(() => intents.length === 3)
+  act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+  await until(() => intents.length === 4)
+  expect(intents[0]).toMatch(/^[0-9a-f]{32}$/)
+  expect(intents.slice(0, 3)).toEqual(Array(3).fill(intents[0]))
+  expect(intents[3]).not.toBe(intents[0])
 })
 
 it('两种结果视图保留完整的长标签和商品链接，搜索错误有提示', async () => {
@@ -188,7 +215,7 @@ it('切换模式保留输入与三个筛选、清理旧请求，当前结果共�
   expect(area.value).toBe('陶瓷茶具')
   expect(area.placeholder).toContain('高净值客户')
   submit()
-  expect(calls[1].body).toEqual({ ...calls[0].body, mode: 'semantic' })
+  expect(calls[1].body).toEqual({ ...calls[0].body, mode: 'semantic', intent_id: expect.stringMatching(/^[0-9a-f]{32}$/) })
   resolve(1, 'semantic', '商务茶具', '符合商务赠礼需求')
   await until(() => host.textContent!.includes('符合商务赠礼需求'))
   resolve(0, 'quick', '旧请求结果', '旧的匹配理由')

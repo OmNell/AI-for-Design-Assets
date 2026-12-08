@@ -40,6 +40,8 @@ from app.services.maintenance.cleanup import CleanupService
 from app.services.maintenance.settings import SystemService
 from app.api.auth import router as auth_router
 from app.api.features import router as features_router
+from app.api.usage import router as usage_router
+from app.services.usage import recover_searches
 from app.api.nas_browser import router as nas_browser_router
 from app.services.nas_browser import NasBrowser
 from app.api.nas_settings import router as nas_settings_router
@@ -130,6 +132,8 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             application.state.database = database
             application.state.action_receipts = ActionReceipts(database)
             application.state.action_receipts.recover()
+            with database.session() as session:
+                recover_searches(session)
             pool = create_session_pool(config)
             application.state.auth = AuthService(database, pool, config)
             application.state.nas_browser = NasBrowser(application.state.auth)
@@ -269,6 +273,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     application.include_router(nas_browser_router)
     application.include_router(auth_router)
     application.include_router(features_router)
+    application.include_router(usage_router)
     application.include_router(admin_router)
     application.include_router(maintenance_router)
     application.include_router(recovery_router)

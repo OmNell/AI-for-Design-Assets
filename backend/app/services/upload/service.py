@@ -20,6 +20,7 @@ from app.db.models import Batch, BatchFile, BatchProduct, HCodeSequence, Preflig
 from app.errors import AppError
 from app.schemas.auth import Role
 from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, RetryAiInput, UploadFileResponse
+from app.services.usage import record_upload
 from app.services.admin.company_map import active_company, batch_affiliation, match_company, recommended_path
 from app.services.auth.service import AuthService, LoginContext, is_expired, token_hash
 from app.services.features.jobs import paused_ai_feature
@@ -750,6 +751,8 @@ class UploadService:
             if batch.kind == "supplement":
                 classify_file(file, catalog_files(session, batch.project_id).get(file.rel_path.casefold()))
             self._hashes.pop((batch_id, file_id), None)
+            record_upload(session, login.user.id, batch.batch_no, file.rel_path, digest, file.size,
+                          "extra" if batch.kind == "supplement" else "new")
             self._log(session, batch, "文件上传完成", "uploader", host)
             if self.thumbs is not None and file.conflict != "duplicate":
                 self.thumbs.enqueue(session, batch, file)

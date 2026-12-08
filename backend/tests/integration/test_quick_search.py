@@ -5,6 +5,7 @@ import httpx
 import pytest
 from sqlalchemy import event, func, select
 
+from app.errors import AppError
 from app.db.models import AiCall, CompanyIndustryMap, Product, ProductTag, Project, SearchLog
 from app.services.ai.client import AiClient
 from app.services.ingest import vectors
@@ -52,6 +53,30 @@ def quick(flow, term, **extra):
     assert result["usage"] == [] and result["vector_candidates"] == 0 and result["index_generation"] is None
     assert all(row["similarity"] is None for row in result["products"])
     return result
+
+
+def test_search_intent_retries_failures_and_zero_results(published_search, monkeypatch):
+    flow = published_search
+    service = flow.client.app.state.search
+    def totals():
+        row = flow.call("one", "GET", "/api/usage/dashboard").json()["days"][-1]
+        return (row["searches"], row["quick"], row["failed"], row["zero"])
+    def fail(*_args):
+        raise AppError("search_error", "检索暂不可用", 503)
+
+    key = "a" * 32
+    with monkeypatch.context() as patch:
+        patch.setattr(service, "_quick_search", fail)
+        for _ in range(2):
+            response = flow.call("one", "POST", "/api/search", {"mode": "quick", "query": "P001", "intent_id": key})
+            assert response.status_code == 503
+        assert totals() == (1, 1, 1, 0)
+
+    for _ in range(2):
+        assert search(flow, "P001", mode="quick", intent_id=key)["projects"]
+    assert totals() == (1, 1, 0, 0)
+    assert not search(flow, "P999", mode="quick", intent_id="b" * 32)["projects"]
+    assert totals() == (2, 2, 0, 1)
 
 
 def test_quick_indexes_and_actual_match_fields(assets):

@@ -36,6 +36,7 @@ class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
     mode: SearchMode = "semantic"
+    intent_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     won: bool | None = None
     industry: str = Field(default="", max_length=120)
     company: str = Field(default="", max_length=120)

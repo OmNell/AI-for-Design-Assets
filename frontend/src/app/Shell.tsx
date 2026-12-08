@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { logout } from '../api/auth'
+import { createSearchIntent } from '../api/search'
+import { useDailyActivity } from './useDailyActivity'
 import { getHealth } from '../api/health'
 import { useFeatureAvailability } from '../api/features'
 import { FeatureAvailability, UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
@@ -12,7 +14,7 @@ import { useAuthStore } from '../stores/auth'
 import { canAccess, isVisible, navigation } from './navigation'
 
 const icons: Record<string, IconName> = {
-  '/': 'home', '/projects': 'folder', '/upload': 'upload', '/todos': 'inbox', '/search': 'search', '/remix': 'remix',
+  '/': 'home', '/usage': 'activity', '/projects': 'folder', '/upload': 'upload', '/todos': 'inbox', '/search': 'search', '/remix': 'remix',
   '/first-review': 'check', '/final-review': 'check', '/admin/roles': 'users', '/settings': 'settings', '/admin/nas-settings': 'folder',
 }
 
@@ -35,6 +37,7 @@ function Workspace() {
   const [term, setTerm] = useState('')
   const navigate = useNavigate()
   const location = useLocation()
+  useDailyActivity(user.id, location.pathname)
   const workspace = useRef<HTMLElement>(null)
   useLayoutEffect(() => {
     if (workspace.current) {
@@ -50,7 +53,7 @@ function Workspace() {
   }
   const name = user.display_name || user.username
   const sections = [
-    { label: '工作区', paths: ['/', '/projects', '/remix', '/upload', '/todos', '/search'] },
+    { label: '工作区', paths: ['/', '/usage', '/projects', '/remix', '/upload', '/todos', '/search'] },
     { label: '审核', paths: ['/first-review', '/final-review'] },
     { label: '系统', paths: ['/admin/roles', '/settings', '/admin/nas-settings'] },
   ]
@@ -61,7 +64,7 @@ function Workspace() {
       </Link>
       {search && <form className="relative min-w-0 max-w-[360px] flex-1" onSubmit={event => {
         event.preventDefault()
-        if (term.trim()) navigate(`/search?q=${encodeURIComponent(term.trim())}`)
+        if (term.trim()) navigate(`/search?q=${encodeURIComponent(term.trim())}`, { state: { searchIntent: createSearchIntent() } })
       }}>
         <Icon name="search" className="pointer-events-none absolute left-3 top-2.5 text-slate-400" />
         <Input maxLength={250} aria-label="全局搜索" placeholder="搜索项目、商品、编号…" className="!bg-slate-50 !pl-9" value={term} onChange={event => setTerm(event.target.value)} />

@@ -66,7 +66,7 @@ def test_exclusive_owner_on_all_endpoints(client):
 
 def test_preview_atomic_revisions_and_limited_normal_view(client):
     initial = client.get(CONTROL).json()
-    assert initial["revision"] == 0 and len(initial["flags"]) == 67
+    assert initial["revision"] == 0 and len(initial["flags"]) == 68
     assert {flag["package"] for flag in initial["flags"]} == set(range(1, 15))
     assert all(flag["enabled"] and flag["blocked_by"] is None for flag in initial["flags"] if flag["key"] != "catalog.remix")
     assert next(flag for flag in initial["flags"] if flag["key"] == "catalog.remix")["enabled"] is False

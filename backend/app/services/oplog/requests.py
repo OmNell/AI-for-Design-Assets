@@ -6,6 +6,7 @@ from app.db.database import Database
 from app.db.models import ActiveAction, Oplog, User
 from app.errors import AppError
 from app.services.oplog import OplogService
+from app.services.usage import record_activity
 
 
 class ActionReceipts:
@@ -16,6 +17,7 @@ class ActionReceipts:
               scope: str | None) -> int:
         with self.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            record_activity(session, actor.id)
             existing = (session.scalar(select(ActiveAction.receipt_id).where(ActiveAction.scope == scope))
                         if scope else None)
             log = OplogService(session).write(actor.id, ",".join(actor.roles), action + "请求", target,

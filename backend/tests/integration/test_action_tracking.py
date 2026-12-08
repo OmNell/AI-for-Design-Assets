@@ -21,6 +21,7 @@ def test_mutation_routes_have_an_explicit_policy():
         "ai_runtime": {"test_connection"}, "nas_settings": {"browse", "connect", "validate"},
         "postops": {"precheck"},
         "search": {"search", "click"},
+        "usage": {"activity"},  # 当天每个账号只追加一条按账号去重的活跃记录，不重复生成操作回执。
         "upload": {"precheck", "pause", "chunk", "complete"},
     }
     exempt = {(module, name) for module, names in specialised.items() for name in names}

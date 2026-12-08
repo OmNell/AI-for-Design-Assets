@@ -1,9 +1,9 @@
 """工作台已落地的业务表，时间统一使用 UTC。"""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
-from sqlalchemy import LargeBinary, Computed, text, JSON, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Index
+from sqlalchemy import LargeBinary, Computed, text, JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Index
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -607,3 +607,43 @@ class RemixRun(Record, Base):
     revisions: Mapped[int] = mapped_column(Integer, default=0)
     provenance: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str | None] = mapped_column(String)
+
+
+class UsageCoverage(Base):
+    """安装统计的准确时刻。随数据库备份和恢复。"""
+    __tablename__ = "usage_coverage"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class UsageActivity(Base):
+    __tablename__ = "usage_activity"
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+
+
+class UsageUpload(Base):
+    """保留上传时的身份与大小，使后续文件替换或清理不改写历史。"""
+    __tablename__ = "usage_uploads"
+    file_key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    day: Mapped[date] = mapped_column(Date, index=True)
+    category: Mapped[str] = mapped_column(String)
+    size: Mapped[int] = mapped_column(Integer)
+
+
+class UsageSearch(Base):
+    __tablename__ = "usage_searches"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    intent_id: Mapped[str] = mapped_column(String, primary_key=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    mode: Mapped[str] = mapped_column(String)
+    outcome: Mapped[str] = mapped_column(String)
+
+
+class UsageProject(Base):
+    __tablename__ = "usage_projects"
+    project_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))

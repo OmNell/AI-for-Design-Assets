@@ -18,6 +18,7 @@ from app.errors import AppError
 from app.schemas.audit import CHECKLIST
 from app.schemas.ingest import IngestProgress
 from app.services import archive
+from app.services.usage import record_project
 from app.services.archive import publication
 from app.services.admin.company_map import WON_FOLDERS
 from app.services.ai.field_catalog import FIXED_FIELDS
@@ -472,6 +473,7 @@ class IngestService:
             project.status = "active"
             current.status, current.ingest_error = DONE, None
             self._checkpoint(session, current, 9)
+            record_project(session, current.uploader_id, project.id)
             self._log(session, current, "入库完成", {"status": INGESTING}, {"status": DONE, "project_id": project.id})
             self.notify.emit(session, "ingested", current)
             if self.on_published:

@@ -34,6 +34,7 @@ import { OperationPage } from '../pages/OperationPage'
 import { safeLoginReturn, canAccess, navigation, type NavigationItem } from './navigation'
 
 
+const UsageDashboardPage = lazy(() => import('../pages/UsageDashboardPage').then(module => ({ default: module.UsageDashboardPage })))
 const RemixPage = lazy(() => import('../pages/RemixPage').then(m => ({ default: m.RemixPage })))
 const FeatureFlagsPage = lazy(() => import('../pages/FeatureFlagsPage').then(module => ({ default: module.FeatureFlagsPage })))
 const NasSettingsPage = lazy(() => import('../pages/NasSettingsPage').then(module => ({ default: module.NasSettingsPage })))
@@ -91,7 +92,8 @@ function AuthBootstrap() {
     <Route element={<Guard />}><Route element={<Shell />}>
       <Route index element={<HomePage />} />
       <Route path="/todos" element={<TodosPage />} />
-      {navigation.filter(item => !['/', '/todos', '/remix'].includes(item.path)).map(item => <Route key={item.path} path={item.path} element={<RoleGuard item={item}>
+      <Route path="/usage" element={<FeaturePage feature="ops.usage_dashboard"><Suspense fallback={<p role="status">正在读取使用看板…</p>}><UsageDashboardPage /></Suspense></FeaturePage>} />
+      {navigation.filter(item => !['/', '/todos', '/remix', '/usage'].includes(item.path)).map(item => <Route key={item.path} path={item.path} element={<RoleGuard item={item}>
         {item.path === '/search' ? <SearchPage /> : item.path === '/projects' ? <AssetsPage /> : item.path === '/admin/roles' ? <RolesPage /> : item.path === '/upload' ? <UploadPage /> : item.path === '/admin/nas-settings' ? <Suspense fallback={<p role="status">正在加载 NAS 存储设置…</p>}><NasSettingsPage /></Suspense> : item.path === '/settings' ? <AiSettingsPage /> : item.path === '/first-review' ? <QueuePage stage="first" /> : item.path === '/final-review' ? <QueuePage stage="final" /> : <PlaceholderPage title={item.label} />}
       </RoleGuard>} />)}
       <Route path="/admin/feature-flags" element={<FeatureGuard />} />

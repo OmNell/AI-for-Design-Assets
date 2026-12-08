@@ -4,7 +4,12 @@ import type { ProjectRow } from './catalog'
 export interface SearchFilters { won: boolean | null; industry: string; company: string }
 export type SearchMode = 'quick' | 'semantic'
 export const searchModeLabels: Record<SearchMode, string> = { quick: '快速匹配', semantic: 'AI 自然语言搜索' }
-export interface SearchInput extends SearchFilters { query: string; mode: SearchMode; remove: string[]; limit?: number }
+export function createSearchIntent(): string {
+  // 公司内网支持 HTTP；getRandomValues 在非安全上下文中同样可用。
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, '0')).join('')
+}
+
+export interface SearchInput extends SearchFilters { intent_id?: string; query: string; mode: SearchMode; remove: string[]; limit?: number }
 
 export interface SearchHit {
   id: number; file_id: number; project_id: number; product_code: string; name: string; kind: 'item' | 'set'

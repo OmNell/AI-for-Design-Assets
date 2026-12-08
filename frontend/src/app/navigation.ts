@@ -7,6 +7,7 @@ export function isVisible(item: NavigationItem, isAvailable: (key: string) => bo
 }
 export const navigation: NavigationItem[] = [
   { path: '/', label: '工作台首页' },
+  { path: '/usage', label: '使用看板', features: ['ops.usage_dashboard'] },
   { path: '/upload', label: '资产入库', features: ['upload.new_project'], roles: ['uploader', 'first_reviewer', 'final_reviewer'] },
   { path: '/first-review', label: '待初审', features: ['audit.first'], roles: ['first_reviewer'] },
   { path: '/final-review', label: '待终审', features: ['audit.final'], roles: ['final_reviewer'] },
@@ -22,5 +23,5 @@ export function canAccess(roles: Role[], item: NavigationItem): boolean {
 }
 
 export function safeLoginReturn(path: string): boolean {
-  return /^\/(?:projects(?:\/\d+(?:\?remix=1)?)?|(?:products|files)\/\d+|remix(?:\/\d+)?|l\/[a-zA-Z0-9_-]+|review\/\d+|batches\/\d+\/(?:operation|review)|projects\/\d+\/operations)$/.test(path)
+  return /^\/(?:usage|projects(?:\/\d+(?:\?remix=1)?)?|(?:products|files)\/\d+|remix(?:\/\d+)?|l\/[a-zA-Z0-9_-]+|review\/\d+|batches\/\d+\/(?:operation|review)|projects\/\d+\/operations)$/.test(path)
 }

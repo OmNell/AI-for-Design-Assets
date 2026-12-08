@@ -383,3 +383,19 @@ it.each(['/remix', '/projects/42?remix=1', '/remix/17'])('登录后恢复二创�
   act(() => useAuthStore.getState().setUser({ id: 8, username: 'reader', enabled: true, display_name: null, roles: [] }))
   await until(() => window.location.pathname + window.location.search === path)
 })
+
+it('普通账号的侧栏提供独立使用看板，暂停后直接访问显示建设中', async () => {
+  logged = true
+  window.history.replaceState({}, '', '/')
+  act(() => root.render(<App />))
+  await until(() => !!host.querySelector('nav a[href="/usage"]'))
+  expect(host.textContent).not.toContain('昨日使用日报')
+  paused = { 'ops.usage_dashboard': 'ops.usage_dashboard' }
+  act(() => root.unmount())
+  root = createRoot(host)
+  window.history.replaceState({}, '', '/usage')
+  act(() => root.render(<App />))
+  await until(() => host.textContent!.includes('正在建设中'))
+  expect(host.querySelector('nav a[href="/usage"]')).toBeNull()
+  expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/^\/api\/usage\/dashboard/), expect.anything())
+})

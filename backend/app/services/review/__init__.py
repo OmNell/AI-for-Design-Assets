@@ -21,6 +21,7 @@ from app.db.models import (Batch, BatchFile, BatchProduct, CatalogFile, Oplog, P
 from app.errors import AppError
 from app.schemas.review import (BulkRequest, DraftValue, FolderFile, FolderGroup, OwnerResponse, Pending, ProductPatch, ProductUpdate,
                                 RelationView, ReviewBatch, ReviewField, ReviewProduct, ReviewResponse, TagValue, TagView)
+from app.services.usage import record_upload
 from app.services.ai.orchestrator import RELATION_FLAGS, REVIEWING, AiService, active_products
 from .history import round_history
 from .submissions import ReviewSubmissions
@@ -561,6 +562,7 @@ class ReviewService:
                         other.flags = [*other.flags, RECHECK]
                     rechecked.append(other.id)
             self.thumbs.enqueue(session, batch, file, actor_id=user.id, session_id=login.session_id, retry=True)
+            record_upload(session, user.id, batch.batch_no, file.rel_path, digest, file.size, "main")
             self._log(session, user, "追加主图", "batch_product", product.id, None,
                       {"rel_path": rel_path, "size": len(data), "fingerprint": digest, "sets_to_recheck": rechecked}, host)
             return self._response(session, batch, user)

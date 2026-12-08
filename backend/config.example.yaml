@@ -5,6 +5,8 @@ bootstrap_admin: demo-admin  # dev 演示管理员；prod 请改为真实项目�
 # feature_control:
 #   user_id: 3
 #   username: your-feature-owner
+usage:
+  excluded_usernames: []  # 填写专用于验收、压测的工作台登录名，汇总时排除。
 server:
   host: 0.0.0.0
   port: 8080

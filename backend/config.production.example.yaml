@@ -1,6 +1,8 @@
 # Windows 正式部署模板。真实秘密由安装器提示输入并加密。
 mode: prod
 bootstrap_admin: ''
+usage:
+  excluded_usernames: []  # 填写专用于验收、压测的工作台登录名，汇总时排除。
 server:
   host: 0.0.0.0
   port: 8080

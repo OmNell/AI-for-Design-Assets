@@ -6,6 +6,7 @@ import json
 import re
 import time
 from typing import Iterable
+from uuid import uuid4
 
 from pydantic import ValidationError
 from sqlalchemy import Select, select
@@ -26,6 +27,7 @@ from app.services.ingest import vectors
 from app.services.jobs import JobFailure
 from app.services.nas import NasNotFound, NasPermissionDenied, NasUnavailable
 from app.services.oplog import OplogService
+from app.services.usage import record_search
 from . import quick
 from .indexes import active_products, inputs_for
 from .scoring import Candidate, fallback, fuse, lexical
@@ -297,9 +299,19 @@ class SearchService:
         return results, denied
 
     def search(self, body: SearchRequest, login: LoginContext, host: str) -> SearchResult:
+        intent_id = body.intent_id or uuid4().hex
         with self.auth.database.session() as session:
             self.catalog.media._check_login(session, login)
             self.auth.features.require(session, f"search.{body.mode}", business=True)
+            record_search(session, login.user.id, intent_id, body.mode, "pending")
+        try:
+            return self._execute_search(body, login, host, intent_id)
+        except Exception:
+            with self.auth.database.session() as session:
+                record_search(session, login.user.id, intent_id, body.mode, "failed")
+            raise
+
+    def _execute_search(self, body: SearchRequest, login: LoginContext, host: str, intent_id: str) -> SearchResult:
         start = time.perf_counter()
         result, redactor = (self._quick_search(body, login, host) if body.mode == "quick"
                             else self._semantic_search(body, login, host))
@@ -319,6 +331,7 @@ class SearchService:
                             targets={"product": [row.id for row in result.products],
                                      "project": list(dict.fromkeys([*(row.id for row in result.projects),
                                                                    *(row.project_id for row in result.products)]))})
+            record_search(session, login.user.id, intent_id, body.mode, "results" if log.result_count else "zero")
             session.add(log)
             session.flush()
             OplogService(session).write(login.user.id, ",".join(login.user.roles), "智能检索", "search", str(log.id),
