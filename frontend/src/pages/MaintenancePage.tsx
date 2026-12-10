@@ -134,7 +134,7 @@ function Backups() {
     <Load loading={backups.isPending} error={backups.error}>
       <Table columns={['备份包', '大小', '状态', '验证时间', '下载']}>{backups.data?.map(row => <tr key={row.id}>
         <td>{row.name}</td><td>{row.size === null ? '—' : formatBytes(row.size)}</td><td>{row.error ?? row.status}</td><td>{time(row.verified_at)}</td>
-        <td>{available('ops.backup_download', false) && row.verified_at && <a className={linkClass} href={backupDownload(row.id)}>下载已验证备份</a>}</td></tr>)}</Table>
+        <td>{available('ops.backup_download', false) && row.verified_at && <a className="ui-button ui-secondary" href={backupDownload(row.id)}>下载已验证备份</a>}</td></tr>)}</Table>
       {backups.data?.length === 0 && <Quiet>尚无备份记录。</Quiet>}
     </Load></div>
 }
@@ -184,7 +184,7 @@ function Cleanup() {
       {targets.data?.length === 0 && <Quiet>临时区没有可显示的批次或文件。</Quiet>}
     </Load>
     {plan && <Dialog open title="核对临时区清理清单" closeLabel="关闭" onClose={() => setPlan(null)}
-      action={available('ops.cleanup_execute', false) && <Button disabled={code !== plan.target} loading={execute.isPending}
+      action={available('ops.cleanup_execute', false) && <Button danger disabled={code !== plan.target} loading={execute.isPending}
         onClick={() => execute.mutate(plan)}>确认清理</Button>}>
       <p className="break-all font-semibold">{plan.target}</p>
       <p className="my-2 text-sm">将移除{cleanupSummary(plan)}，文件合计 {formatBytes(plan.entries.reduce((total, row) => total + row.size, 0))}。</p>
@@ -227,7 +227,7 @@ function Logs({ search }: { search: boolean }) {
     <form onSubmit={submit} className="grid grid-cols-2 items-end gap-3 2xl:grid-cols-4">{fields.map(([key, label, type]) =>
       <label className="text-sm" key={key}>{label}<input className="field mt-1" type={type} min={key === 'submission_id' ? 1 : undefined} value={values[key] ?? ''} onChange={event => setValues({ ...values, [key]: event.target.value })} /></label>)}
       {search && <label className="text-sm"><input type="checkbox" checked={values.unclicked === 'true'} onChange={event => setValues({ ...values, unclicked: event.target.checked ? 'true' : '' })} /> 只看无点击记录</label>}
-      <div className="flex items-center gap-3"><Button type="submit">查询</Button>{available(search ? 'ops.searchlog_export' : 'ops.oplog_export', false) && <a className={linkClass} href={exportLogs(search, parameters.toString())}>{search ? '导出无点击查询' : '导出 CSV'}</a>}</div>
+      <div className="flex items-center gap-3"><Button type="submit">查询</Button>{available(search ? 'ops.searchlog_export' : 'ops.oplog_export', false) && <a className="ui-button ui-secondary" href={exportLogs(search, parameters.toString())}>{search ? '导出无点击查询' : '导出 CSV'}</a>}</div>
     </form>
     {search && <Quiet>无点击记录可用于整理检索题目，单凭这一项无法判断检索质量。</Quiet>}
     <Load loading={state.isPending} error={state.error}>
@@ -275,10 +275,10 @@ function Errors() {
           <Button primary={false} disabled={retryVector.isPending} onClick={() => retryVector.mutate({
             generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,
           })}>{row.retry === 'formal_vector' ? '重试此商品向量' : '重试此索引代次'}</Button>}
-        {row.retry === 'candidate' && <Link className={linkClass} to="/settings">检查候选索引</Link>}
+        {row.retry === 'candidate' && <Link className="ui-button ui-secondary" to="/settings">检查候选索引</Link>}
         {row.kind === 'remix_prompt' && remixAvailable && <span>由方案本人在二创页面重试</span>}
-        {row.retry === 'actor' && row.batch_id && <Link className={linkClass} to={`/batches/${row.batch_id}`}>{row.kind === 'review_submit' ? '查看原批次送审回执' : '由原操作人继续'}</Link>}
-        {row.kind === 'archive_broken' && <Link className={linkClass} to="/archive/repairs">修复申请列表</Link>}</td>
+        {row.retry === 'actor' && row.batch_id && <Link className="ui-button ui-secondary" to={`/batches/${row.batch_id}`}>{row.kind === 'review_submit' ? '查看原批次送审回执' : '由原操作人继续'}</Link>}
+        {row.kind === 'archive_broken' && <Link className="ui-button ui-secondary" to="/archive/repairs">修复申请列表</Link>}</td>
     </tr>)}</Table>{errors.data?.total === 0 && <Quiet>暂无待处理异常。</Quiet>}
     {retry.error && <p role="alert" className="text-red-800">{message(retry.error)}</p>}
     {retryVector.error && <p role="alert" className="text-red-800">{message(retryVector.error)}</p>}
@@ -361,7 +361,7 @@ export function ArchiveRepairsPage() {
         <td>{available('ops.archive_repair') && <Button disabled={!row.ready || create.isPending} onClick={() => create.mutate([row.project_id])}>{row.ready ? '创建修复草稿' : '项目已有活动批次'}</Button>}</td></tr>)}</Table>
       {list.data?.length === 0 && <Quiet>暂无可访问的待修复项目。</Quiet>}
     </Load>
-    {create.data?.map(row => <p className="text-sm" key={row.project_id}>{row.error ?? <Link className={linkClass} to={`/batches/${row.batch_id}/operation`}>打开修复草稿 #{row.batch_id}</Link>}</p>)}
+    {create.data?.map(row => <p className="text-sm" key={row.project_id}>{row.error ?? <Link className="ui-button ui-secondary" to={`/batches/${row.batch_id}/operation`}>打开修复草稿 #{row.batch_id}</Link>}</p>)}
     {create.error && <p role="alert" className="text-red-800">{message(create.error)}</p>}
   </div></Panel>
 }

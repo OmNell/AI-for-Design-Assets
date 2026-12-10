@@ -27,7 +27,7 @@ export function ProductPage() {
       <div className="my-4 flex flex-wrap gap-2">
         <CopyLink url={product.product_url} asset="商品" /><CopyLink url={product.project.link_url} asset="项目" />
         <Link to={`/files/${product.file_id}`} className="self-center text-sm underline">查看主图文件</Link>
-        {operations && <Link to={`/projects/${product.project.id}/operations?product=${product.id}`} className="self-center text-sm text-blue-700 underline">商品操作</Link>}
+        {operations && <Link to={`/projects/${product.project.id}/operations?product=${product.id}`} className="ui-button ui-secondary">商品操作</Link>}
       </div>
       <h2 className="font-semibold">已确认标签</h2>
       <dl className="my-3 space-y-2 text-sm">{product.tags.map(tag => <div key={tag.key} className="grid grid-cols-[min(5.5rem,35%)_minmax(0,1fr)] gap-2">

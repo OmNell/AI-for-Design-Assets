@@ -303,7 +303,7 @@ function ReviewWorkspace({ id }: { id: number }) {
         <div className="min-w-0"><h1 className="truncate text-lg font-semibold">{batch.project_code} {batch.company_name} {batch.project_name}
           <span className="ml-3 text-sm font-normal text-slate-600">· {batch.recommended_path ? '推荐位置：' + batch.recommended_path : '归属待终审核定'}</span></h1>
           <p className="mt-1.5 text-xs text-slate-500">{batch.batch_no} · {batch.status} · 责任人 {batch.owner_name}
-            {ownerEnabled && ['待核对', '已驳回'].includes(batch.status) && user?.roles.includes('admin') && <button type="button" className="ml-2 text-blue-700 underline underline-offset-4" disabled={busy} onClick={() => setModal('owner')}>更换责任人</button>}
+            {ownerEnabled && ['待核对', '已驳回'].includes(batch.status) && user?.roles.includes('admin') && <button type="button" className="ui-button ui-secondary ml-2" disabled={busy} onClick={() => setModal('owner')}>更换责任人</button>}
             <Link to={`/batches/${batch.id}`} className="ml-3 text-blue-700 underline underline-offset-4">批次详情</Link></p>
           <p data-testid="pending" className={`mt-2 text-sm ${todo.length ? 'text-amber-900' : 'text-emerald-800'}`}>{submission.processing || submission.sending ? '请查看本轮送审进度。' : todo.length ? `待处理：${todo.join(' · ')}` : editable ? '待处理项已清零，可以提交审核。' : `第 ${batch.round} 轮 · ${batch.status}`}</p>
           <SubmissionStatus state={submission} />
@@ -315,7 +315,7 @@ function ReviewWorkspace({ id }: { id: number }) {
           {submitEnabled && <textarea disabled={busy} aria-label="给审核的备注" rows={2} maxLength={2000} className="field !rounded-xl !px-3 !py-2 text-sm" placeholder="给审核的备注（可不填；对存放位置有异议写在这里）" value={note} onChange={event => setNote(event.target.value)} />}
           <div className="flex items-center gap-3">
             <span role="status" data-testid="save-status" className={`text-xs ${save.state === 'error' ? 'text-red-800' : 'text-slate-500'}`}>{saveLabels[save.state]}{save.state === 'error' && save.message ? `：${save.message}` : ''}
-              {save.state === 'error' && <button type="button" className="ml-2 underline underline-offset-4" onClick={() => void saver.flush()}>重试</button>}</span>
+              {save.state === 'error' && <button type="button" className="ui-button ui-secondary ml-2" onClick={() => void saver.flush()}>重试</button>}</span>
             {submitEnabled && <Button disabled={busy || submission.loading || !!submission.error || submission.receipt?.status === 'succeeded' || !pending.can_submit || supplementaryTodo.length > 0 || unsavedRelations || save.state !== 'saved'} title={todo.length ? `提交前还需处理：${todo.join('、')}` : undefined}
               onClick={() => void submit()}>{submission.sending ? '正在发送…' : submission.processing ? '送审处理中' : submission.retryable ? '重新提交审核' : '提交审核'}</Button>}</div>
         </div>}
@@ -334,8 +334,8 @@ function ReviewWorkspace({ id }: { id: number }) {
           onToggle={toggle} savingConfirmations={productId => saver.pending(productId)?.confirmations} pinCounts={pinCounts} /></div>
         {editable && (bulkEnabled || appendEnabled) && <div className="mt-2 border-t border-slate-400/20 pt-2">
           {bulkEnabled && <div className="mb-2 flex items-center justify-between text-xs text-slate-500"><span>已选 {selection.length} 张</span>
-            <span><button type="button" className="underline underline-offset-4" onClick={() => setChecked(new Set(items.map(item => item.id)))}>全选单品</button>
-              <button type="button" className="ml-3 underline underline-offset-4" onClick={() => setChecked(new Set())}>清空</button></span></div>}
+            <span className="inline-flex flex-wrap gap-2"><button type="button" className="ui-button ui-secondary" onClick={() => setChecked(new Set(items.map(item => item.id)))}>全选单品</button>
+              <button type="button" className="ui-button ui-secondary" onClick={() => setChecked(new Set())}>取消勾选</button></span></div>}
           <div className="flex flex-wrap gap-2">{bulkEnabled && <Button primary={false} disabled={busy || !selection.length} onClick={() => setModal('bulk')}>批量修改</Button>}
             {appendEnabled && <Button primary={false} disabled={busy} onClick={() => setModal('append')}>追加主图</Button>}</div></div>}
       </div></div>

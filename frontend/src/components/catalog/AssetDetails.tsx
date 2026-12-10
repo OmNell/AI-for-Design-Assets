@@ -52,7 +52,7 @@ export function ProductDetails({ id }: { id: number }) {
       <Link to={`/products/${item.id}`} className={`ui-button ${remix && item.file_id > 0 ? 'ui-secondary' : 'ui-primary'}`}>打开商品</Link>
       <CopyLink url={item.product_url} />
     </div>
-    {operations && <Link to={`/projects/${item.project.id}/operations?product=${item.id}`} className="ui-link">商品操作</Link>}
+    {operations && <Link to={`/projects/${item.project.id}/operations?product=${item.id}`} className="ui-button ui-secondary">商品操作</Link>}
     <dl className="space-y-2 border-t border-slate-200 pt-3">{item.tags.map(tag => <div key={tag.key} className="grid grid-cols-[5rem_minmax(0,1fr)] gap-2 text-xs">
       <dt className="text-slate-500">{tag.label}</dt><dd className="break-words">{tag.confirmation_status === 'confirmed_unknown' ? '已确认无法判断' : tag.value || '—'}</dd></div>)}</dl>
     {item.free_text && <section><h4 className="font-medium">自由描述</h4><p className="mt-1 whitespace-pre-wrap break-words text-slate-600">{item.free_text}</p></section>}

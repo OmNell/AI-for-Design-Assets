@@ -15,7 +15,7 @@ import { useAuthStore } from '../stores/auth'
 
 function Notice({ message, projectId }: { message: string; projectId?: number }) {
   return <Panel><p role="alert" className="text-lg font-semibold">{message}</p>
-    <Link to="/projects" className="mt-4 inline-block text-sm text-blue-700 underline">返回项目列表</Link>{projectId && <Link to={`/projects/${projectId}/operations`} className="ml-4 text-sm text-blue-700 underline">资产操作与历史</Link>}</Panel>
+    <Link to="/projects" className="mt-4 inline-block text-sm text-blue-700 underline">返回项目列表</Link>{projectId && <Link to={`/projects/${projectId}/operations`} className="ml-4 ui-button ui-secondary">资产操作与历史</Link>}</Panel>
 }
 
 function FileRemix({ file }: { file: number }) {
@@ -58,7 +58,7 @@ function FileView({ id, url, historical, operations }: { id: number; url?: strin
       {file.is_image && canPreview && <Button primary={false} onClick={() => setShow(value => !value)}>{show ? '关闭预览' : '预览图片'}</Button>}
       {canDownload && <Button onClick={download}>下载文件</Button>}
       {url && <CopyLink url={url} />}
-      {operations && <Link to={operations} className="text-sm text-blue-700 underline">资产操作与历史</Link>}
+      {operations && <Link to={operations} className="ui-button ui-secondary">资产操作与历史</Link>}
     </div>
     {!canDownload && <div className="mt-4"><UnderConstruction>下载功能</UnderConstruction></div>}
     {error && <p role="alert" className="mt-3 text-red-800">{error}</p>}

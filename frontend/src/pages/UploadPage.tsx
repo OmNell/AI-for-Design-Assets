@@ -377,12 +377,15 @@ export function UploadPage() {
     <div className="my-6 max-h-96 overflow-auto text-sm">{batch.files.map(file => <div key={file.id} className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-400/10 py-3"><div className="flex min-w-0 items-center gap-4">
       {!['已撤回', '已终止'].includes(batch.status) && file.upload_status === 'done' && /^(套装|单品)\/[^/]+\.(jpe?g|png)$/i.test(file.rel_path) && <ThumbnailPreview key={`${batch.id}:${file.id}:${file.fingerprint}`} batchId={batch.id} file={file} />}
       <span className="break-all">{file.rel_path}</span></div><span className="shrink-0 text-slate-500">{file.upload_status === 'done' ? '已完成' : file.upload_status === 'partial' ? '上传中' : '等待'} · {formatSize(file.bytes_received)} / {formatSize(file.size)}</span></div>)}</div>
-    <div className="flex flex-wrap gap-2">{running && <Button onClick={() => void pause()}>暂停</Button>}{['上传中', '上传中断', '已暂存'].includes(batch.status) && <TerminateBatchButton id={batch.id} disabled={busy} onTerminated={onTerminated} />}
+    <div className="flex flex-wrap gap-2">{running && <Button onClick={() => void pause()}>暂停</Button>}
       {batch.status === '上传中断' && <Button onClick={() => { setBatch(null); navigate(`/upload?resume=${batch.id}${replaceTarget ? `&replace=${replaceTarget}` : ''}`) }}>重新拖入继续</Button>}
-      {batch.status === '已暂存' && (projectId ? <Link to={`/batches/${batch.id}/operation${replaceQuery}`} className="self-center text-sm text-blue-700 underline">核对补充文件</Link> : <Link to={'/batches/' + batch.id + '/pre-descriptions'} className="ui-button ui-primary">填写主图预描述</Link>)}</div>
+      {batch.status === '已暂存' && (projectId ? <Link to={`/batches/${batch.id}/operation${replaceQuery}`} className="ui-button ui-primary">核对补充文件</Link> : <Link to={'/batches/' + batch.id + '/pre-descriptions'} className="ui-button ui-primary">填写主图预描述</Link>)}
+      {['上传中', '上传中断', '已暂存'].includes(batch.status) && <TerminateBatchButton id={batch.id} disabled={busy} onTerminated={onTerminated} />}</div>
     {batch.termination_reason && <p className="mt-5 text-sm text-slate-600">终止原因：{batch.termination_reason}</p>}
     {batch.status === '已暂存' && <p className="mt-5 text-emerald-800">{batch.files.length} 个文件已到达临时区，指纹已计算。</p>}
-    {['AI 处理中', 'AI 处理失败', '待核对'].includes(batch.status) && <p className="mt-5 text-emerald-800"><a href={`/batches/${batch.id}`} className="underline underline-offset-4">查看 AI 进度与结果</a></p>}
+    {['AI 处理中', 'AI 处理失败', '待核对'].includes(batch.status) && <p className="mt-5 text-emerald-800">{batch.status === '待核对'
+      ? <Link to={`/batches/${batch.id}/review${replaceQuery}`} className="ui-button ui-primary">进入核对页</Link>
+      : <Link to={`/batches/${batch.id}${replaceQuery}`} className="ui-button ui-secondary">查看 AI 进度与结果</Link>}</p>}
   </Panel>}
     </div>
   <Dialog open={confirm && !historicalPaused} title="确认上传" onClose={() => setConfirm(false)}>

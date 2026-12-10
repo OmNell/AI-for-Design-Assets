@@ -16,6 +16,7 @@
   .ui-button { @apply inline-flex min-h-9 max-w-full shrink-0 items-center justify-center gap-2 rounded-lg border px-3 py-1.5 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
   .ui-primary { @apply border-blue-600 bg-blue-600 text-white hover:border-blue-700 hover:bg-blue-700; }
   .ui-secondary { @apply border-slate-200 bg-white text-slate-700 hover:border-blue-200 hover:bg-blue-50 hover:text-blue-700 aria-pressed:border-blue-300 aria-pressed:bg-blue-50 aria-pressed:text-blue-700; }
+  .ui-danger { @apply border-red-300 bg-red-50 text-red-800 hover:border-red-500 hover:bg-red-100; }
   .field { @apply w-full min-w-0 max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none placeholder:text-slate-400 focus:border-blue-600 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100; }
   .ui-badge { display: inline-block; max-inline-size: 100%; white-space: normal; vertical-align: middle; }
   .tag-list > li { min-inline-size: 0; max-inline-size: 100%; }

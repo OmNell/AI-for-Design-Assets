@@ -178,7 +178,7 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
             {oldItems.filter(row => !assignments.some(choice => choice.existing_product_id === row.id)).map(row =>
               <label key={row.id} className="mt-1 flex items-center gap-2 text-sm"><input type="checkbox" checked={proposed.includes(row.id)}
                 onChange={event => choose({ batch_set_items: { ...choices.batch_set_items, [set.id]: toggle(proposed, row.id, event.target.checked) } })} />{row.product_code} {row.display_name}</label>)}
-            <button type="button" className={`mt-2 ${linkClass}`} onClick={() => choose({ batch_set_items: { ...choices.batch_set_items, [set.id]: proposed } })}>
+            <button type="button" className="ui-button ui-secondary mt-2" onClick={() => choose({ batch_set_items: { ...choices.batch_set_items, [set.id]: proposed } })}>
               {newSetOldItems(set.id) ? '已选，重新确认关系' : proposed.length ? '确认已入库单品关系' : '确认无已入库单品关系'}</button>
           </div>
         })}
@@ -194,7 +194,7 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
                 <input type="checkbox" checked={(item.fresh ? newIds : proposed).includes(item.id)} onChange={event => item.fresh
                   ? choose({ relation_batch_items: { ...choices.relation_batch_items, [id]: toggle(newIds, item.id, event.target.checked) } })
                   : updateOldSet(id, toggle(proposed, item.id, event.target.checked))} />{item.product_code} {item.display_name}</label>)}
-            <button type="button" className={`mt-2 ${linkClass}`} onClick={() => updateOldSet(id, proposed)}>{confirmedRelations(id) ? '已复核，重新确认' : '确认关联关系'}</button>
+            <button type="button" className="ui-button ui-secondary mt-2" onClick={() => updateOldSet(id, proposed)}>{confirmedRelations(id) ? '已复核，重新确认' : '确认关联关系'}</button>
           </div>
         })}
         {editable && replacementBlocked && <UnderConstruction>替换已暂停，请改为另存或新增商品。</UnderConstruction>}

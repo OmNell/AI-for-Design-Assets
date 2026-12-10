@@ -1,10 +1,10 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type PropsWithChildren, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { Icon } from './icons'
 
-export function Button({ children, className = '', primary = true, loading = false, disabled, type = 'button', ...props }:
-  ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; loading?: boolean }) {
+export function Button({ children, className = '', primary = true, danger = false, loading = false, disabled, type = 'button', ...props }:
+  ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; danger?: boolean; loading?: boolean }) {
   return <button {...props} type={type} disabled={disabled || loading} aria-busy={loading || undefined}
-    className={`ui-button ${primary ? 'ui-primary' : 'ui-secondary'} ${className}`}>
+    className={`ui-button ${danger ? 'ui-danger' : primary ? 'ui-primary' : 'ui-secondary'} ${className}`}>
     {loading && <Icon name="progress" className="animate-spin" />}{children}
   </button>
 }

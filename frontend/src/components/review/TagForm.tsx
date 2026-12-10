@@ -182,11 +182,11 @@ export function TagForm({ batchId, product, fields, items, editable, busy, onCha
   return <div className="space-y-3">
     <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="truncate text-lg font-semibold" title={product.file_name}>{product.display_name}</h2>
       <p className="mt-1 text-xs text-slate-500">{product.kind === 'set' ? '套装' : '单品'} · {product.file_name}</p></div>
-      {canEdit && available('review.remove_image') && <button type="button" className="shrink-0 text-xs text-red-800 underline underline-offset-4" onClick={onRemove}>移除这张图</button>}</div>
+      {canEdit && available('review.remove_image') && <button type="button" className="ui-button ui-danger" onClick={onRemove}>移除这张图</button>}</div>
     {(product.pre_description || descriptionEditable && descriptionHref) && <div className="rounded-xl bg-slate-50 p-3 text-sm">
       <h3 className="font-medium">上传人对商品的原始描述</h3>
       <p className="mt-1 whitespace-pre-wrap break-words text-slate-700">{product.pre_description || '未填写'}</p>
-      {descriptionEditable && descriptionHref && product.ai_status !== 'pending' && <Link to={descriptionHref} className="mt-2 inline-block text-blue-700 underline">
+      {descriptionEditable && descriptionHref && product.ai_status !== 'pending' && <Link to={descriptionHref} className="ui-button ui-secondary mt-2">
         {product.pre_description_state === 'reconfirm' ? '重新确认主图描述' : product.pre_description ? '编辑主图预描述' : '填写主图预描述'}
       </Link>}
     </div>}

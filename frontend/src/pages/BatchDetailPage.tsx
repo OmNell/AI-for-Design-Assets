@@ -80,32 +80,36 @@ export function BatchDetailPage() {
       </span>}
     </div>
     {showSubmission && <SubmissionStatus state={submission} />}
-    {kind && value.project_id && <Link to={`/projects/${value.project_id}/operations`} className="mt-3 inline-block text-sm text-blue-700 underline">查看正式资产与操作</Link>}
+    {kind && value.project_id && <Link to={`/projects/${value.project_id}/operations`} className="ui-button ui-secondary mt-3">查看正式资产与操作</Link>}
     {!light && <p className="mt-4 break-all text-sm">推荐位置：{value.recommended_path || '位置待定'}</p>}
     {value.status === 'AI 处理中' && value.pause_reason && <UnderConstruction>{value.pause_reason}</UnderConstruction>}
     {value.status === 'AI 处理中' && !value.pause_reason && <p role="status" className="mt-4 text-sm text-slate-500">{value.pause_reason ?? '正在按单品、套装的顺序处理，请稍候…'}</p>}
     {error && <p role="alert" className="mt-4 text-red-800">{error}</p>}
-    <div className="mt-6 flex flex-wrap gap-4">{value.status === '已暂存' && canOperate && (kind ? <Link to={`/batches/${id}/operation${suffix}`} className="self-center text-blue-700 underline">{kind === 'supplement' ? '核对补充文件' : '编辑操作草稿'}</Link>
+    <div className="mt-6 flex flex-wrap items-center gap-3">
+      {['上传中', '上传中断'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <Link to={`/upload?resume=${id}${replace ? `&replace=${replace}` : ''}`} className="ui-button ui-primary">继续上传</Link>}
+      {reviewing && <Link to={`${reviewPath}${suffix}`} className={pending && canOperate ? 'ui-button ui-primary' : 'ui-button ui-secondary'}>
+        {pending ? light ? '查看或编辑操作' : '进入核对页' : '查看提交版本'}
+      </Link>}
+      {value.status === '已暂存' && canOperate && (kind ? <Link to={`/batches/${id}/operation${suffix}`} className="ui-button ui-primary">{kind === 'supplement' ? '核对补充文件' : '编辑操作草稿'}</Link>
       : <Link to={'/batches/' + id + '/pre-descriptions'} className="ui-button ui-primary">填写主图预描述</Link>)}
       {!light && canOperate && (pending || value.status === 'AI 处理失败') && <Link to={'/batches/' + id + '/pre-descriptions' + suffix}
-        className="self-center text-blue-700 underline">查看或修改主图预描述</Link>}
-      {available('ai.retry') && !light && ['AI 处理中', 'AI 处理失败', '待核对'].includes(value.status) && (value.status === '待核对' ? user?.id === value.owner_id : canRetry) && <Button disabled={busy || submission.processing} onClick={() => {
-        if (value.status === 'AI 处理中') setRestart({ batchId: id, run: value.ai_run ?? null })
+        className="ui-button ui-secondary">查看或修改主图预描述</Link>}
+      {available('ai.retry') && !light && ['AI 处理中', 'AI 处理失败', '待核对'].includes(value.status) && (value.status === '待核对' ? user?.id === value.owner_id : canRetry) && <Button primary={value.status === 'AI 处理失败'} disabled={busy || submission.processing} onClick={() => {
+        if (value.status !== 'AI 处理失败') setRestart({ batchId: id, run: value.ai_run ?? null })
         else void act(() => retryAi(id, value.ai_run ?? null))
-      }}>{busy ? '正在请求重新识别…' : value.status === 'AI 处理中' ? '重新开始整批识别' : '重试整批 AI'}</Button>}
+      }}>{busy ? '正在请求重新识别…' : value.status === 'AI 处理中' ? '重新开始整批识别' : value.status === '待核对' ? '重新识别整批主图' : '重试整批 AI'}</Button>}
       {['上传中', '上传中断', '已暂存', 'AI 处理中', 'AI 处理失败', '待核对', '已驳回', '待初审', '待终审'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <TerminateBatchButton id={id} disabled={busy || submission.processing} onTerminated={result => {
         query.setQueryData(['batch', id], result)
         void query.invalidateQueries({ queryKey: ['batches'] })
       }} />}
-      {reviewing && <Link to={`${reviewPath}${suffix}`} className="self-center text-blue-700 underline">{pending ? light ? '查看或编辑操作' : '进入核对页' : '查看提交版本'}</Link>}
-      {['上传中', '上传中断'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <Link to={`/upload?resume=${id}${replace ? `&replace=${replace}` : ''}`} className="text-sm text-blue-700 underline underline-offset-4">继续上传</Link>}</div>
-    <Dialog open={restart?.batchId === id} title="重新开始整批识别" onClose={() => setRestart(null)}>
-      <p className="text-sm">本轮识别仍在进行。重新开始会取消本轮未完成的任务，并重新识别全部主图。</p>
-      <Button className="mt-4" onClick={() => {
+    </div>
+    <Dialog open={restart?.batchId === id} title="重新开始整批识别" closeLabel="取消" onClose={() => setRestart(null)}
+      action={<Button disabled={busy || submission.processing} onClick={() => {
         if (!restart || restart.batchId !== id) return
         setRestart(null)
         void act(() => retryAi(id, restart.run))
-      }}>确认重新开始</Button>
+      }}>确认重新开始</Button>}>
+      <p className="text-sm">{value.status === '待核对' ? '本批次已经完成打标。确认后会重新识别全部主图。' : '本轮识别仍在进行。重新开始会取消本轮未完成的任务，并重新识别全部主图。'}</p>
     </Dialog>
   </Panel>
     {['入库中', '入库异常', '已入库'].includes(value.status) && (kind

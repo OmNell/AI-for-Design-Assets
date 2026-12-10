@@ -115,7 +115,7 @@ export function AuditPage() {
         {error && !rejecting && <p role="alert" className="mt-1 text-sm text-red-800">{error}</p>}</div>
       <div className="flex shrink-0 flex-wrap gap-2" data-testid="review-actions">{!reviewPaused && data.can_claim && <Button disabled={busy} onClick={() => void run(() => claimAudit(id, data.version))}>领取</Button>}
         {stage && data.claimed_by && (mine || user?.roles.includes('admin')) && <Button primary={false} disabled={busy} onClick={() => void run(() => releaseAudit(id, data.version))}>释放领取</Button>}
-        {stage && !reviewPaused && <Button primary={false} className="!border-red-200 !text-red-800" disabled={busy || !mine}
+        {stage && !reviewPaused && <Button danger disabled={busy || !mine}
           title={!mine ? '只有本轮领取人可以驳回' : undefined}
           onClick={() => { setError(''); setRejecting(true) }}>驳回</Button>}
       </div>
@@ -209,7 +209,7 @@ export function AuditPage() {
               <input className="field mt-2" value={deleteCode} disabled={busy} onChange={event => setDeleteCode(event.target.value)} autoComplete="off" />
             </label>}
             {passPaused ? <UnderConstruction>已保留审核状态</UnderConstruction> :
-            <div className="mt-3 flex gap-3"><Button disabled={busy || !allProductsConfirmed || !allChecked || pathBlocked || confirmDelete && (!confirmLabel || deleteCode.trim() !== confirmLabel)}
+            <div className="mt-3 flex gap-3"><Button danger={confirmDelete} disabled={busy || !allProductsConfirmed || !allChecked || pathBlocked || confirmDelete && (!confirmLabel || deleteCode.trim() !== confirmLabel)}
               title={!allProductsConfirmed ? '请逐张确认主图' : !allChecked ? '审核清单未全部勾选' : undefined}
               onClick={() => void run(() => passAudit(id, data.version, checks, confirmDelete ? deleteCode.trim() : undefined), () => {
                 setChecks({})
@@ -235,7 +235,7 @@ export function AuditPage() {
       <p className="text-sm text-slate-500">整包驳回，退回上传人；修改后重新提交会从初审重新开始。{pins.length ? `将连同 ${pins.length} 条钉图意见一起发出。` : ''}</p>
       <textarea aria-label="总体意见" rows={5} maxLength={2000} className="field mt-4 text-sm" placeholder="总体意见（必填）" value={comment} onChange={event => setComment(event.target.value)} />
       {error && <p role="alert" className="mt-3 text-sm text-red-800">{error}</p>}
-      <div className="mt-5"><Button disabled={busy || !mine || !comment.trim()} onClick={() => void run(async () => { await pinQueue.current; return rejectAudit(id, data.version, comment, pins) }, () => { setRejecting(false); setComment(''); setDone('已驳回，批次退回上传人。') })}>确认驳回</Button></div>
+      <div className="mt-5"><Button danger disabled={busy || !mine || !comment.trim()} onClick={() => void run(async () => { await pinQueue.current; return rejectAudit(id, data.version, comment, pins) }, () => { setRejecting(false); setComment(''); setDone('已驳回，批次退回上传人。') })}>确认驳回</Button></div>
     </Dialog>
   </div>
 }

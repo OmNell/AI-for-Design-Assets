@@ -11,7 +11,7 @@ import { Thumb } from '../components/review/Thumb'
 import { Badge, Button, Dialog, Panel, Textarea } from '../components/ui'
 
 const labels: Record<DescriptionState, string> = { missing: '待描述', ready: '已填写', reconfirm: '待重新确认' }
-const link = 'text-sm text-blue-700 underline underline-offset-4'
+const link = 'ui-button ui-secondary'
 
 function validDescription(text: string) {
   const length = Array.from(text.trim()).length

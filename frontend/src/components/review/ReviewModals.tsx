@@ -44,7 +44,7 @@ export function RemoveModal({ name, isItem, onConfirm, onClose, busy, error }: C
   return <Dialog open title="移除主图" onClose={onClose}>
     <p className="text-sm">确定移除「{name}」吗？文件会移到本批次的回收区，不会入库。{isItem && '它会同时从所有套装的「包含的单品」里去掉。'}</p>
     <Failure error={error} />
-    <div className="mt-5"><Button disabled={busy} onClick={onConfirm}>确认移除</Button></div>
+    <div className="mt-5"><Button danger disabled={busy} onClick={onConfirm}>确认移除</Button></div>
   </Dialog>
 }
 

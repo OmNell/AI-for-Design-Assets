@@ -154,6 +154,30 @@ it('详情只读显示进度、字段标黄、图级标黄与套装推荐关系'
   expect(host.querySelector('input,textarea')).toBeNull()
 })
 
+it('待核对批次先显示核对入口，整批重跑只有确认后才发请求', async () => {
+  const requests: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/retry-ai')) requests.push(url)
+    return response(url.endsWith('/submission') ? null : batch('待核对'))
+  }))
+  detail()
+  await until(() => !!button('重新识别整批主图'))
+  const next = host.querySelector('a.ui-primary')
+  expect(next?.textContent).toBe('进入核对页')
+  expect(next?.getAttribute('href')).toBe('/batches/1/review')
+  const actions = next!.parentElement!
+  expect(actions.firstElementChild).toBe(next)
+  act(() => button('重新识别整批主图').click())
+  const cancel = document.querySelector<HTMLButtonElement>('dialog button')!
+  expect(cancel.textContent).toBe('取消')
+  act(() => cancel.click())
+  expect(requests).toHaveLength(0)
+  act(() => button('重新识别整批主图').click())
+  const confirm = [...document.querySelectorAll('dialog button')].find(item => item.textContent === '确认重新开始') as HTMLButtonElement
+  await act(async () => confirm.click())
+  expect(requests).toEqual(['/api/batches/1/retry-ai'])
+})
+
 it('整批失败可重试，随后填写原因并确认终止', async () => {
   const calls: string[] = []
   let reason: string | undefined

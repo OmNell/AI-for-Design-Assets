@@ -249,7 +249,7 @@ export function AssetRecoveryPage() {
         <div className="flex flex-wrap gap-3">
           <Button disabled={busy} onClick={() => work.mutate({ action: 'detect' })}>{actions.detect}</Button>
           {canScan && <Button primary={false} disabled={busy} onClick={() => work.mutate({ action: 'scan' })}>{actions.scan}</Button>}
-          <Link className={linkClass + ' self-center'} to="/admin/nas-settings">设置 NAS 恢复账号</Link>
+          <Link className="ui-button ui-secondary self-center" to="/admin/nas-settings">设置 NAS 恢复账号</Link>
         </div>
         {detected.isError && <ErrorState retry={() => void detected.refetch()}>{message(detected.error)}</ErrorState>}
         {detected.data && <BackupList backups={detected.data.backups} state={detected.data.backup_state} busy={busy}

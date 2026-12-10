@@ -25,7 +25,7 @@ export function TerminateBatchButton({ id, disabled, onTerminated }: {
     }
   }
   return <>
-    <Button primary={false} disabled={disabled || busy} onClick={() => { setReason(''); setError(''); setOpen(true) }}>终止批次</Button>
+    <Button danger disabled={disabled || busy} onClick={() => { setReason(''); setError(''); setOpen(true) }}>终止批次</Button>
     <Dialog open={open} title="终止此批次" onClose={() => { if (!busy) setOpen(false) }}>
       <form onSubmit={event => { event.preventDefault(); void terminate() }} className="space-y-4">
         <p className="text-sm">终止后无法继续此批次。上传的文件留在 NAS 临时区，由管理员清理。</p>
@@ -33,7 +33,7 @@ export function TerminateBatchButton({ id, disabled, onTerminated }: {
           <textarea className="field mt-2" value={reason} onChange={event => setReason(event.target.value)} maxLength={500} required />
         </label>
         {error && <p role="alert" className="text-red-800">{error}</p>}
-        <Button type="submit" disabled={busy || !reason.trim()}>确认终止</Button>
+        <Button danger type="submit" disabled={busy || !reason.trim()}>确认终止</Button>
       </form>
     </Dialog>
   </>

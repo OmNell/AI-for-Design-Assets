@@ -157,7 +157,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                     <td onClick={event => event.stopPropagation()}>{canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.includes(row.id)} onChange={event => toggle(row.id, event.target.checked)} />}</td>
                     <td className="max-w-[25rem]"><button type="button" onClick={() => setPick({ kind: 'file', row })} className="flex w-full min-w-0 items-center gap-2 text-left"><FileIcon name={row.name} /><span title={row.name} className="line-clamp-2 min-w-0 break-all font-medium">{row.name}</span></button></td>
                     <td className="whitespace-nowrap text-xs">{formatBytes(row.size)}</td><td data-file-time className="whitespace-nowrap text-xs text-slate-500">{new Date(row.mtime).toLocaleString('zh-CN')}</td>
-                    <td className="whitespace-nowrap">{canDownload && <><Link to={`/files/${row.id}`} className="ui-link mr-2">打开</Link><button type="button" disabled={busy} className="ui-link" onClick={event => { event.stopPropagation(); void download(row.id) }}>下载</button></>}</td>
+                    <td className="whitespace-nowrap">{canDownload && <><Link to={`/files/${row.id}`} className="ui-link mr-2">打开</Link><button type="button" disabled={busy} className="ui-button ui-secondary" onClick={event => { event.stopPropagation(); void download(row.id) }}>下载</button></>}</td>
                   </tr>)}
                 </tbody></Table></div> : <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9.5rem),1fr))] gap-3 p-3">
                   {directories.map(name => <button type="button" key={name} className="min-w-0 rounded-lg border border-slate-200 p-3 text-left hover:bg-blue-50" onClick={() => enter(prefix + name)}>
@@ -212,7 +212,7 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                   <td className="break-all"><button type="button" className="text-left font-medium" onClick={() => setPick({ kind: 'history', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.file_id}`) : undefined}>{row.old_rel_path}</button></td>
                   <td className="break-words">{row.reason}</td><td className="whitespace-nowrap">{new Date(row.created_at).toLocaleDateString('zh-CN')}</td>
                   <td>{canDownload && <Link to={`/files/${row.file_id}`} className="ui-link whitespace-nowrap">打开</Link>}
-                    {operations && <Link to={`/projects/${id}/operations?file=${row.file_id}`} className="ui-link mt-1 block whitespace-nowrap text-xs">版本操作</Link>}</td>
+                    {operations && <Link to={`/projects/${id}/operations?file=${row.file_id}`} className="ui-button ui-secondary mt-1">版本操作</Link>}</td>
                 </tr>)}
               </tbody></Table> : <EmptyState title="暂无历史版本" />)}
           </div>

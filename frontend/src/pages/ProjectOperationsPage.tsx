@@ -55,12 +55,12 @@ export function ProjectOperationsPage() {
       <Link to={value.status === 'active' ? `/projects/${id}` : '/projects/voided'} className={linkClass}>{value.status === 'active' ? '返回项目详情' : '返回作废项目'}</Link>
       <div><h1 className="text-2xl font-semibold">资产操作</h1><p className="mt-2 text-sm text-slate-600">{before.project.project_code} · {before.project.company_name} · {before.project.project_name}{target && ` · ${target.display_name}`}</p></div>
       {value.status === 'voided' && <p role="status" className="rounded-xl bg-amber-100 p-3 text-sm text-amber-900">项目已作废</p>}
-      {value.active_batch_id ? <p className="text-sm">该项目已有未完成的操作批次。 <Link className={linkClass} to={`/batches/${value.active_batch_id}`}>查看批次与进度</Link></p>
+      {value.active_batch_id ? <p className="text-sm">该项目已有未完成的操作批次。 <Link className="ui-button ui-primary" to={`/batches/${value.active_batch_id}`}>查看批次与进度</Link></p>
         : !kinds.length ? value.kinds.length ? <UnderConstruction>仍可查看作废资产与历史文件</UnderConstruction>
           : <p className="text-sm text-slate-500">当前账号没有可发起的操作。</p>
           : <div className="grid grid-cols-3 gap-3">{kinds.map(kind => <div key={kind} className="rounded-xl bg-slate-50 p-4">
-            {kind === 'supplement' ? <Link className={linkClass} to={`/upload?project=${id}${replaceEnabled && target?.status === 'active' ? `&replace=${target.id}` : ''}`}>{replaceEnabled && target?.status === 'active' ? '替换主图' : operationLabels[kind]}</Link>
-              : <Button primary={false} disabled={busy} onClick={() => void start(kind)}>{kind === 'purge' ? '申请物理删除' : operationLabels[kind]}</Button>}
+            {kind === 'supplement' ? <Link className="ui-button ui-secondary" to={`/upload?project=${id}${replaceEnabled && target?.status === 'active' ? `&replace=${target.id}` : ''}`}>{replaceEnabled && target?.status === 'active' ? '替换主图' : operationLabels[kind]}</Link>
+              : <Button primary={false} danger={kind === 'void' || kind === 'purge'} disabled={busy} onClick={() => void start(kind)}>{kind === 'purge' ? '申请物理删除' : operationLabels[kind]}</Button>}
             <p className="mt-2 text-sm text-slate-600">{kind === 'supplement' ? replaceEnabled ? '可仅补资料，也可上传新商品或替换现有主图。' : '可补资料或上传新商品。' : kind === 'void' && final && available('postop.purge') ? '可选择普通作废，或一并申请审核通过后立即物理删除。' : summaries[kind]}</p>
           </div>)}</div>}
       {error && <p role="alert" className="text-sm text-red-800">{error}</p>}

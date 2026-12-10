@@ -250,7 +250,7 @@ function LightDraft({ data }: { data: OperationData }) {
           <label className="text-sm">当前目录　{before.project.current_path}</label>
           {showPath ? <PathPicker won={plan.won ?? before.project.won} busy={busy}
             onSave={(won, company_id) => { set({ won, company_id }); setShowPath(false) }} onCancel={() => setShowPath(false)} />
-            : <p className="text-sm">{plan.company_id && (plan.won ? '已中标' : '未中标')} <button type="button" className={linkClass} onClick={() => setShowPath(true)}>选择目标目录</button></p>}
+            : <p className="text-sm">{plan.company_id && (plan.won ? '已中标' : '未中标')} <button type="button" className="ui-button ui-secondary" onClick={() => setShowPath(true)}>选择目标目录</button></p>}
         </>}
         {['void', 'restore', 'purge', 'move'].includes(kind) && <label className="block text-sm">{kind === 'void' && plan.immediate_delete ? '作废并立即物理删除的原因' : '操作原因'}
           <textarea className="field mt-1" rows={3} maxLength={500} value={plan.reason ?? ''} onChange={event => set({ reason: event.target.value })} /></label>}

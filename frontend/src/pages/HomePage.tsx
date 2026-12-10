@@ -48,7 +48,7 @@ export function HomePage() {
     {admin && (recovery.data?.catalog_state === 'empty_unconfirmed' || recovery.data?.catalog_state === 'needs_scan') &&
       <section className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">
         <span>当前工作台可能缺少 NAS 中的历史入库资产。</span>
-        <Link to="/admin/recovery" className="ui-link">检测并恢复资产</Link>
+        <Link to="/admin/recovery" className="ui-button ui-secondary">检测并恢复资产</Link>
       </section>}
     <div className="summary-layout">
       <div className="min-w-0 space-y-5">
@@ -65,8 +65,8 @@ export function HomePage() {
                   <Badge tone={statusTone(batch.asset_status, false)}>{batch.asset_status}</Badge></p>}
               </td><td><Badge tone={statusTone(batch.display_status, batch.status === '已入库')}>{batch.queued ? '排队中' : batch.display_status}</Badge></td>
                 <td className="whitespace-nowrap text-xs text-slate-500">{new Date(batch.updated_at).toLocaleString('zh-CN')}</td>
-                <td><Link to={operationHref(batch.id, batch.kind, batch.status)} className="ui-link whitespace-nowrap">{['上传中', '上传中断'].includes(batch.status) ? '继续上传' : ['待核对', '已驳回'].includes(batch.status) ? '去核对' : '查看详情'}</Link></td></tr>)}</tbody></Table> :
-            <EmptyState title="暂无批次">{canUploadNew && <Link to="/upload" className="ui-link">上传项目文件夹</Link>}</EmptyState>}
+                <td><Link to={operationHref(batch.id, batch.kind, batch.status)} className={['上传中', '上传中断', '待核对', '已驳回'].includes(batch.status) ? 'ui-button ui-primary' : 'ui-button ui-secondary'}>{['上传中', '上传中断'].includes(batch.status) ? '继续上传' : ['待核对', '已驳回'].includes(batch.status) ? '去核对' : '查看详情'}</Link></td></tr>)}</tbody></Table> :
+            <EmptyState title="暂无批次">{canUploadNew && <Link to="/upload" className="ui-button ui-primary">上传项目文件夹</Link>}</EmptyState>}
         </section>}
         {catalog && <Panel><div className="mb-3 flex items-center justify-between gap-3"><h2 className="font-semibold">最近入库项目</h2><Link to="/projects" className="ui-link text-xs">浏览全部资产</Link></div>
           {revision.isError ? <ErrorState retry={() => void revision.refetch()}>{revision.error.message}</ErrorState> : recent.isPending ? <LoadingState /> : recent.isError ? <ErrorState retry={() => void recent.refetch()}>{recent.error.message}</ErrorState> : recent.data.length ?
