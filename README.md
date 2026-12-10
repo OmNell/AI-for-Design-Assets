@@ -4,7 +4,7 @@
 
 V1.1.21 调整核对、审核与高风险操作的按钮，更新定稿资料夹名称为 `01大货打样稿定稿`，兼容原名 `01定稿文件`。[变更日志](docs/CHANGELOG.md#v1121--2026-12-10) · [部署手册](deploy/README.md)
 
-[v1.1.21 源码发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.21) · [v1.1.20 Windows Docker 离线升级包](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.20)
+[v1.1.21 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.21) · [Windows Docker 离线升级包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip.sha256)
 
 「库内产品二创」新安装时默认关闭。需要启用时，由绑定的开关负责人在「管理 → 功能开关 → WP10」开启。业务人员可选择已入库图片，与模型讨论设计方向，确认方案后生成提示词，导出原图与提示词。将参考图发送给视觉模型另由 `remix.allow_images` 控制，默认关闭。[试用说明与业务验收步骤](docs/库内产品二创-试用与验收.md)
 

@@ -4,13 +4,11 @@
 
 ## Windows Docker 升级
 
-以下步骤对应已发布的 V1.1.20 离线包。V1.1.21 源码见[本次发布](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.21)。
-
-适用于现有 V1.1.19、V1.1.18 及 V1.1.17（含送审热修版）的 Windows Docker 实例。下载 `nas-design-workbench-v1.1.20-windows-docker-update.zip` 并核对发布页的 SHA-256，解压至一个新的固定目录，保留原安装和历次升级目录。[v1.1.20 发布及下载](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.20)
+已有工作台 Windows Docker 版 v1.1.17（含送审热修版）、v1.1.18、v1.1.19 或 v1.1.20 可直接升级。下载 v1.1.21 离线升级包，核对 ZIP 的 SHA-256，再解压至新的固定目录，保留原安装目录和历次实际使用的升级目录。[下载升级包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip.sha256)
 
 在维护窗口暂停写入，在新目录运行 `.\Upgrade.ps1 -Action Apply`。脚本从当前活动数据卷复制出新卷，再启动新版本执行数据库迁移。请预留一份现有数据卷及新镜像的空间。升级沿用目标电脑的数据、配置和密钥。
 
-核对 `/api/health` 返回版本 `1.1.20`，检查既有项目及送审记录。用普通账号打开「工作区 → 使用看板」，核对显示的采集起点并查看今日明细，管理员可导出同一区间 CSV。如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。
+核对 `/api/health` 返回版本 `1.1.21`。打开待核对批次检查「进入核对页」主按钮，并在项目详情中核对实际使用的 01 资料夹名称。如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。
 
 ## Windows 原生服务部署前准备
 

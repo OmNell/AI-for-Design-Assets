@@ -5,6 +5,7 @@
 - **打标后进入核对。** 待核对批次在详情操作区首位显示「进入核对页」，上传页也可直接进入。打标完成后选择整批重新识别会先弹窗确认，取消后不会发送重跑请求。
 - **业务按钮。** 首页待办和审核队列突出下一步操作。关联关系确认、补充文件核对和保存失败后的重试使用有边框的按钮。「取消勾选」明确只影响选择。终止、驳回、移除主图、确认清理和立即物理删除使用红色按钮。
 - **01 资料夹更名。** 预检、核对、两级审核和入库均识别 `01大货打样稿定稿`。旧项目沿用 `01定稿文件` 的实际路径。两种目录名都缺失时，上传提示，正式入库补建新名空目录。项目详情和文件筛选按实际目录名展示，兼容旧版本已将新名目录中的文件归为其他资料的情况。
+- Windows Docker 离线升级包支持从 v1.1.20 等已部署版本升级，包含 Linux/amd64 镜像、升级和回退脚本。[下载升级包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip) · [校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip.sha256)
 - 数据库沿用 V1.1.20 的 `0030_usage_dashboard`。[发布验证记录](PROGRESS.md#v1121--2026-12-10)
 
 ## V1.1.20 · 2026-12-08
