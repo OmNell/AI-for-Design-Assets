@@ -30,7 +30,7 @@ from app.services.nas import NasFs, NasPermissionDenied, Region, safe_join
 from app.services.nas.factory import create_paths
 from app.services.notify import NotifyService
 from app.services.oplog import OplogService
-from app.services.preflight import REQUIRED
+from app.services.preflight import REQUIRED, LEGACY_FINAL_FOLDER, file_category, standard_folders
 from app.services.review import ReviewService
 from app.services.upload.fingerprint import fingerprint
 from app.services.upload.service import UploadService
@@ -216,7 +216,7 @@ class IngestService:
         scanned = dict(self._files(fs, root, skip))
         files = {path for path, is_dir in scanned.items() if not is_dir}
         actual_dirs = {path for path, is_dir in scanned.items() if is_dir}
-        if files != set(expected) or not dirs.issubset(actual_dirs) or actual_dirs - dirs - (set(REQUIRED) if after_rename else set()):
+        if files != set(expected) or not dirs.issubset(actual_dirs) or actual_dirs - dirs - ({*REQUIRED, LEGACY_FINAL_FOLDER} if after_rename else set()):
             raise JobFailure("NAS 项目清单与本轮冻结清单不一致", retryable=False)
         for rel, row in expected.items():
             if row["fingerprint_kind"] != "full" or not SHA256.fullmatch(row["fingerprint"] or ""):
@@ -263,14 +263,17 @@ class IngestService:
                     or any(tag["confirmation_status"] == "pending" for tag in item["tags"].values())
                     or (item["kind"] == "set" and not item["relation_confirmed"])):
                 raise JobFailure("审核快照的主图证据、标签或关系确认不完整", retryable=False)
-        generated = [*REQUIRED, archive.HISTORY_DIR, archive.PROJECT_FILE, f"{archive.HISTORY_DIR}/{archive.PROJECT_FILE}.tmp", MARKER + ".tmp",
-                     *(f"{directory}/{batch.project_code}-999.json.tmp" for directory in archive.PRODUCT_DIR.values())]
         content = execution.snapshot.content
+        roots = {path.split("/")[0] for path in content["directories"]}
+        roots.update(row["rel_path"].split("/")[0] for row in content["files"] if "/" in row["rel_path"])
+        required = standard_folders(roots)
+        generated = [*required, archive.HISTORY_DIR, archive.PROJECT_FILE, f"{archive.HISTORY_DIR}/{archive.PROJECT_FILE}.tmp", MARKER + ".tmp",
+                     *(f"{directory}/{batch.project_code}-999.json.tmp" for directory in archive.PRODUCT_DIR.values())]
         original_paths = [*content["directories"], *(r["rel_path"] for r in content["files"])]
         if (product_count not in range(1, 1000) or any(path.split("/")[0].casefold() in {MARKER.casefold(), (MARKER + ".tmp").casefold()}
                 for path in original_paths) or any(prefix + len(safe_join(target, path)) > 200 for path in [*original_paths, *generated])):
             raise JobFailure("正式目标路径过长、商品数量异常或使用入库保留名", retryable=False)
-        if set(REQUIRED) & {row["rel_path"] for row in content["files"]}:
+        if set(required) & {row["rel_path"] for row in content["files"]}:
             raise JobFailure("标准资料夹被同名文件占用", retryable=False)
         self._verify_files(fs, execution, target if target_exists else source, after_rename=target_exists)
         probe = target if target_exists else parent
@@ -295,7 +298,10 @@ class IngestService:
                 fs.rename(source, target)
         self._verify_files(fs, execution, target, after_rename=True)
         with self._nas_write(context):
-            for name in REQUIRED:
+            # 升级前已移动的批次可能已补齐旧名空目录。
+            roots = [name for name in fs.list(target) if name in (REQUIRED[0], LEGACY_FINAL_FOLDER)
+                     and fs.stat(safe_join(target, name)).is_dir]
+            for name in standard_folders(roots):
                 archive.mkdir(fs, safe_join(target, name))
 
     def _plan(self, session: Session, execution: Execution, times: dict[str, int]) -> None:
@@ -340,8 +346,7 @@ class IngestService:
         files_by_batch = {}
         for row in content["files"]:
             path = row["rel_path"]
-            head, separator, _ = path.partition("/")
-            category = head if separator and head in (*REQUIRED, "套装", "单品") else "other"
+            category = file_category(path)
             files_by_batch[row["id"]] = {"id": next(allocated_ids), "project_id": project_id, "rel_path": path,
                 "size": row["size"], "mtime": times[path],
                 "fingerprint": row["fingerprint"], "fingerprint_kind": "full", "category": category, "status": "active"}

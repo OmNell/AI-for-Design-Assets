@@ -24,7 +24,7 @@ from app.services.ai.field_catalog import FIXED_FIELDS
 from app.services.ai.parsing import split_terms
 from app.services.ai.vision import matches_frozen_description
 from app.services.nas import NasPermissionDenied, safe_join
-from app.services.preflight import REQUIRED
+from app.services.preflight import file_category
 
 
 VOIDED_ROOT = "_已作废项目"
@@ -495,7 +495,7 @@ class _ManifestChange:
                     replaced_item_ids.add(target_id)
 
             identifier = self.identity()
-            category = top if "/" in relative and top in (*REQUIRED, "套装", "单品") else "other"
+            category = file_category(relative)
             file = {"id": identifier, "project_id": self.project["id"], "rel_path": relative, "size": row["size"],
                     "mtime": row["mtime"], "fingerprint": row["fingerprint"], "fingerprint_kind": "full",
                     "category": category, "status": "active"}

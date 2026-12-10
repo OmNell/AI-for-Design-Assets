@@ -1,12 +1,27 @@
 """服务端重新检查清单，防止绕过浏览器提交危险路径或遗漏提醒。"""
 import re
+from collections.abc import Iterable
 from app.schemas.upload import Issue, ManifestEntry
 from app.services.nas.paths import safe_join
 from app.services.nas.errors import NasPermissionDenied
 
-REQUIRED = ["01定稿文件", "02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页"]
+FINAL_FOLDER = "01大货打样稿定稿"
+LEGACY_FINAL_FOLDER = "01定稿文件"
+REQUIRED = [FINAL_FOLDER, "02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页"]
 IMAGE_NAME = re.compile(r"[^/]+\.(?:jpe?g|png)$", re.IGNORECASE)
 RESERVED = {"套装档案", "单品档案", "_历史版本", "_项目档案.txt"}
+
+
+def standard_folders(roots: Iterable[str]) -> list[str]:
+    """保留实际使用的 01 目录；缺失时使用现行名称。"""
+    present = set(roots)
+    final = [name for name in (FINAL_FOLDER, LEGACY_FINAL_FOLDER) if name in present]
+    return [*(final or [FINAL_FOLDER]), *REQUIRED[1:]]
+
+
+def file_category(relative: str) -> str:
+    head, separator, _ = relative.partition("/")
+    return head if separator and head in (*REQUIRED, LEGACY_FINAL_FOLDER, "套装", "单品") else "other"
 
 
 def ignored(entry: ManifestEntry) -> bool:
@@ -65,7 +80,7 @@ def check(folder: str, files: list[ManifestEntry], exists: bool = False, prefix_
     if not has_image:
         add("P07", "block", "套装/单品", "首次入库必须有至少一张单品或套装主图")
     roots = {item.rel_path.split("/")[0] for item in active if item.is_dir or "/" in item.rel_path}
-    for name in REQUIRED:
+    for name in standard_folders(roots):
         if name not in roots:
             add("P08", "warn", name, "缺少资料夹：" + name)
     if len(parts) == 3 and re.search(r"[·—\s\uFF00-\uFFEF\u3000-\u303F]", parts[2]):

@@ -5,7 +5,7 @@ from collections.abc import Iterable, Iterator
 from hashlib import sha256
 from itertools import islice
 
-from sqlalchemy import ColumnElement, Select, and_, func, or_, select
+from sqlalchemy import ColumnElement, Select, and_, case, func, or_, select
 from sqlalchemy.orm import Session, load_only
 
 from app.db.models import (Batch, CatalogFile, CompanyIndustryMap, HistoryVersion, Industry, InspectionFinding, Link,
@@ -17,7 +17,7 @@ from app.services.ai.field_catalog import FIXED_FIELDS, fixed_fields
 from app.services.auth.service import AuthService, LoginContext
 from app.services.nas import NasNotFound, NasPermissionDenied, Region
 from app.services.oplog import OplogService
-from app.services.preflight import REQUIRED
+from app.services.preflight import FINAL_FOLDER, LEGACY_FINAL_FOLDER, REQUIRED, standard_folders
 from .locator import AssetLocator
 from .media import MediaService, is_image
 
@@ -28,6 +28,11 @@ SHARED_IMAGE_CATEGORIES = ("03拍摄照片及视频", "05 详情页")
 def shared_remix_image() -> ColumnElement[bool]:
     # 曾归属其他商品的主图也不能作为项目共享图使用。
     return CatalogFile.category.in_(SHARED_IMAGE_CATEGORIES) & CatalogFile.id.not_in(select(Product.file_id))
+
+
+def _folder_category() -> ColumnElement[str]:
+    # 旧版允许上传新名目录，但当时会将其中的资料记为 other。
+    return case((CatalogFile.rel_path.startswith(FINAL_FOLDER + "/"), FINAL_FOLDER), else_=CatalogFile.category)
 
 
 class CatalogService:
@@ -43,11 +48,11 @@ class CatalogService:
     def link_id(session: Session, kind: str, target_id: int) -> str | None:
         return session.scalar(select(Link.link_id).where(Link.kind == kind, Link.target_id == target_id))
 
-    def authorize_project(self, project: Project, login: LoginContext, host: str, *, relocate: bool = False) -> None:
+    def authorize_project(self, project: Project, login: LoginContext, host: str, *, relocate: bool = False) -> list[str]:
         fs = self.auth.pool.get(login.session_id)
         paths = self.locator.paths
         try:
-            fs.list(paths.join(Region.FORMAL, project.current_path))
+            return fs.list(paths.join(Region.FORMAL, project.current_path))
         except NasNotFound:
             if not relocate:
                 raise
@@ -60,7 +65,7 @@ class CatalogService:
                 pass
             with self.auth.database.session() as session:
                 current = session.get(Project, project.id)
-                fs.list(paths.join(Region.FORMAL, current.current_path))
+                return fs.list(paths.join(Region.FORMAL, current.current_path))
 
     @staticmethod
     def load_project(session: Session, project_id: int) -> Project:
@@ -182,12 +187,11 @@ class CatalogService:
                             kind=product.kind, status=product.status, link_id=link, link_url=self.url(link),
                             related=related, tags=tags)
 
-    def _project_read(self, project_id: int, login: LoginContext, host: str) -> Project:
+    def _project_read(self, project_id: int, login: LoginContext, host: str) -> tuple[Project, list[str]]:
         with self.auth.database.session() as session:
             self.media._check_login(session, login)
             project = self.load_project(session, project_id)
-        self.authorize_project(project, login, host, relocate=True)
-        return project
+        return project, self.authorize_project(project, login, host, relocate=True)
 
     def _current_project(self, session: Session, authorized: Project, login: LoginContext, host: str) -> Project:
         project = self.load_project(session, authorized.id)
@@ -212,7 +216,7 @@ class CatalogService:
         return ProjectLogPage(total=total, items=items, next_before_id=items[-1].id if len(rows) > 100 else None)
 
     def project_logs(self, project_id: int, login: LoginContext, host: str, before_id: int) -> ProjectLogPage:
-        authorized = self._project_read(project_id, login, host)
+        authorized, _ = self._project_read(project_id, login, host)
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
             self._current_project(session, authorized, login, host)
@@ -220,10 +224,12 @@ class CatalogService:
             return self._log_page(session, project_id, before_id)
 
     def project(self, project_id: int, login: LoginContext, host: str) -> ProjectDetail:
-        authorized = self._project_read(project_id, login, host)
+        authorized, roots = self._project_read(project_id, login, host)
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
-            project = self._current_project(session, authorized, login, host)
+            project = self.load_project(session, project_id)
+            if project.current_path != authorized.current_path:
+                roots = self.authorize_project(project, login, host)
             self.auth.features.require(session, "catalog.browse", business=True)
             products = list(session.scalars(select(Product).where(Product.project_id == project.id,
                 Product.status == "active").order_by(Product.product_code)))
@@ -233,8 +239,9 @@ class CatalogService:
                     ProductRelation.item_product_id.in_(ids), ProductRelation.status == "active")):
                 relations[row.set_product_id].append(row.item_product_id)
                 relations[row.item_product_id].append(row.set_product_id)
-            counts = dict(session.execute(select(CatalogFile.category, func.count()).where(
-                CatalogFile.project_id == project.id, CatalogFile.status == "active").group_by(CatalogFile.category)).all())
+            category = _folder_category()
+            counts = dict(session.execute(select(category, func.count()).where(
+                CatalogFile.project_id == project.id, CatalogFile.status == "active").group_by(category)).all())
             log_page = self._log_page(session, project.id)
             history = session.execute(select(HistoryVersion, CatalogFile.rel_path, CatalogFile.status)
                 .join(CatalogFile, CatalogFile.id == HistoryVersion.file_id)
@@ -242,29 +249,30 @@ class CatalogService:
             return ProjectDetail(project=self._row(session, project), folder_name=project.folder_name, code_source=project.code_source,
                 link_id=self.link_id(session, "project", project.id),
                 products_list=[self._brief(session, row, relations[row.id]) for row in products],
-                folders=[FolderCount(name=name, count=counts.get(name, 0)) for name in REQUIRED],
+                folders=[FolderCount(name=name, count=counts.get(name, 0)) for name in standard_folders(roots)],
                 history=[HistoryRow(id=row.id, file_id=row.file_id, old_rel_path=row.old_rel_path, new_rel_path=row.new_rel_path,
                                     can_preview=is_image(path) and status in ("active", "replaced", "voided") and not row.expected_missing,
                                     reason=row.reason, created_at=row.created_at) for row, path, status in history],
                 logs=log_page.items, log_total=log_page.total, log_next_before_id=log_page.next_before_id)
 
     def files(self, project_id: int, category: str | None, login: LoginContext, host: str) -> list[FileRow]:
-        if category is not None and category not in [*REQUIRED, "套装", "单品", "other"]:
+        if category is not None and category not in [*REQUIRED, LEGACY_FINAL_FOLDER, "套装", "单品", "other"]:
             raise AppError("invalid_category", "资料夹不存在", 422)
-        authorized = self._project_read(project_id, login, host)
+        authorized, _ = self._project_read(project_id, login, host)
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
             self._current_project(session, authorized, login, host)
             self.auth.features.require(session, "catalog.browse", business=True)
-            query = select(CatalogFile, shared_remix_image()).where(CatalogFile.project_id == project_id, CatalogFile.status == "active")
+            folder_category = _folder_category()
+            query = select(CatalogFile, shared_remix_image(), folder_category).where(CatalogFile.project_id == project_id, CatalogFile.status == "active")
             if category is not None:
-                query = query.where(CatalogFile.category == category)
+                query = query.where(folder_category == category)
             result = []
-            for row, shared in session.execute(query.order_by(CatalogFile.rel_path)):
+            for row, shared, folder in session.execute(query.order_by(CatalogFile.rel_path)):
                 name = row.rel_path.rsplit("/", 1)[-1]
                 link = self.link_id(session, "file", row.id)
                 result.append(FileRow(id=row.id, name=name, rel_path=row.rel_path, size=row.size, mtime=row.mtime,
-                    status=row.status, category=row.category, link_id=link, link_url=self.url(link), is_image=is_image(name),
+                    status=row.status, category=folder, link_id=link, link_url=self.url(link), is_image=is_image(name),
                     remix_shared=bool(shared and row.fingerprint_kind == "full" and is_image(name))))
             return result
 
@@ -272,7 +280,7 @@ class CatalogService:
         file_id = self.media.main_image_id(product_id)
         with self.auth.database.session() as session:
             product = session.get(Product, product_id)
-        authorized = self._project_read(product.project_id, login, host)
+        authorized, _ = self._project_read(product.project_id, login, host)
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
             project = self._current_project(session, authorized, login, host)

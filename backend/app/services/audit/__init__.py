@@ -32,7 +32,7 @@ from app.services.thumbs import is_main_image
 from app.services.thumbs.images import ImageDecodeError, PREVIEW_MAX_BYTES, render_preview
 from app.services.upload.service import STAGED
 from app.services.oplog import OplogService
-from app.services.preflight import REQUIRED
+from app.services.preflight import standard_folders
 from app.services.review import ReviewService
 from app.services.review.history import pin_views, round_history
 from app.services.review.policy import recused
@@ -255,9 +255,10 @@ class AuditService:
                     items=[names[r.batch_product_id] for r in p.relation_items], confirmed=p.relation_confirmed,
                     ai_count=sum(r.source == "ai" for r in p.relation_items), manual_count=sum(r.source != "ai" for r in p.relation_items)))
         roots = {path.split("/")[0] for path in snapshot.content["directories"]}
-        roots.update(f["rel_path"].split("/")[0] for f in snapshot.content["files"])
-        acks = [("缺少 " + "、".join(name for name in REQUIRED if name not in roots) if code == "P08" else ACK_TEXT.get(code, code))
-                + " · 上传人已知晓" for code in snapshot.content["preflight_acks"]]
+        roots.update(f["rel_path"].split("/")[0] for f in snapshot.content["files"] if "/" in f["rel_path"])
+        missing = [name for name in standard_folders(roots) if name not in roots]
+        ack_text = {**ACK_TEXT, "P08": "缺少 " + "、".join(missing) if missing else "上传时曾提示缺少资料夹"}
+        acks = [ack_text.get(code, code) + " · 上传人已知晓" for code in snapshot.content["preflight_acks"]]
         # 包含核对时已移除的商品；提交时间截断，历史统计不随下一轮修改。
         actions = list(session.scalars(select(Oplog.action).where(Oplog.object_type == "batch_product",
             Oplog.object_id.in_([str(pid) for pid in session.scalars(select(BatchProduct.id).where(BatchProduct.batch_id == batch.id))]),

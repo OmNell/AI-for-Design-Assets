@@ -68,6 +68,11 @@ def test_uploader_can_review_one_stage_through_formal_ingest(settings, tmp_path,
         assert flow.todos("one")["ingested"] == 1
         with app.state.database.session() as session:
             batch = session.get(Batch, flow.bid)
+            project = session.get(Project, batch.project_id)
+            root = create_paths(settings).join(Region.FORMAL, project.current_path)
+            fs = next(fs for fs in app.state.auth.pool._sessions.values() if fs.permissions.get(Region.FORMAL) == "write")
+            assert fs.stat(root + "/01大货打样稿定稿").is_dir
+            assert not fs.exists(root + "/01定稿文件")
             assert batch.uploader_id == flow.users["one"]
             rounds = list(session.scalars(select(ReviewRound).where(ReviewRound.batch_id == batch.id)))
             assert {row.stage: row.reviewer_id for row in rounds if row.decision == "pass"} == {
@@ -152,10 +157,11 @@ def test_retiring_company_and_industry_preserves_published_project(settings, tmp
             assert entry.after["companies"] == entry.after["industries"] == []
 
 
-def test_full_ingest_preserves_links_and_restores_from_nas(settings, tmp_path):
+@pytest.mark.parametrize("final_folder", ["01大货打样稿定稿", "01定稿文件"])
+def test_full_ingest_preserves_links_and_restores_from_nas(settings, tmp_path, final_folder):
     app = app_for(settings, tmp_path)
     with TestClient(app) as client:
-        flow = Flow(client, ["单品/Z.jpg", "单品/A.jpg", "套装/S.jpg", "01定稿文件/层/资料.ai"])
+        flow = Flow(client, ["单品/Z.jpg", "单品/A.jpg", "套装/S.jpg", f"{final_folder}/层/资料.ai"])
         start(flow)
         assert app.state.jobs.wait_idle(8)
         data = progress(flow)
@@ -187,9 +193,16 @@ def test_full_ingest_preserves_links_and_restores_from_nas(settings, tmp_path):
             assert "包含单品" in docs[products[-1]["archive_rel_path"]]
             assert len(saved["tags"]) == 33
             assert len(list(session.scalars(select(ProductEmbedding)))) == 3
-            assert final_session.exists(source + "/01定稿文件/层/资料.ai")
+            assert final_session.exists(f"{source}/{final_folder}/层/资料.ai")
+            assert [folder for folder in final_session.list(source) if folder.startswith("01")] == [final_folder]
+            assert next(row for row in saved["files"] if row["rel_path"].endswith("资料.ai"))["category"] == final_folder
             for name in ("02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页"):
                 assert final_session.stat(source + "/" + name).is_dir
+        base = f"/api/projects/{project.id}"
+        folders = flow.call("one", "GET", base).json()["folders"]
+        assert [row for row in folders if row["name"].startswith("01")] == [{"name": final_folder, "count": 1}]
+        listing = flow.call("one", "GET", base + "/files?category=" + final_folder).json()
+        assert [(row["rel_path"], row["category"]) for row in listing] == [(f"{final_folder}/层/资料.ai", final_folder)]
         link = next(row for row in saved["links"] if row["kind"] == "product")
         response = flow.call("other", "GET", "/l/" + link["link_id"])
         assert response.status_code == 200 and response.json()["target_id"] == link["target_id"]

@@ -36,7 +36,7 @@ from app.services.nas import NasAlreadyExists, NasNotFound, NasUnavailable, NasP
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
 from app.services.postops.supplement import catalog_files, classify_file, invalidate_review
-from app.services.preflight import REQUIRED, RESERVED
+from app.services.preflight import RESERVED, standard_folders
 from app.services.thumbs import ThumbService, is_main_image
 from app.services.upload.fingerprint import fingerprint
 from app.services.upload.service import UploadService
@@ -193,12 +193,14 @@ class ReviewService:
         fields = self._fields(session)
         keys = {field.key for field in fields}
         products = active_products(session, batch.id)
-        groups: dict[str, list[FolderFile]] = {name: [] for name in REQUIRED}
+        groups: dict[str, list[FolderFile]] = {}
         for file in session.scalars(select(BatchFile).where(BatchFile.batch_id == batch.id).order_by(BatchFile.rel_path)):
             if file.removed or is_main_image(file):
                 continue
             head, _, rest = file.rel_path.partition("/")
             groups.setdefault(head if rest else "项目根目录", []).append(FolderFile(name=rest or head, size=file.size))
+        roots = set(groups) | {path.split("/")[0] for path in batch.payload.get("directories", [])}
+        groups = {**{name: [] for name in standard_folders(roots)}, **groups}
         owner = session.get(User, batch.owner_id)
         parts = str(batch.payload["folder_name"]).split("_")
         return ReviewResponse(history=round_history(session, batch.id),

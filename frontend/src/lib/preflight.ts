@@ -4,7 +4,7 @@ export interface Issue { rule_code: string; level: Level; path: string; message:
 export interface ManifestEntry { rel_path: string; size: number; mtime: number; is_dir: boolean }
 export interface Context { folder: string; entries: ManifestEntry[]; exists?: boolean; prefix_length?: number }
 interface Rule { code: string; level: Level | null; message: string; detect: (context: Context) => string[] }
-export const requiredDirectories = ['01定稿文件', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页']
+export const requiredDirectories = ['01大货打样稿定稿', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页']
 export function isIgnored(entry: { rel_path: string; is_dir: boolean }): boolean {
   const name = entry.rel_path.split('/').at(-1)!
   return !entry.is_dir && (/^(thumbs\.db|\.ds_store|desktop\.ini)$/i.test(name) || name.startsWith('~$'))
@@ -21,7 +21,11 @@ export const rules: Rule[] = [
     const parts = e.rel_path.split('/'); return ['套装', '单品'].includes(parts[0]) && (e.is_dir ? parts.length > 1 : parts.length !== 2 || !/\.(jpe?g|png)$/i.test(parts[1]))
   }).map(e => e.rel_path) },
   { code: 'P07', level: 'block', message: '首次入库必须有至少一张单品或套装主图', detect: c => active(c).some(e => !e.is_dir && e.size > 0 && /^(套装|单品)\/[^/]+\.(jpe?g|png)$/i.test(e.rel_path)) ? [] : ['套装/单品'] },
-  { code: 'P08', level: 'warn', message: '缺少资料夹', detect: c => requiredDirectories.filter(name => !active(c).some(e => e.rel_path === name && e.is_dir || e.rel_path.startsWith(name + '/'))) },
+  { code: 'P08', level: 'warn', message: '缺少资料夹', detect: c => {
+    const roots = new Set(active(c).filter(e => e.is_dir || e.rel_path.includes('/')).map(e => e.rel_path.split('/')[0]))
+    if (roots.has('01定稿文件')) roots.add('01大货打样稿定稿')
+    return requiredDirectories.filter(name => !roots.has(name))
+  } },
   { code: 'P09', level: 'warn', message: '项目名含不建议的空格或标点', detect: c => c.folder.split('_').length === 3 && /[·—\s\uFF00-\uFFEF\u3000-\u303F]/.test(c.folder.split('_')[2]) ? [c.folder] : [] },
   { code: 'P10', level: null, message: '根散文件、其他目录和资料夹内容不作业务检查', detect: c => active(c).filter(e => !['套装', '单品'].includes(e.rel_path.split('/')[0])).map(e => e.rel_path) },
   { code: 'P11', level: null, message: '不检查分辨率、主图命名和同名', detect: c => active(c).filter(e => !e.is_dir && /^(套装|单品)\/[^/]+\.(jpe?g|png)$/i.test(e.rel_path)).map(e => e.rel_path) },
