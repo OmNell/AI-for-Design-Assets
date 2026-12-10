@@ -138,6 +138,70 @@ def test_rank_query_vector_failures_preserve_local_results(published_search, mon
         assert session.scalar(select(Setting).where(Setting.key == FORMAL_MODEL)).value["generation"] == 1
 
 
+def test_concrete_product_query_constrains_both_lanes_and_explicit_relaxation(settings, tmp_path, monkeypatch):
+    from app.services.ai.client import FakeAiClient
+
+    catalog = {"蓝色毛巾": ("毛巾", "蓝色"), "白色毛巾": ("毛巾", "白色"),
+               "蓝色水杯": ("水杯", "蓝色"), "蓝色毛巾架": ("毛巾架", "蓝色")}
+    generate = FakeAiClient.generate
+
+    def tag(self, image, fields, items=None, filename="", **kwargs):
+        response = json.loads(generate(self, image, fields, items, filename, **kwargs))
+        category, color = catalog[filename.removesuffix(".jpg")]
+        response["tags"].update(category=category, color=color)
+        return json.dumps(response, ensure_ascii=False)
+
+    monkeypatch.setattr(FakeAiClient, "generate", tag)
+    # 全部商品向量完全相同，向量通路本身无法排除同色水杯、毛巾架。
+    monkeypatch.setattr(FakeAiClient, "embed", lambda *_: [1.0, 0.0, 0.0])
+    with TestClient(app_for(settings, tmp_path)) as client:
+        flow = Flow(client, [f"单品/{name}.jpg" for name in catalog])
+        start(flow)
+        assert client.app.state.jobs.wait_idle(8) and progress(flow)["status"] == "已入库"
+        exact = search(flow, "蓝色的毛巾", include_candidates=True)
+        assert set(exact["conditions"]["required_fields"]) == {"category", "color"}
+        assert [item["name"] for item in exact["products"]] == ["蓝色毛巾"]
+        codes = [exact["products"][0]["product_code"]]
+        assert exact["vector_candidate_codes"] == exact["keyword_candidate_codes"] == codes
+
+        relaxed = search(flow, "蓝色的毛巾", remove=["color"])
+        assert relaxed["conditions"]["required_fields"] == ["category"]
+        assert {item["name"] for item in relaxed["products"]} == {"蓝色毛巾", "白色毛巾"}
+        preferred = search(flow, "毛巾，最好是蓝色")
+        assert preferred["conditions"]["required_fields"] == ["category"]
+        assert [item["name"] for item in preferred["products"]] == ["蓝色毛巾", "白色毛巾"]
+
+        model = client.app.state.ai.client()
+
+        def offline(*args):
+            raise AiCallError("模拟模型不可用")
+
+        monkeypatch.setattr(model, "search_chat", offline)
+        monkeypatch.setattr(model, "embed", offline)
+        # 使用尚未缓存的查询，验证查询理解、向量和排序均降级时的行为。
+        offline_result = search(flow, "找一个蓝色的毛巾")
+        assert offline_result["degraded"]
+        assert [item["name"] for item in offline_result["products"]] == ["蓝色毛巾"]
+        assert search(flow, "绿色的毛巾")["products"] == []
+
+
+def test_ranker_can_return_fewer_or_no_products(published_search, monkeypatch):
+    flow = published_search
+    model = flow.client.app.state.ai.client()
+    selected = [{"index": 1, "reason": "匹配设计场景"}]
+
+    def rank(task, payload):
+        if task == "query":
+            return json.dumps({"fields": {}, "keywords": ["陶瓷", "磨砂", "商务"], "required_fields": []})
+        assert len(payload["candidates"]) > 1
+        return json.dumps({"items": selected})
+
+    monkeypatch.setattr(model, "search_chat", rank)
+    assert len(search(flow, "找设计参考")["products"]) == 1
+    selected.clear()
+    assert search(flow, "找设计参考")["products"] == []
+
+
 def publish_followup(flow):
     client = flow.client
     flow.sign_in("one")

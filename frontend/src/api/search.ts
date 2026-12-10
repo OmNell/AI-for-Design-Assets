@@ -18,7 +18,7 @@ export interface SearchHit {
 }
 export interface SearchResult {
   search_id: number; mode: SearchMode; products: SearchHit[]; projects: (ProjectRow & { reason: string | null })[]
-  conditions: { fields: Record<string, string[]>; keywords: string[]; exclude: string[] }
+  conditions: { fields: Record<string, string[]>; required_fields?: string[]; keywords: string[]; exclude: string[] }
   warnings: string[]; degraded: boolean; exact: boolean; permission_filtered: boolean
   field_labels: Record<string, string>; index_generation: number | null
   candidate_codes: string[]; keyword_candidates: number; vector_candidates: number; elapsed_ms: number

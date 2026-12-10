@@ -4,6 +4,8 @@ from dataclasses import replace
 import pytest
 
 from app.db.models import CatalogFile, Product, ProductEmbedding, Project, utcnow
+from app.schemas.search import Conditions
+from app.services.ai.parsing import split_terms
 from app.services.ingest.vectors import Model, text_hash
 from app.services.search.scoring import Candidate, fallback, fuse, lexical
 from app.services.search.store import VectorStore
@@ -53,6 +55,39 @@ def test_keyword_exclusion_relaxation_and_fusion_are_deterministic():
     score, fields, relaxed = lexical(candidate, fallback("保温杯"))
     assert (score, fields, relaxed) == (3, [], 0)
     assert fuse([9, 12, 5], [12, 22, 9]) == fuse([9, 12, 5], [12, 22, 9]) == [12, 9, 22, 5]
+
+
+@pytest.mark.parametrize(("category", "color", "matches"), [
+    ("毛巾", "蓝色", True),
+    ("运动毛巾", "白色、藏青", True),
+    ("家纺/面巾", "浅蓝色", True),
+    ("杯子", "蓝色", False),
+    ("毛巾", "白色", False),
+    ("毛巾", "蓝绿色", False),
+    ("毛巾架", "蓝色", False),
+    ("礼盒附赠毛巾", "蓝色", False),
+    ("towel rack", "蓝色", False),
+    ("毛巾", "", False),
+])
+def test_required_category_and_color_use_confirmed_field_values(category, color, matches):
+    tags = {"category": category, "color": color}
+    product = Candidate(1, "蓝色毛巾样品", "赠蓝色毛巾", tags, {k: split_terms(v) for k, v in tags.items()})
+    conditions = Conditions(fields={"category": ["毛巾", "面巾", "towel"], "color": ["蓝色"]},
+                            required_fields=["category", "color"])
+    score = lexical(product, conditions)
+    assert (score is not None) == matches
+    if matches:
+        assert score[:2] == (7, ["category", "color"])
+
+
+def test_search_color_preferences_and_specific_shades():
+    product = Candidate(1, "浅蓝毛巾", "", {"category": "毛巾", "color": "浅蓝色"}, {})
+    conditions = Conditions(fields={"category": ["毛巾"], "color": ["深蓝"]}, required_fields=["category"])
+    assert lexical(product, conditions)[:2] == (4, ["category"])
+    conditions.required_fields.append("color")
+    assert lexical(product, conditions) is None
+    preferred = Conditions(fields={"category": ["毛巾"], "color": ["蓝色"]}, required_fields=["category"])
+    assert lexical(product, preferred)[:2] == (7, ["category", "color"])
 
 
 def test_upgrade_preserves_wp09_embedding_and_formal_pointer(tmp_path):

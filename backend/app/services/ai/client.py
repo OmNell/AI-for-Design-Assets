@@ -586,7 +586,8 @@ class FakeAiClient(AiClient):
                         fields[key] = variants
                         for term in variants:
                             remaining = remaining.replace(term, " ")
-                answer = {"fields": fields, "keywords": [term for term in remaining.split() if len(term) >= 2][:12], "exclude": []}
+                answer = {"fields": fields, "required_fields": [],
+                          "keywords": [term for term in remaining.split() if len(term) >= 2][:12], "exclude": []}
             return _Result(json.dumps(answer, ensure_ascii=False), {"prompt_tokens": 8, "completion_tokens": 8})
 
         return self._run(model, "search_" + task, action)

@@ -1,9 +1,9 @@
 """检索和向量索引接口。"""
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
 from app.schemas.catalog import ProjectRow
 from app.services.ai.field_catalog import FIXED_FIELDS
@@ -16,6 +16,7 @@ Term = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max
 class Conditions(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     fields: dict[str, list[Term]] = Field(default_factory=dict, max_length=11)
+    required_fields: list[str] = Field(default_factory=list, max_length=11)
     keywords: list[Term] = Field(default_factory=list, max_length=12)
     exclude: list[Term] = Field(default_factory=list, max_length=8)
 
@@ -25,6 +26,13 @@ class Conditions(BaseModel):
         if any(key not in FIXED_FIELDS or not 1 <= len(terms) <= 6 for key, terms in fields.items()):
             raise ValueError("字段或同义表达数量不符合要求")
         return fields
+
+    @model_validator(mode="after")
+    def validate_required_fields(self) -> Self:
+        keys = set(self.required_fields)
+        if len(keys) != len(self.required_fields) or not keys.issubset(self.fields):
+            raise ValueError("必选字段必须唯一，并且具有对应的查询值")
+        return self
 
 
 class SearchConditions(Conditions):

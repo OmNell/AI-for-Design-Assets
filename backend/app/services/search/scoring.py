@@ -25,12 +25,57 @@ def _has(terms: list[str], text: str) -> bool:
     return any(_normalized(term) in text for term in terms if term.strip())
 
 
+# 保留完整颜色词。仅在查询指向一个色系时，允许较具体的色调命中。
+_COLOR_SHADES = {
+    "蓝": ("浅蓝", "深蓝", "淡蓝", "天蓝", "海蓝", "宝蓝", "靛蓝", "藏蓝", "藏青", "湖蓝", "雾霾蓝", "海军蓝"),
+    "红": ("中国红", "大红", "深红", "浅红", "酒红", "朱红", "正红", "枣红"),
+    "绿": ("浅绿", "深绿", "墨绿", "草绿", "翠绿", "军绿", "薄荷绿"),
+    "黄": ("浅黄", "淡黄", "明黄", "鹅黄", "柠檬黄"),
+    "紫": ("浅紫", "深紫", "淡紫", "香芋紫"),
+    "橙": ("橘", "橘黄", "亮橙", "深橙"),
+    "粉": ("粉红", "浅粉", "淡粉", "樱花粉"),
+    "棕": ("深棕", "浅棕", "咖啡", "栗棕"),
+    "黑": ("哑光黑", "曜石黑", "炭黑"),
+    "灰": ("浅灰", "深灰", "银灰", "炭灰"),
+    "白": ("纯白", "米白", "乳白", "象牙白"),
+}
+# 使用已有字段中的完整词值。分隔英文短语会把 towel rack 错当成 towel。
+_FIELD_SEPARATOR = re.compile(r"[、，,；;/\n]+|(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])")
+_CATEGORY_MODIFIERS = re.compile(r"(?:运动|户外|旅行|便携|家用|家居|商务|酒店|儿童|纯棉|全棉|不锈钢|陶瓷|玻璃)+")
+
+
+def _confirmed_match(key: str, terms: list[str], value: str) -> bool:
+    values = {_normalized(part) for part in _FIELD_SEPARATOR.split(value) if part.strip()}
+    for term in map(_normalized, terms):
+        if term in values:
+            return True
+        if key == "color":
+            hue = term.removesuffix("色")
+            accepted = {hue, *_COLOR_SHADES.get(hue, ())}
+            if any(shade.removesuffix("色") in accepted for shade in values):
+                return True
+        if key == "category":
+            # 可识别限定名词的常用前缀；“毛巾架”或“礼盒附赠毛巾”都不构成毛巾品类。
+            if any(item.endswith(term) and _CATEGORY_MODIFIERS.fullmatch(item.removesuffix(term)) for item in values):
+                return True
+    return False
+
+
 def lexical(candidate: Candidate, conditions: Conditions) -> tuple[float, list[str], float] | None:
     fields = {key: " ".join([value, *candidate.terms.get(key, [])]) for key, value in candidate.tags.items()}
     corpus = " ".join([candidate.name, candidate.description, *fields.values()])
     if _has(conditions.exclude, corpus):
         return None
-    matches = [key for key, terms in conditions.fields.items() if _has(terms, fields.get(key, ""))]
+    matches = []
+    for key, terms in conditions.fields.items():
+        if key in conditions.required_fields:
+            if not _confirmed_match(key, terms, candidate.tags.get(key, "")):
+                return None
+            matches.append(key)
+        elif _has(terms, fields.get(key, "")) or (
+            key == "color" and _confirmed_match(key, terms, candidate.tags.get(key, ""))
+        ):
+            matches.append(key)
     score = sum(4 if key in ("category", "material_name", "material", "usage_scene") else 3 for key in matches)
     general = [term for term in conditions.keywords if _has([term], corpus)]
     score += sum(3 if _has([term], candidate.name) else 1 for term in general)

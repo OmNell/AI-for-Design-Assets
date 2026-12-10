@@ -82,6 +82,38 @@ it('发送筛选条件、显示降级并在删除解释条件后重新检索', a
   expect(bodies[1]).toEqual({ intent_id: expect.stringMatching(/^[0-9a-f]{32}$/), mode: 'semantic', query: '瓷器', won: true, industry: '2', company: '', remove: ['material'] })
 })
 
+it('自然语言搜索区分必选与排序参考，零结果时只按用户选择放宽主色', async () => {
+  const requests: { query: string; remove: string[]; intent_id: string }[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/catalog/tree') return new Response('[]')
+    const body = JSON.parse(String(options.body))
+    requests.push(body)
+    const relaxed = body.remove.includes('color')
+    return new Response(JSON.stringify({ ...base, field_labels: { category: '品类', color: '主色', style: '风格' },
+      conditions: {
+        fields: { category: ['毛巾'], style: ['简约'], ...(relaxed ? {} : { color: ['蓝色'] }) },
+        required_fields: relaxed ? ['category'] : ['color', 'category'], keywords: [], exclude: [],
+      } }))
+  }))
+  mount(<SearchPage />)
+  act(() => host.querySelectorAll<HTMLButtonElement>('[aria-label="检索模式"] button')[1].click())
+  set(host.querySelector('textarea')!, '找蓝色毛巾，最好是简约风')
+  act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+  await until(() => host.textContent!.includes('没有找到符合必选条件'))
+  expect(host.textContent).toContain('必选 · 品类 · 毛巾')
+  expect(host.textContent).toContain('必选 · 主色 · 蓝色')
+  expect(host.textContent).toContain('排序参考 · 风格 · 简约')
+  expect(requests).toHaveLength(1)
+  const relax = [...host.querySelectorAll('button')].find(button => button.textContent === '不限颜色，重新查找毛巾')
+  expect(relax).toBeDefined()
+  act(() => relax!.click())
+  await until(() => requests.length === 2 && host.textContent!.includes('必选 · 品类 · 毛巾'))
+  expect(requests[1]).toMatchObject({ query: requests[0].query, remove: ['color'] })
+  expect(requests[1].intent_id).not.toBe(requests[0].intent_id)
+  expect(host.textContent).not.toContain('必选 · 主色')
+  expect(host.textContent).not.toContain('不限颜色，重新查找')
+})
+
 it('书签恢复和失败重试复用检索编号，主动重搜产生新编号', async () => {
   const intents: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {

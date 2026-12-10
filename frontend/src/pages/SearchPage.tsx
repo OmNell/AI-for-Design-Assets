@@ -105,8 +105,11 @@ export function SearchPage() {
   const track = (kind: 'product' | 'project', id: number) => {
     if (result) void searchClick(result.search_id, kind, id).catch(() => undefined)
   }
-  const chip = (key: string, label: string) => <button key={key} type="button" disabled={busy}
-    aria-label={`移除 ${label}`} className="max-w-full rounded-md border border-slate-200 bg-slate-50 px-2 py-1 text-left text-xs hover:bg-blue-50 disabled:opacity-50"
+  const required = result?.mode === 'semantic' ? result.conditions.required_fields : undefined
+  const canRelaxColor = required?.includes('color') && required.includes('category')
+  const chip = (key: string, label: string, isRequired = false) => <button key={key} type="button" disabled={busy}
+    aria-label={`移除 ${label}`} className={`max-w-full rounded-md border px-2 py-1 text-left text-xs hover:bg-blue-50 disabled:opacity-50 ${
+      isRequired ? 'border-blue-200 bg-blue-50 text-blue-800' : 'border-slate-200 bg-slate-50'}`}
     onClick={() => remove(key)}>{label} <span aria-hidden="true">×</span></button>
 
   if (!modes.length) return <Panel><UnderConstruction /></Panel>
@@ -168,7 +171,11 @@ export function SearchPage() {
             <div className="flex items-center gap-3"><Badge tone="info">{searchModeLabels[result.mode]}</Badge><ViewSwitch view={view} onChange={setView} /></div>
           </div>
             <div className="mt-3 flex flex-wrap gap-2" aria-label="本次查询条件">
-              {Object.entries(result.conditions.fields).map(([key, words]) => chip(key, `${result.field_labels[key]} · ${words.join('、')}`))}
+              {Object.entries(result.conditions.fields).map(([key, words]) => {
+                const label = `${result.field_labels[key]} · ${words.join('、')}`
+                const isRequired = required?.includes(key) ?? false
+                return chip(key, required ? `${isRequired ? '必选' : '排序参考'} · ${label}` : label, isRequired)
+              })}
               {result.conditions.keywords.map(word => chip(`keyword:${word}`, word))}
               {result.conditions.exclude.map(word => chip(`exclude:${word}`, `排除 ${word}`))}
             </div>
@@ -193,8 +200,11 @@ export function SearchPage() {
               </div></li>
             })}</ul>
           </Panel>}
-          {!result.products.length ? <Panel><EmptyState title={result.exact && !result.projects.length
-            ? '未找到可访问的编号，请核对后重试。' : '没有找到匹配商品。'} /></Panel> :
+          {!result.products.length ? <Panel><EmptyState title={required?.length
+            ? '当前范围内没有找到符合必选条件的商品。'
+            : result.exact && !result.projects.length ? '未找到可访问的编号，请核对后重试。' : '没有找到匹配商品。'}>
+            {canRelaxColor && <Button onClick={() => remove('color')}>不限颜色，重新查找{result.conditions.fields.category[0]}</Button>}
+          </EmptyState></Panel> :
             <section aria-label="匹配商品" className={view === 'grid' ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3' : 'ui-panel divide-y divide-slate-100'}>
               {result.products.map(row => {
                 const path = links ? permanentLinkPath(row.url) : undefined

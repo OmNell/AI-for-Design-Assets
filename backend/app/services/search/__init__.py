@@ -30,7 +30,8 @@ from app.services.oplog import OplogService
 from app.services.usage import record_search
 from . import quick
 from .indexes import active_products, inputs_for
-from .scoring import Candidate, fallback, fuse, lexical
+from .intent import interpret
+from .scoring import Candidate, fuse, lexical
 from .store import VectorStore
 
 CANDIDATE_LIMIT = 60
@@ -86,14 +87,17 @@ class SearchService:
             return list(dict.fromkeys(clean for value in values
                 if (clean := redactor.clean(value).strip()) and len(clean) <= 50 and "[已省略]" not in clean and not CODE.fullmatch(clean)))
         fields = {key: terms for key, values in conditions.fields.items() if (terms := scrub(values))}
-        return Conditions(fields=fields, keywords=scrub(conditions.keywords), exclude=scrub(conditions.exclude))
+        return Conditions(fields=fields, required_fields=[key for key in conditions.required_fields if key in fields],
+                          keywords=scrub(conditions.keywords), exclude=scrub(conditions.exclude))
 
     def _understand(self, query: str, redactor: Redactor, warnings: list[str]) -> Conditions:
         with self.auth.database.session() as session:
             config = self.ai.settings._effective(session)
             fields = [{"key": row.key, "label": row.label, "hint": redactor.clean(row.hint), "version": row.version}
                       for row in fixed_fields(session)]
-            signature = [self.auth.config.ai_mode, query, config.model_text, config.base_url, config.model_text_version, fields]
+            # 旧缓存没有必选条件，不能把它当成新版的检索意图。
+            signature = ["field-constraints-v1", self.auth.config.ai_mode, query, config.model_text,
+                         config.base_url, config.model_text_version, fields]
             key = vectors.text_hash(json.dumps(signature, ensure_ascii=False, sort_keys=True))
             cached = session.get(QueryCache, key)
             cached_conditions = cached.conditions if cached else None
@@ -106,12 +110,10 @@ class SearchService:
             ):
                 raise AiCallError("查询模型配置已变化")
             conditions = Conditions.model_validate_json(client.search_chat("query", {"query": query, "fields": fields}))
-            conditions = self._scrub_conditions(conditions, redactor)
-            # 排除词由用户指令或经过校验的模型输出提供。
-            conditions.exclude = list(dict.fromkeys([*conditions.exclude, *fallback(query).exclude]))[:8]
+            conditions = self._scrub_conditions(interpret(query, conditions), redactor)
         except (AiCallError, ValidationError):
-            warnings.append("AI 查询解释失败，已改用关键词匹配")
-            return self._scrub_conditions(fallback(query), redactor)
+            warnings.append("AI 查询解释失败，已使用本地查询解析")
+            return self._scrub_conditions(interpret(query, None), redactor)
         with self.auth.database.session() as session:
             session.execute(insert(QueryCache).values(key=key, conditions=conditions.model_dump()).on_conflict_do_nothing())
         return conditions
@@ -120,6 +122,7 @@ class SearchService:
     def _edited(conditions: Conditions, removed: list[str]) -> Conditions:
         ignored = set(removed)
         return Conditions(fields={key: value for key, value in conditions.fields.items() if key not in ignored},
+            required_fields=[key for key in conditions.required_fields if key not in ignored],
             keywords=[value for value in conditions.keywords if f"keyword:{value}" not in ignored],
             exclude=[value for value in conditions.exclude if f"exclude:{value}" not in ignored])
 
@@ -229,18 +232,19 @@ class SearchService:
             warnings.append("正式向量模型暂不可用或维度错误，已使用关键词检索")
             return {}, model.generation
 
-    def _rank(self, ids: list[int], candidates: dict[int, Candidate], query: str, redactor: Redactor,
+    def _rank(self, ids: list[int], candidates: dict[int, Candidate], query: str, conditions: Conditions, redactor: Redactor,
               warnings: list[str]) -> tuple[list[int], dict[int, str]]:
         payload = [{"index": index, "name": redactor.clean(candidates[pid].name)[:120],
                     "tags": {key: redactor.clean(value)[:100] for key, value in candidates[pid].tags.items()},
                     "description": redactor.clean(candidates[pid].description)[:300]}
                    for index, pid in enumerate(ids, 1)]
         try:
-            raw = json.loads(self.ai.client().search_chat("rank", {"query": query, "candidates": payload}))
+            raw = json.loads(self.ai.client().search_chat("rank", {
+                "query": query, "conditions": conditions.model_dump(), "candidates": payload,
+            }))
             if not isinstance(raw, dict) or set(raw) != {"items"} or not isinstance(raw["items"], list):
                 raise ValueError("排序返回结构无效")
             selected: dict[int, str] = {}
-            count = 0
             for row in raw["items"][:10]:
                 if (not isinstance(row, dict) or set(row) != {"index", "reason"} or type(row["index"]) is not int
                         or not 1 <= row["index"] <= len(ids) or not isinstance(row["reason"], str)):
@@ -248,10 +252,11 @@ class SearchService:
                 pid = ids[row["index"] - 1]
                 if pid not in selected:
                     selected[pid] = redactor.clean(row["reason"])[:120]
-                    count += 1
-            if count < min(len(raw["items"]), 10):
-                warnings.append("部分 AI 排序结果无效，已用本地顺序补齐")
-            return [*selected, *(pid for pid in ids if pid not in selected)], selected
+            if len(selected) < min(len(raw["items"]), 10):
+                if not selected:
+                    raise ValueError("排序未返回有效序号")
+                warnings.append("已忽略 AI 排序中的无效或重复条目")
+            return list(selected), selected
         except (ValueError, AiCallError):
             warnings.append("AI 排序不可用，已按关键词命中和向量相似度排序")
             return ids, {}
@@ -456,7 +461,7 @@ class SearchService:
                 shortlist = fuse(keyword_ids, vector_ids, limit=CANDIDATE_LIMIT)
                 local = sorted(shortlist, key=lambda pid: (-scores[pid][0], -scores[pid][2], -similarities.get(pid, -1), pid))
                 # 召回融合约束候选集合，降级结果严格按关键词优先。
-                order, reasons = self._rank(local, candidates, vector_query if body.remove else private_query, redactor, warnings) if local else ([], {})
+                order, reasons = self._rank(local, candidates, vector_query, conditions, redactor, warnings) if local else ([], {})
         hits, filtered = self._hits(order, products, candidates, scores, similarities, reasons, project_map, login, body.limit)
         return SearchResult(search_id=0, mode="semantic", products=hits, projects=projects,
             conditions=SearchConditions.model_validate(conditions.model_dump()),
