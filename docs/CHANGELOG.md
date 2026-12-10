@@ -1,5 +1,12 @@
 # 开发与版本变更日志
 
+## V1.1.22 · 2026-12-10
+
+- AI 自然语言搜索区分必选条件与偏好。查找「蓝色的毛巾」时，关键词和向量候选都要满足已确认的品类与主色；「毛巾，最好是蓝色」允许显示其他颜色的毛巾。品类按完整词义匹配，避免「毛巾架」因包含「毛巾」而入选。
+- 搜索页面标明「必选」和「排序参考」。没有匹配商品时，可主动放宽颜色并保留其他条件。AI 重排可以少返回或返回空列表。
+- 数据库继续使用 `0030_usage_dashboard`，沿用已有商品向量。升级后重新生成查询解析缓存。[检索验收](PROGRESS.md#v1122--2026-12-10)
+- Windows Docker 离线包内含 linux/amd64 镜像、首次安装、升级及回退入口。已有 v1.1.17 至 v1.1.21 工作台 Docker 实例可直接升级。[离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.22/nas-design-workbench-v1.1.22-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.22/nas-design-workbench-v1.1.22-windows-docker-update.zip.sha256)
+
 ## V1.1.21 · 2026-12-10
 
 - **打标后进入核对。** 待核对批次在详情操作区首位显示「进入核对页」，上传页也可直接进入。打标完成后选择整批重新识别会先弹窗确认，取消后不会发送重跑请求。

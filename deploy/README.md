@@ -1,14 +1,16 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码为 V1.1.21，Windows 原生服务候选包的默认构建标识为 `v1.1.21-rc.1`。现场上线前按本文核对部署环境。[版本变更日志](../docs/CHANGELOG.md#v1121--2026-12-10)
+当前源码为 V1.1.22，Windows 原生服务候选包的默认构建标识为 `v1.1.22-rc.1`。现场上线前按本文核对部署环境。[版本变更日志](../docs/CHANGELOG.md#v1122--2026-12-10)
 
-## Windows Docker 升级
+## Windows Docker 离线部署
 
-已有工作台 Windows Docker 版 v1.1.17（含送审热修版）、v1.1.18、v1.1.19 或 v1.1.20 可直接升级。下载 v1.1.21 离线升级包，核对 ZIP 的 SHA-256，再解压至新的固定目录，保留原安装目录和历次实际使用的升级目录。[下载升级包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.21/nas-design-workbench-v1.1.21-windows-docker-update.zip.sha256)
+Windows Docker Desktop 使用 Linux 容器。下载 v1.1.22 离线部署包及校验文件，用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，再解压到新的固定目录。[下载部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.22/nas-design-workbench-v1.1.22-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.22/nas-design-workbench-v1.1.22-windows-docker-update.zip.sha256)
+
+首次部署请先按包内说明填写本机的生产配置，再运行 `.\Install.ps1`。已有 v1.1.17（含送审热修版）至 v1.1.21 的工作台 Docker 实例使用下面的升级步骤，保留原安装目录和历次实际使用的升级目录。
 
 在维护窗口暂停写入，在新目录运行 `.\Upgrade.ps1 -Action Apply`。脚本从当前活动数据卷复制出新卷，再启动新版本执行数据库迁移。请预留一份现有数据卷及新镜像的空间。升级沿用目标电脑的数据、配置和密钥。
 
-核对 `/api/health` 返回版本 `1.1.21`。打开待核对批次检查「进入核对页」主按钮，并在项目详情中核对实际使用的 01 资料夹名称。如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。
+核对 `/api/health` 返回版本 `1.1.22`。在「智能检索 → AI 自然语言搜索」用已确认标签的商品核对必选品类和主色，并验证缺少匹配时手动放宽颜色的结果。如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。
 
 ## Windows 原生服务部署前准备
 
@@ -38,7 +40,7 @@
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.21-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.22-rc.1-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -79,7 +81,7 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.21 与 V1.1.20 的 Alembic 头版本为 `0030_usage_dashboard`。从 V1.1.19 升级时，在 `0029_product_remix` 上自动执行新增迁移。从 V1.1.18 或 12 月 7 日的送审热修升级时，由 `0028_action_receipts` 开始。从 V1.1.17 升级时，由 `0027_company_map_retirement` 开始。从 V1.1.16 升级时，按顺序执行以下迁移。
+V1.1.20 至 V1.1.22 的 Alembic 头版本为 `0030_usage_dashboard`。从 V1.1.19 升级时，在 `0029_product_remix` 上自动执行新增迁移。从 V1.1.18 或 12 月 7 日的送审热修升级时，由 `0028_action_receipts` 开始。从 V1.1.17 升级时，由 `0027_company_map_retirement` 开始。从 V1.1.16 升级时，按顺序执行以下迁移。
 
 - `0026_todo_acknowledgements` 保存每个账号已确认的提醒。
 - `0027_company_map_retirement` 增加企业和行业的删除标记。现有条目升级后仍可选择，历史项目和审核记录保留原归属。管理员以后从对照表删除条目时，NAS 目录和原编号会保留。
@@ -87,7 +89,7 @@ V1.1.21 与 V1.1.20 的 Alembic 头版本为 `0030_usage_dashboard`。从 V1.1.1
 - `0029_product_remix` 新增二创会话、操作回执、消息、方案确认和生成记录五张表。原账号、资产、审核记录与 NAS 文件继续沿用。
 - `0030_usage_dashboard` 新增统计覆盖、每日活跃、上传、搜索与首次入库五张表。首次迁移时记录采集起点。默认按北京时间统计，迁移前的日期显示「未采集」。
 
-核对 `/api/health` 的版本。使用源码启动时应为 `1.1.21`，使用默认 Windows 原生候选包时应为 `v1.1.21-rc.1`。用测试批次提交审核，刷新后核对送审单号，并在运营管理的操作日志中按单号查找结果。再到「管理 → 对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用原功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
+核对 `/api/health` 的版本。使用源码启动时应为 `1.1.22`，使用默认 Windows 原生候选包时应为 `v1.1.22-rc.1`。用测试批次提交审核，刷新后核对送审单号，并在运营管理的操作日志中按单号查找结果。再到「管理 → 对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用原功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
 
 从正式 V1.1.18 升级时，WP10 的「库内产品二创」默认关闭。需要开放时，由绑定负责人在「管理 → 功能开关」单独启用，并检查正式资产浏览及预览已开启。参考图外发由部署配置 `remix.allow_images` 单独控制，默认关闭。已启用过二创的内部试用库会沿用其保存的开关状态。若将这类实例用作隐藏发布，负责人应先关闭二创并用普通账号复核。[二创使用和模型环境](../docs/库内产品二创-试用与验收.md)
 
