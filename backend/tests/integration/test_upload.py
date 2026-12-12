@@ -30,7 +30,7 @@ def upload_client(settings: Settings, tmp_path: Path) -> Iterator[TestClient]:
         yield client
 
 
-def body(folder: str = "P001_企业_项目", name: str = "单品/图片.JPG", size: int = 10) -> dict[str, object]:
+def body(folder: str = "P001-企业-项目", name: str = "单品/图片.JPG", size: int = 10) -> dict[str, object]:
     return {"folder_name": folder, "won": True, "acks": ["P07", "P08", "P09"], "files": [
         {"rel_path": "单品", "is_dir": True}, {"rel_path": "04授权文件", "is_dir": True},
         {"rel_path": "05 详情页/空文件夹", "is_dir": True},
@@ -118,13 +118,81 @@ def test_precheck_acks_existing_code_and_tampered_path(upload_client: TestClient
     assert client.post('/api/batches', json=body()).status_code == 422
 
 
+def test_root_separator_preserves_full_code_company_and_inner_names(upload_client: TestClient) -> None:
+    client = upload_client
+    with client.app.state.database.session() as session:
+        session.add(Project(project_code="P2026", company_name="其他", project_name="旧项目",
+                            won=True, folder_name="P2026_其他_旧项目"))
+        company = CompanyIndustryMap(company_name="青禾食品", aliases=["青禾"], company_seq=1,
+                                     industry_name="食品", industry_seq=1)
+        session.add(company)
+    folder = "P2026-0012-青禾-中秋礼盒-二期"
+    image = "单品/杯子_蓝色-正面.jpg"
+    payload = body(folder, name=image, size=4)
+    preview = client.post("/api/batches/precheck", json=payload).json()
+    assert (preview["code_status"], preview["project_code"], preview["company_name"], preview["project_name"]) == (
+        "new", "P2026-0012", "青禾", "中秋礼盒-二期")
+    assert preview["company_id"] == company.id
+    batch = create(client, payload)
+    assert batch["folder_name"] == batch["original_folder_name"] == folder
+    assert chunk(client, batch, 0, b"abcd").status_code == 200
+    assert file_path(client, batch, image).read_bytes() == b"abcd"
+    assert client.post("/api/batches", json=body("P2026-0012_另一家_其他项目")).json()["code"] == "project_busy"
+
+
+def test_legacy_supplement_keeps_formal_folder_even_with_hyphens(upload_client: TestClient) -> None:
+    client = upload_client
+    legacy = "P2026-0012_企业-分部_春季-礼盒"
+    path = f"01已中标项目/01食品/01企业/{legacy}"
+    (client.app.state.settings.paths.dev_nas_dir / "设计资产" / path).mkdir(parents=True)
+    with client.app.state.database.session() as session:
+        project = Project(project_code="P2026-0012", company_name="企业", project_name="春季-礼盒",
+                          won=True, folder_name=legacy, current_path=path)
+        session.add(project)
+    incoming = "P2026-0012-企业-补充"
+    response = client.post(f"/api/projects/{project.id}/ops/supplement", json=body(incoming))
+    assert response.status_code == 200, response.text
+    assert response.json()["folder_name"] == legacy
+    assert response.json()["original_folder_name"] == incoming
+
+
+def test_ambiguous_legacy_conversion_is_blocked_before_upload(upload_client: TestClient) -> None:
+    payload = body("P2026-0012_企业-分部_春季礼盒")
+    issues = upload_client.post("/api/batches/precheck", json=payload).json()["issues"]
+    assert any(issue["rule_code"] == "P01" and issue["level"] == "block" for issue in issues)
+    assert upload_client.post("/api/batches", json=payload).json()["code"] == "preflight_blocked"
+
+
+def test_paused_legacy_batch_keeps_original_directory_and_bytes(upload_client: TestClient) -> None:
+    client = upload_client
+    batch = create(client, body("P2026-0012-企业-礼盒", size=8))
+    assert chunk(client, batch, 0, b"abcd").status_code == 200
+    base = f'/api/batches/{batch["id"]}'
+    assert client.post(base + "/pause", headers=headers(batch)).status_code == 200
+    # 模拟升级前的临时目录和批次记录，企业段中还有一个短横线。
+    legacy = "P2026-0012_企业-分部_礼盒"
+    root = file_path(client, batch).parent.parent
+    root.rename(root.with_name(legacy))
+    with client.app.state.database.session() as session:
+        stored = session.get(Batch, batch["id"])
+        stored.payload = {**stored.payload, "folder_name": legacy, "original_folder_name": legacy}
+        stored.temp_path = f"{stored.batch_no}/{legacy}"
+    response = client.post(base + "/resume", json={**body(legacy, size=8), **prefix(b"abcd")})
+    assert response.status_code == 200, response.text
+    resumed = response.json()
+    assert resumed["folder_name"] == legacy and resumed["files"][0]["bytes_received"] == 4
+    assert chunk(client, resumed, 1, b"efgh").status_code == 200
+    assert not root.exists() and file_path(client, resumed).read_bytes() == b"abcdefgh"
+
+
 def test_queue_h_code_cancel(upload_client: TestClient) -> None:
     client = upload_client
-    first = create(client, {**body("H_企业_历史"), "historical_year": 2025})
+    first = create(client, {**body("H-企业-历史"), "historical_year": 2025})
     second = create(client, {**body("H_企业_历史"), "historical_year": 2025})
     assert first["project_code"] == "H2025-0001" and second["project_code"] == "H2025-0002"
     assert second["queued"] and not first["queued"]
-    assert first["folder_name"] == "H2025-0001_企业_历史"
+    assert first["folder_name"] == "H2025-0001-企业-历史"
+    assert second["folder_name"] == "H2025-0002-企业-历史"
     assert chunk(client, second, 0, b"abcd").status_code == 409
     assert client.post(f'/api/batches/{first["id"]}/cancel', json={"reason": "重复素材"}).json()["status"] == "已终止"
     assert file_path(client, first).parent.parent.is_dir()
@@ -435,7 +503,8 @@ def test_branch_upload_keeps_folder_and_affiliation_on_resume(upload_client: Tes
     assert client.post("/api/batches", json={**payload, "company_id": 9999}).json()["code"] == "company_not_found"
     batch = create(client, {**payload, "company_id": parent.id, "won": False})
     assert batch["company_id"] == parent.id
-    assert batch["folder_name"] == batch["original_folder_name"] == folder
+    assert batch["original_folder_name"] == folder
+    assert batch["folder_name"] == "P001-茅台酱酒西南分部-包装"
     assert batch["recommended_path"] == "02未中标项目/01酒业/01茅台"
     resume_url = f'/api/batches/precheck?resume_id={batch["id"]}'
     assert client.post(resume_url, json=payload).json()["company_id"] == parent.id
@@ -589,7 +658,7 @@ def test_resume_changed_bytes_require_restart(upload_client: TestClient, finishe
 
 def test_historical_create_replay_preserves_number_and_requires_proven_resume(upload_client: TestClient) -> None:
     client = upload_client
-    payload = {**body("H_企业_历史"), "historical_year": 2025}
+    payload = {**body("H-企业-历史"), "historical_year": 2025}
     same = {"Idempotency-Key": "a-single-create-intent"}
     with ThreadPoolExecutor(max_workers=2) as pool:
         attempts = list(pool.map(lambda _: client.post("/api/batches", json=payload, headers=same), range(2)))

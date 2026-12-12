@@ -4,6 +4,7 @@ import pytest
 
 from app.schemas.upload import ManifestEntry
 from app.services.preflight import check, ignored
+from app.services.project_folder import ProjectFolder, folder_code, parse_folder
 from app.services.nas import LocalFs, Region, Access
 from app.services.upload.fingerprint import fingerprint
 from app.config import DevUser, Settings
@@ -17,11 +18,36 @@ from app.services.upload.service import UploadService
 from sqlalchemy import select
 
 
+@pytest.mark.parametrize("folder,code,company,project", [
+    ("P2026-0012-青禾食品-礼盒-春季", "P2026-0012", "青禾食品", "礼盒-春季"),
+    ("P-001-企业-礼盒", "P-001", "企业", "礼盒"),
+    ("A-12-34-分部-礼盒", "A-12-34", "分部", "礼盒"),
+    ("H-123-礼盒-春季", "H", "123", "礼盒-春季"),
+    ("H2025-0001-123-礼盒-春季", "H2025-0001", "123", "礼盒-春季"),
+    ("P2026-0012_企业-分部_礼盒-春季", "P2026-0012", "企业-分部", "礼盒-春季"),
+])
+def test_project_folder_round_trip(folder, code, company, project):
+    parsed = parse_folder(folder)
+    assert parsed == ProjectFolder(code, company, project)
+    assert folder_code(folder) == code and parsed.name(existing=folder) == folder
+    assert not any(issue.rule_code == "P01" for issue in check(folder, []))
+
+
+@pytest.mark.parametrize("folder", [
+    "P2026-0012-企业", "H2025-0001-企业", "-企业-项目", "P001--项目", "P001- -项目",
+    "P001-企业-", "P001_企业-项目", "P001-企业_项目", "P001_企业_项目_多段", "P001—企业—项目",
+])
+def test_project_folder_rejects_missing_or_mixed_fields(folder):
+    assert parse_folder(folder) is None
+    assert any(issue.rule_code == "P01" and issue.level == "block" for issue in check(folder, []))
+
+
 @pytest.mark.parametrize('folder,path,code', [
     ('not_three', '单品/a.png', 'P01'), ('P_企业_项目', 'a:b', 'P03'),
     ('P_企业_项目', 'a'*200, 'P04'), ('P_企业_项目', '资料/单品档案', 'P05'),
     ('P_企业_项目', '单品/a.gif', 'P06'), ('P_企业_项目', '资料/a', 'P07'),
     ('P_企业_项目', '单品/a.png', 'P08'), ('P_企业_项目 名', '单品/a.png', 'P09'),
+    ('P2026-0012-企业-项目-春 季', '单品/a.png', 'P09'),
 ])
 def test_server_preflight_rechecks(folder: str, path: str, code: str) -> None:
     assert code in [issue.rule_code for issue in check(folder, [ManifestEntry(rel_path=path)])]

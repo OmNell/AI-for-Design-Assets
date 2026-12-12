@@ -299,3 +299,127 @@ it('项目侧栏仅在有效项目含有商品并开启二创时显示选图入�
   renderProject('active', 1, true)
   expect(projectRemix()).toBeUndefined()
 })
+
+const sampleHit = { id: 41, file_id: 93, project_id: 8, project_code: 'P001', project_name: '礼盒项目', company_name: '酒企',
+  won: true, product_code: 'P001-001', name: '蓝色蓝牙音箱', kind: 'item', tags: { category: '蓝牙音箱', color: '蓝色' },
+  related: [], matches: ['category', 'color'], reason: '品类为蓝牙音箱，主色为蓝色。' }
+const searchLabels = { category: '品类', color: '主色', style: '风格' }
+const buttonByText = (text: string) => [...host.querySelectorAll('button')].find(button => button.textContent === text)
+function submitSearch(query: string, semantic = false) {
+  if (semantic) act(() => buttonByText('AI 自然语言搜索')!.click())
+  set(host.querySelector(semantic ? 'textarea' : 'input[type=search]')!, query)
+  act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
+}
+
+it('快速匹配将部分命中单列，用户主动转入 AI 后才按原句和筛选范围核验', async () => {
+  const requests: { query: string; mode: string; intent_id: string; won: boolean; remove: string[] }[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/catalog/tree') return new Response('[]')
+    const body = JSON.parse(String(options.body))
+    requests.push(body)
+    return new Response(JSON.stringify(body.mode === 'quick' ? {
+      ...base, mode: 'quick', index_generation: null, field_labels: searchLabels,
+      products: [sampleHit, { ...sampleHit, id: 42, partial: true, name: '蓝色背包', reason: '只包含蓝色' }],
+      projects: [{ ...project, partial: true, project_name: '蓝牙音箱项目' }],
+    } : { ...base, verification_status: 'verified', field_labels: searchLabels, products: [sampleHit] }))
+  }))
+  mount(<SearchPage />)
+  set(host.querySelector('select[aria-label=中标状态]')!, 'false')
+  const query = '蓝色 蓝牙音箱'
+  submitSearch(query)
+  await until(() => host.textContent!.includes('仅命中部分关键词'))
+  expect(requests).toHaveLength(1)
+  expect(host.textContent).toContain('全部关键词命中 · 商品 1 项 · 项目 0 项')
+  expect(host.textContent).toContain('仅命中部分关键词 · 商品 1 项 · 项目 1 项')
+  expect(host.querySelector('[aria-label="匹配商品"]')?.textContent).not.toContain('蓝色背包')
+  expect(host.querySelector('[aria-label="部分匹配商品"]')?.textContent).toContain('蓝色背包')
+  expect(host.textContent).toContain('部分匹配项目')
+  const rerun = () => buttonByText('用原句进行 AI 搜索')
+  set(host.querySelector('input[type=search]')!, '正在编辑另一个查询')
+  expect(rerun()).toBeUndefined()
+  set(host.querySelector('input[type=search]')!, query)
+  act(() => rerun()!.click())
+  await until(() => host.textContent!.includes('已核验商品资料'))
+  expect(requests[1]).toMatchObject({ mode: 'semantic', query, won: false, remove: [] })
+  expect(requests[1].intent_id).not.toBe(requests[0].intent_id)
+  expect(host.querySelector('textarea')!.value).toBe(query)
+  expect(host.querySelector('article')?.textContent).toContain('入选依据 · 品类为蓝牙音箱，主色为蓝色。')
+  expect(host.querySelector('[aria-label="部分匹配商品"]')).toBeNull()
+})
+
+it('语义功能暂停时，快速匹配的部分命中没有转入 AI 的入口', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/catalog/tree' ? new Response('[]')
+    : new Response(JSON.stringify({ ...base, mode: 'quick', products: [{ ...sampleHit, partial: true }] }))))
+  mount(<FeatureAvailability.Provider value={{ 'search.semantic': '已暂停' }}><SearchPage /></FeatureAvailability.Provider>)
+  submitSearch('蓝色 手袋')
+  await until(() => host.textContent!.includes('仅命中部分关键词'))
+  expect(buttonByText('用原句进行 AI 搜索')).toBeUndefined()
+  expect(host.querySelector('[aria-label="匹配商品"]')).toBeNull()
+})
+
+it('多组查询显示原话与属性归属，移除条件只影响指定组，支持连续移除', async () => {
+  const requests: { query: string; remove: string[]; intent_id: string }[] = []
+  const query = '蓝色蓝牙音箱，简约优先，不要套装，或含红色笔筒的礼盒'
+  const groups = [
+    { id: 3, must: [{ id: 1, target: 'product', field: 'category', span: '蓝牙音箱' },
+      { id: 2, target: 'product', field: 'color', span: '蓝色' }],
+      prefer: [{ id: 3, target: 'product', field: 'style', span: '简约' }],
+      exclude: [{ id: 4, target: 'product', field: 'kind', span: '套装' }] },
+    { id: 7, must: [{ id: 1, target: 'product', field: 'category', span: '礼盒' },
+      { id: 2, target: 'member1', field: 'color', span: '红色' }, { id: 3, target: 'member1', field: 'category', span: '笔筒' }],
+      prefer: [], exclude: [] },
+  ]
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/catalog/tree') return new Response('[]')
+    const body = JSON.parse(String(options.body))
+    requests.push(body)
+    return new Response(JSON.stringify({ ...base, field_labels: searchLabels,
+      verification_status: requests.length === 1 ? 'uncertain' : requests.length === 2 ? 'verified' : 'no_candidates',
+      conditions: { fields: { category: ['扩展近义词'] }, required_fields: ['category'], keywords: [], exclude: [] },
+      groups: groups.map(group => ({ ...group, must: group.must.filter(rule => !body.remove.includes(`rule:${group.id}:${rule.id}`)) })) }))
+  }))
+  mount(<SearchPage />)
+  submitSearch(query, true)
+  await until(() => host.textContent!.includes('现有资料不足'))
+  expect(host.textContent).not.toContain('没有找到')
+  expect(host.textContent).not.toContain('扩展近义词')
+  expect(host.textContent).toContain('满足任意一组')
+  expect(host.textContent).toContain('找什么 · 品类 · 蓝牙音箱')
+  expect(host.textContent).toContain('优先 · 风格 · 简约')
+  expect(host.textContent).toContain('不要 · 商品类型 · 套装')
+  expect(requests).toHaveLength(1)
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="移除 第 2 组 必须有 · 成员 1 · 主色 · 红色"]')!.click())
+  await until(() => host.textContent!.includes('已核验的商品中没有符合当前条件'))
+  expect(requests[1]).toMatchObject({ query, remove: ['rule:7:2'] })
+  expect(requests[1].intent_id).not.toBe(requests[0].intent_id)
+  expect(host.textContent).not.toContain('主色 · 红色')
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="移除 第 1 组 必须有 · 主色 · 蓝色"]')!.click())
+  await until(() => host.textContent!.includes('没有找到可供核验的商品'))
+  expect(requests[2]).toMatchObject({ query, remove: ['rule:7:2', 'rule:3:2'] })
+  expect(host.textContent).toContain('必须有 · 成员 1 · 品类 · 笔筒')
+})
+
+it.each([
+  ['local', '本次未能在本地确认符合全部要求的商品'],
+  ['partial', '核验尚未完成'],
+])('核验受限时不暗示查无商品，可以主动重试（%s）', async (status, notice) => {
+  const requests: { query: string; mode: string; intent_id: string }[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/catalog/tree') return new Response('[]')
+    requests.push(JSON.parse(String(options.body)))
+    return new Response(JSON.stringify(requests.length === 1
+      ? { ...base, degraded: true, verification_status: status, verification_counts: { unknown: 2, unreviewed: 5 }, warnings: ['核验超时'] }
+      : { ...base, field_labels: searchLabels, verification_status: 'verified', products: [sampleHit] }))
+  }))
+  mount(<SearchPage />)
+  submitSearch('蓝色蓝牙音箱', true)
+  await until(() => host.textContent!.includes(notice))
+  expect(host.textContent).toContain('核验超时')
+  expect(host.textContent).toContain('2 件商品资料不足，5 件商品未核验，未计入匹配结果。')
+  expect(host.textContent).not.toContain('没有找到')
+  act(() => buttonByText('重试 AI 搜索')!.click())
+  await until(() => host.textContent!.includes('已核验商品资料'))
+  expect(requests[1]).toMatchObject({ mode: 'semantic', query: '蓝色蓝牙音箱' })
+  expect(requests[1].intent_id).not.toBe(requests[0].intent_id)
+  expect(host.textContent).not.toContain('核验超时')
+})

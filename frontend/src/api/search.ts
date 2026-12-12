@@ -14,11 +14,21 @@ export interface SearchInput extends SearchFilters { intent_id?: string; query: 
 export interface SearchHit {
   id: number; file_id: number; project_id: number; product_code: string; name: string; kind: 'item' | 'set'
   project_name: string; project_code: string; company_name: string; won: boolean; project_url: string | null; url: string | null; tags: Record<string, string>
-  related: string[]; matches: string[]; keyword_score: number; similarity: number | null; reason: string
+  related: string[]; matches: string[]; keyword_score: number; similarity: number | null; reason: string; partial?: boolean
+}
+export interface SearchRequirement {
+  id: number; target: string; field: string; span: string
+}
+export interface SearchGroup {
+  id: number; must: SearchRequirement[]; prefer: SearchRequirement[]; exclude: SearchRequirement[]
 }
 export interface SearchResult {
-  search_id: number; mode: SearchMode; products: SearchHit[]; projects: (ProjectRow & { reason: string | null })[]
+  search_id: number; mode: SearchMode; products: SearchHit[]; projects: (ProjectRow & { reason: string | null; partial?: boolean })[]
   conditions: { fields: Record<string, string[]>; required_fields?: string[]; keywords: string[]; exclude: string[] }
+  groups?: SearchGroup[]
+  verification_status?: 'not_applicable' | 'verified' | 'partial' | 'local' | 'uncertain' | 'no_candidates'
+  verification_candidate_codes?: string[] | null
+  verification_counts?: Record<string, number>
   warnings: string[]; degraded: boolean; exact: boolean; permission_filtered: boolean
   field_labels: Record<string, string>; index_generation: number | null
   candidate_codes: string[]; keyword_candidates: number; vector_candidates: number; elapsed_ms: number

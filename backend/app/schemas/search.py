@@ -40,6 +40,45 @@ class SearchConditions(Conditions):
     keywords: list[Annotated[str, StringConstraints(min_length=1, max_length=250)]] = Field(default_factory=list, max_length=12)
 
 
+class Requirement(BaseModel):
+    """查询时的证据要求。span 必须来自原话，正式商品标签仍为原来的 11 项。"""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: int = Field(ge=1, le=99)
+    target: str = Field(default="product", pattern=r"^(product|member[1-8])$")
+    field: str
+    span: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
+
+    @field_validator("field")
+    @classmethod
+    def known_dimension(cls, field: str) -> str:
+        if field not in FIXED_FIELDS and field not in {
+            "kind", "appearance", "packaging", "background", "compatibility", "text",
+        }:
+            raise ValueError("无法识别的检索维度")
+        return field
+
+
+class SearchGroup(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: int = Field(ge=1, le=8)
+    must: list[Requirement] = Field(default_factory=list, max_length=16)
+    prefer: list[Requirement] = Field(default_factory=list, max_length=8)
+    exclude: list[Requirement] = Field(default_factory=list, max_length=8)
+
+    @property
+    def rules(self) -> list[Requirement]:
+        return [*self.must, *self.prefer, *self.exclude]
+
+    @model_validator(mode="after")
+    def validate_ids(self) -> Self:
+        if not self.rules or len({r.id for r in self.rules}) != len(self.rules):
+            raise ValueError("分组需有条件，组内条件编号不可重复")
+        return self
+
+
+VerificationStatus = Literal["not_applicable", "verified", "partial", "local", "uncertain", "no_candidates"]
+
+
 class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
@@ -68,6 +107,7 @@ class CallUsage(BaseModel):
 
 
 class SearchHit(BaseModel):
+    partial: bool = False
     id: int
     file_id: int
     project_id: int
@@ -90,6 +130,7 @@ class SearchHit(BaseModel):
 
 class SearchProjectHit(ProjectRow):
     reason: str | None = None
+    partial: bool = False
 
 
 class SearchResult(BaseModel):
@@ -98,6 +139,10 @@ class SearchResult(BaseModel):
     products: list[SearchHit]
     projects: list[SearchProjectHit]
     conditions: SearchConditions
+    groups: list[SearchGroup] = Field(default_factory=list)
+    verification_status: VerificationStatus = "not_applicable"
+    verification_candidate_codes: list[str] | None = None
+    verification_counts: dict[str, int] = Field(default_factory=dict)
     warnings: list[str]
     degraded: bool
     exact: bool

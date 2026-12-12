@@ -90,6 +90,36 @@ class JobsConfig(Section):
     workers: int = Field(default=4, ge=1, le=32)
 
 
+class AiSearchConfig(Section, frozen=True):
+    """只由部署配置启用的检索选项。独立排序不得改变正式向量的服务地址。"""
+    timeout_s: float = Field(default=12, gt=0, le=180, allow_inf_nan=False)
+    query_model: str = ""
+    verify_model: str = ""
+    review_model: str = ""
+    supplement_group_vector: bool = False
+    rerank_enabled: bool = False
+    rerank_model: Literal["qwen3-rerank", "qwen3.7-text-rerank"] = "qwen3.7-text-rerank"
+    rerank_base_url: str = ""
+    rerank_credential: Literal["primary", "environment"] = "primary"
+
+    @model_validator(mode="after")
+    def validate_search_options(self) -> AiSearchConfig:
+        for model in (self.query_model, self.verify_model, self.review_model):
+            if model and (not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,128}", model) or model.lower().startswith("sk-")):
+                raise ValueError("检索模型名无效")
+        # 防止将主凭据转发给另一个不受信的主机。只允许百炼业务空间的兼容接口。
+        if (self.rerank_enabled or self.rerank_base_url) and not re.fullmatch(
+            r"https://[A-Za-z0-9-]+\.[a-z0-9-]+\.maas\.aliyuncs\.com/compatible-api/v1/?", self.rerank_base_url
+        ):
+            raise ValueError("检索排序请填写百炼业务空间的 HTTPS 兼容接口地址，结尾为 /compatible-api/v1")
+        return self
+
+    def rerank_env_secret(self) -> str:
+        if self.rerank_credential == "environment":
+            return os.environ.get("NASWB_RERANK_API_KEY", "").strip()
+        return ""
+
+
 class AiConfig(Section):
     provider: Literal["auto", "bailian"] = "auto"
     base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
@@ -103,6 +133,15 @@ class AiConfig(Section):
     timeout_s: int = Field(default=60, gt=0)
     retries: int = Field(default=3, ge=0)
     stall_alert_min: int = Field(default=30, gt=0)
+    search: AiSearchConfig = Field(default_factory=AiSearchConfig)
+
+    @property
+    def search_query_model(self) -> str:
+        return self.search.query_model or self.model_text
+
+    @property
+    def search_verify_model(self) -> str:
+        return self.search.verify_model or self.model_text
 
 
 class RemixConfig(Section):

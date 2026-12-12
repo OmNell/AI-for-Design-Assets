@@ -38,7 +38,7 @@ def uploaded(client: TestClient, paths: list[str], company: str = '企业', proj
     with Image.new('RGB', (1200, 800), 'blue') as image:
         image.save(source, 'JPEG')
     content = source.getvalue()
-    response = client.post('/api/batches', json={'folder_name': f'{project_code}_{company}_项目', 'won': True, 'acks': ['P08'],
+    response = client.post('/api/batches', json={'folder_name': f'{project_code}-{company}-项目', 'won': True, 'acks': ['P08'],
         **({'company_id': company_id} if company_id is not None else {}),
         'files': [{'rel_path': path, 'size': len(content), 'mtime': 1} for path in paths]})
     assert response.status_code == 200, response.text

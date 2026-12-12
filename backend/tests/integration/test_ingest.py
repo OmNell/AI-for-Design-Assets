@@ -108,7 +108,7 @@ def test_branch_name_survives_selected_parent_and_publication(settings, tmp_path
         assert flow.audit("final", "pass", ALL).status_code == 200
         assert app.state.jobs.wait_idle(8)
         assert progress(flow)["status"] == "已入库"
-        folder_name = f"P001_{branch}_项目"
+        folder_name = f"P001-{branch}-项目"
         with app.state.database.session() as session:
             project = session.get(Project, session.get(Batch, flow.bid).project_id)
             assert project.company_id == company["id"] and project.company_name == company["name"]

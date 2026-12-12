@@ -27,6 +27,7 @@ from app.services.ai.vision import matches_frozen_description
 from app.services.nas import NasPermissionDenied, safe_join
 from app.services.postops import drift
 from app.services.preflight import file_category
+from app.services.project_folder import ProjectFolder, parse_folder
 
 
 VOIDED_ROOT = "_已作废项目"
@@ -241,10 +242,11 @@ def _location(session: Session, batch: Batch, baseline: Row, params: Row, *, rev
         if row.id != baseline["company_id"] and company_segment == baseline["company_name"]:
             company_segment = company_name
         fields.update(company_name=company_name, company_id=row.id, won=won, industry_id=industry.id)
-    new_folder = _path(f"{baseline['project_code']}_{company_segment}_{project_name}")
-    if "/" in new_folder:
-        raise _error("operation_invalid_name", "项目文件夹名称不合法")
     if batch.kind in {"rename", "move"} or batch.kind == "restore" and whole_project:
+        parts = ProjectFolder(baseline["project_code"], company_segment, project_name)
+        new_folder = _path(parts.name(existing=baseline["folder_name"]))
+        if "/" in new_folder or parse_folder(new_folder) != parts:
+            raise _error("operation_invalid_name", "项目文件夹名称不合法，请核对名称里的短横线")
         fields["folder_name"] = new_folder
         canonical = safe_join(parent, new_folder) if parent else new_folder
     return canonical, fields

@@ -701,7 +701,7 @@ def test_search_export_only_unclicked_and_retains_full_facts(maintained):
         base = {"user_id": user_id, "parsed": {}, "result_count": 1, "duration_ms": 21, "index_generation": 1,
                 "warnings": ["本地降级"], "ai_usage": [], "targets": {}}
         clicked = SearchLog(query="点击查询", **base)
-        unclicked = SearchLog(query="=HYPERLINK(\"样本\")", **base)
+        unclicked = SearchLog(query="=HYPERLINK(\"样本\")\n第二行", **base)
         session.add_all([clicked, unclicked])
         session.flush()
         session.add(SearchClick(search_id=clicked.id, user_id=user_id, target_kind="product", target_id=1))
@@ -711,6 +711,44 @@ def test_search_export_only_unclicked_and_retains_full_facts(maintained):
     assert result.status_code == 200 and "点击查询" not in result.text
     assert "'=HYPERLINK" in result.text
     assert flow.call("other", "GET", "/api/admin/search-logs").status_code == 403
+    assert flow.call("other", "GET", "/api/admin/search-logs/export").status_code == 403
+    with flow.client.app.state.database.session() as session:
+        record = session.scalars(select(Oplog).where(Oplog.action == "导出搜索日志")).one()
+        assert record.user_id == flow.users["admin"] and record.result == "成功"
+        assert record.object_type == "search_log" and record.object_id is None and record.before is None
+        assert record.after == {"rows": 1, "since": None, "until": None}
+
+
+def test_log_exports_trace_only_success_and_safe_summary(maintained, monkeypatch):
+    from app.db.models import Setting
+    from app.services.maintenance import admin
+
+    flow, _, _, _ = maintained
+    url = "/api/admin/oplog/export"
+    since = "2020-01-01T00:00:00Z"
+    result = flow.call("admin", "GET", f"{url}?since={since}&object_id=机密筛选词")
+    assert result.status_code == 200 and "导出操作日志" not in result.text
+    before = flow.call("admin", "GET", "/api/admin/oplog?limit=1").json()["total"]
+    assert flow.call("admin", "GET", url + "?limit=1").status_code == 200
+    assert flow.call("other", "GET", url).status_code == 403
+    assert flow.call("admin", "GET", url + "?since=非法").status_code == 422
+    database = flow.client.app.state.database
+    generate = admin.csv_export
+
+    def pause_after_generation(*args):
+        data = generate(*args)
+        with database.session() as session:
+            session.add(Setting(key="feature_flags", value={"revision": 1, "flags": {"ops.oplog_export": False}}))
+        return data
+
+    monkeypatch.setattr(admin, "csv_export", pause_after_generation)
+    assert flow.call("admin", "GET", url).json()["code"] == "feature_disabled"
+    with database.session() as session:
+        first, second = session.scalars(select(Oplog).where(Oplog.action == "导出操作日志").order_by(Oplog.id))
+        assert first.user_id == flow.users["admin"] and first.role == "admin" and first.result == "成功"
+        assert first.object_type == "oplog" and first.object_id is None and first.before is None
+        assert first.after == {"rows": 0, "since": since, "until": None}
+        assert second.after == {"rows": before, "since": None, "until": None}
 
 
 def test_error_list_retries_the_formal_product_and_hides_old_ai_alerts(maintained):

@@ -19,6 +19,7 @@ from app.services.crypto import CryptoError
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, Region, safe_join
 from app.services.nas.errors import NasError, NasLoginError
 from app.services.nas.factory import create_paths, create_system_fs
+from app.services.project_folder import parse_folder
 
 FORMAL_STATES = ("active", "voided", "deleted")
 
@@ -69,7 +70,7 @@ def sample_formal(fs: NasFs, root: str, stopping: Event, limit: int = 36,
                         uncertain = True
                 else:
                     uncertain = True
-            elif len(name.split("_")) == 3 and (child.count("/") >= 3 or child.startswith("_已作废项目/")):
+            elif (child.count("/") >= 3 or child.startswith("_已作废项目/")) and parse_folder(name):
                 uncertain = True
             elif child.count("/") < 5:
                 directories.append(child)

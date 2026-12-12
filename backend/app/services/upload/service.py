@@ -4,7 +4,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
-import re
 import secrets
 import threading
 import time
@@ -29,6 +28,7 @@ from app.services.nas import NasFs, NasNotFound, NasSessionExpired, NasUnavailab
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
 from app.services.preflight import check, ignored
+from app.services.project_folder import H_CODE, ProjectFolder, folder_code, parse_folder
 from app.services.postops.supplement import active_batch_id, catalog_files, classify_file, project_for_supplement
 from .fingerprint import HashState, fingerprint
 from .summary import batch_summaries
@@ -42,7 +42,6 @@ INTERRUPTED = "上传中断"
 STAGED = "已暂存"
 TERMINATED = "已终止"
 TERMINATABLE = {UPLOADING, INTERRUPTED, STAGED, "AI 处理中", "AI 处理失败", "待核对", "已驳回", "待初审", "待终审"}
-H_CODE = re.compile(r"H([0-9]{4})-([0-9]{4})")
 AI = "AI 处理中"
 UPLOAD_ROLES = {"uploader", "first_reviewer", "final_reviewer"}
 
@@ -140,15 +139,14 @@ class UploadService:
 
     def precheck(self, body: PrecheckRequest, resume_id: int | None = None,
                  project: Project | None = None) -> PrecheckResponse:
-        parts = body.folder_name.split("_")
-        parts = parts if len(parts) == 3 else ["", "", ""]
+        parts = parse_folder(body.folder_name) or ProjectFolder("", "", "")
         requested_company = "company_id" in body.model_fields_set
         with self.database.session() as session:
             previous = session.get(Batch, resume_id) if resume_id is not None else None
             if project is None and previous is not None and previous.kind == "supplement":
                 project = project_for_supplement(session, previous.project_id)
             if project is None:
-                project_id = session.scalar(select(Project.id).where(Project.project_code == parts[0]))
+                project_id = session.scalar(select(Project.id).where(Project.project_code == parts.code))
                 if previous is not None:
                     company = batch_affiliation(session, previous)
                 elif requested_company:
@@ -156,11 +154,11 @@ class UploadService:
                     if body.company_id is not None and company is None:
                         raise AppError("company_not_found", "所选归属企业不存在，请重新选择", 422)
                 else:
-                    company = match_company(session, parts[1])
+                    company = match_company(session, parts.company)
                 company_id = company.id if company else None
                 won_path, lost_path = recommended_path(company, True), recommended_path(company, False)
                 exists = project_id is not None
-                busy = self._active_ingest(session, parts[0], resume_id)
+                busy = self._active_ingest(session, parts.code, resume_id)
             else:
                 won_path = lost_path = project.current_path
                 exists, busy = False, False
@@ -170,26 +168,31 @@ class UploadService:
         root_name = self.paths.root(Region.TEMP)
         # 浏览器只接收前缀字符数，不接收真实 NAS 路径。
         prefix = len(f"\\\\{self.auth.config.nas.host}\\{self.auth.config.nas.share}\\{root_name}\\B00000000-000000\\")
-        check_folder = ("H0000-0000" + body.folder_name[1:]) if parts[0] == "H" else body.folder_name
+        check_folder = ("H0000-0000" + body.folder_name[1:]) if parts.code == "H" else body.folder_name
         issues = check(check_folder, body.files, exists, prefix)
+        if not exists and project is None and previous is None and parts.code and "_" in body.folder_name:
+            # 旧名称的企业或编号可能包含短横线。避免自动转换后悄悄改变归属。
+            if parse_folder(parts.name()) != parts:
+                issues.append(Issue(rule_code="P01", level="block", path=body.folder_name,
+                                    message="旧目录名中的短横线会改变编号或企业，请按「立项编号-企业或分部名称-项目名」重新命名"))
         if project is not None:
             issues = [issue for issue in issues if issue.rule_code not in {"P07", "P08", "P09"}]
             known = {(issue.rule_code, issue.path) for issue in issues}
             issues.extend(issue for issue in check(project.folder_name, body.files, prefix_length=prefix)
                           if issue.level == "block" and issue.rule_code not in {"P07", "P08", "P09"}
                           and (issue.rule_code, issue.path) not in known)
-            if parts[0] != project.project_code:
+            if parts.code != project.project_code:
                 issues.append(Issue(rule_code="project_mismatch", level="block", path=body.folder_name,
                                     message="文件夹中的立项编号与选择的正式项目不一致"))
             if not any(not item.is_dir and not ignored(item) for item in body.files):
                 issues.append(Issue(rule_code="empty_supplement", level="block", path=body.folder_name,
                                     message="请选择至少一个要补充的文件"))
-            parts = [project.project_code, parts[1], project.project_name]
+            parts = ProjectFolder(project.project_code, parts.company, project.project_name)
         if busy and not exists:
             issues.append(Issue(rule_code="P02", level="block", path=body.folder_name, message="此立项编号已有进行中的首次入库批次"))
-        return PrecheckResponse(won_path=won_path, lost_path=lost_path, project_code=parts[0], company_name=parts[1],
-                                company_id=company_id, project_name=parts[2],
-                                code_status="exists" if exists else "need_h_code" if parts[0] == "H" else "new",
+        return PrecheckResponse(won_path=won_path, lost_path=lost_path, project_code=parts.code, company_name=parts.company,
+                                company_id=company_id, project_name=parts.project,
+                                code_status="exists" if exists else "need_h_code" if parts.code == "H" else "new",
                                 issues=issues, path_prefix_length=prefix, project_id=project_id)
 
     def log_precheck(self, session: Session, result: PrecheckResponse, user: User, host: str, *,
@@ -478,7 +481,7 @@ class UploadService:
                 if user is None or not user.enabled or not set(user.roles) & {"uploader", "first_reviewer", "final_reviewer"}:
                     raise AppError("forbidden", "当前账号没有上传权限", 403)
                 intent = {}
-                if creation_key and project_id is None and body.folder_name.partition("_")[0] == "H":
+                if creation_key and project_id is None and folder_code(body.folder_name) == "H":
                     self.auth.features.require(session, "upload.historical_project", business=True)
                     intent = {"creation_key_hash": token_hash(creation_key),
                               "creation_manifest_hash": self._historical_manifest_digest(body)}
@@ -519,7 +522,8 @@ class UploadService:
                     raise AppError("project_busy", "此立项编号已有进行中的首次入库批次", 409)
                 if project is None and session.scalar(select(Project.id).where(Project.project_code == code)) is not None:
                     raise AppError("project_exists", "该项目已入库，请从项目页发起补充", 409)
-                folder = project.folder_name if project is not None else f"{code}_{result.company_name}_{result.project_name}"
+                folder = project.folder_name if project is not None else ProjectFolder(
+                    code, result.company_name, result.project_name).name()
                 if project is None and any(issue.level == "block" for issue in check(folder, body.files)):
                     raise AppError("preflight_blocked", "新编号后的路径不符合预检要求", 422)
                 token = secrets.token_urlsafe(32)
@@ -755,7 +759,8 @@ class UploadService:
                 classify_file(file, catalog_files(session, batch.project_id).get(file.rel_path.casefold()))
             self._hashes.pop((batch_id, file_id), None)
             record_upload(session, login.user.id, batch.batch_no, file.rel_path, digest, file.size,
-                          "extra" if batch.kind == "supplement" else "new")
+                          "extra" if batch.kind == "supplement" else "new",
+                          folder_name=str(batch.payload["folder_name"]))
             self._log(session, batch, "文件上传完成", "uploader", host)
             if self.thumbs is not None and file.conflict != "duplicate":
                 self.thumbs.enqueue(session, batch, file)

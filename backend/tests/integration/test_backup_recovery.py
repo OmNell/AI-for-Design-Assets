@@ -68,7 +68,8 @@ def test_isolated_backup_staging_preserves_assets_and_rejects_old_login(maintain
         monkeypatch.setattr(model, "embed", lambda *_: expected)
         monkeypatch.setattr(model, "search_chat", lambda task, _: json.dumps(
             {"fields": {}, "keywords": [], "exclude": []} if task == "query"
-            else {"items": [{"index": 1, "reason": "接近已恢复的向量"}]}))
+            else {"checks": [{"index": 1, "group": 1, "decision": "pass", "support": [[1, 2]]}],
+                  "order": [1]}))
         ai = recovered.post("/api/search", json={"query": "查找已确认的杯类商品", "mode": "semantic"}).json()
         assert not ai["exact"] and ai["vector_candidates"] >= 1, ai
         assert any(row["id"] == product.id for row in ai["products"]), ai

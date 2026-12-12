@@ -78,6 +78,7 @@ def test_rename_keeps_links_and_file_identity(initial):
         project = session.get(Project, 100)
         item = session.get(Product, 110)
         image = session.get(CatalogFile, 101)
+        assert project.folder_name == "P-001_企业_新项目"
         assert item.archive_rel_path == "单品档案/P-001-001.json"
         assert item.file_id == 101 and image.rel_path == "单品/名称 空格.jpg"
         assert target["sources"][image.rel_path]["path"] == INITIAL_ROOT + "/单品/单品一.jpg"

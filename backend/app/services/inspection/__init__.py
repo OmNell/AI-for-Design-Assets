@@ -25,6 +25,7 @@ from app.services.nas.fs import NasStat
 from app.services.oplog import OplogService
 from app.services.postops import drift
 from app.services.postops.shadow import MARKER, RECEIPT_FILES, WORKSPACE, physical
+from app.services.project_folder import folder_code
 from app.services.upload.fingerprint import fingerprint
 
 
@@ -153,7 +154,7 @@ class InspectionService:
             name = candidate.rsplit("/", 1)[-1]
             group = candidate.split("/")
             if (len(group) < 2 or group[0] == WORKSPACE
-                    or name.partition("_")[0].casefold() != project.project_code.casefold()):
+                    or folder_code(name).casefold() != project.project_code.casefold()):
                 continue
             try:
                 proof = archive.parse_project(fs, self.paths.join(Region.FORMAL, candidate))

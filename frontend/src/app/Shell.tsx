@@ -15,6 +15,7 @@ import { canAccess, isVisible, navigation } from './navigation'
 
 const icons: Record<string, IconName> = {
   '/': 'home', '/usage': 'activity', '/projects': 'folder', '/upload': 'upload', '/todos': 'inbox', '/search': 'search', '/remix': 'remix',
+  '/company-map': 'hierarchy',
   '/first-review': 'check', '/final-review': 'check', '/admin/roles': 'users', '/settings': 'settings', '/admin/nas-settings': 'folder',
 }
 
@@ -53,7 +54,7 @@ function Workspace() {
   }
   const name = user.display_name || user.username
   const sections = [
-    { label: '工作区', paths: ['/', '/usage', '/projects', '/remix', '/upload', '/todos', '/search'] },
+    { label: '工作区', paths: ['/', '/usage', '/projects', '/remix', '/upload', '/todos', '/search', '/company-map'] },
     { label: '审核', paths: ['/first-review', '/final-review'] },
     { label: '系统', paths: ['/admin/roles', '/settings', '/admin/nas-settings'] },
   ]

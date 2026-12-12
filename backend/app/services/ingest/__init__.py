@@ -33,6 +33,7 @@ from app.services.notify import NotifyService
 from app.services.oplog import OplogService
 from app.services.preflight import INGEST_MARKER as MARKER
 from app.services.preflight import REQUIRED, LEGACY_FINAL_FOLDER, file_category, standard_folders, system_path_problem
+from app.services.project_folder import ProjectFolder, folder_code, parse_folder
 from app.services.review import ReviewService
 from app.services.upload.fingerprint import fingerprint
 from app.services.upload.service import UploadService
@@ -148,17 +149,19 @@ class IngestService:
         if first.reviewer_id == final.reviewer_id:
             raise JobFailure("同轮初审与终审须由不同账号担任", retryable=False)
         original = snapshot.content["review"]["batch"]["folder_name"]
-        code, company, name = original.split("_")
+        parts = parse_folder(original)
+        if not parts:
+            raise JobFailure("快照中的项目文件夹名不合法", retryable=False)
         location = (final.path_change or {}).get("after", {})
         segments = batch.final_path.split("/")
-        if (code != batch.project_code or len(segments) != 3 or location.get("path") != batch.final_path
+        if (parts.code != batch.project_code or len(segments) != 3 or location.get("path") != batch.final_path
                 or segments[0] != WON_FOLDERS.get(location.get("won"))
                 or any(not re.fullmatch(r"[0-9]{2}.+", segment) for segment in segments[1:])):
             raise JobFailure("快照项目编号或终审核定目录不一致", retryable=False)
         if "before" in (final.path_change or {}) and not location.get("preserve_source_name"):
-            company = segments[2][2:]
-        folder = f"{code}_{company}_{name}"
-        if len(folder.split("_")) != 3 or "/" in folder or "\\" in folder:
+            parts = ProjectFolder(parts.code, segments[2][2:], parts.project)
+        folder = parts.name(existing=original)
+        if parse_folder(folder) != parts or "/" in folder or "\\" in folder:
             raise JobFailure("终审后的项目文件夹名不合法", retryable=False)
         relative = safe_join(batch.final_path, folder)
         return Execution(batch, snapshot, final, self.paths.join(Region.TEMP, batch.batch_no, original),
@@ -279,7 +282,7 @@ class IngestService:
                     return
                 if not fs.stat(current).is_dir:
                     raise AppError("ingest_destination_conflict", "正式目录被同名文件占用，请调整目录", 409)
-            if any(name.partition("_")[0].casefold() == batch.project_code.casefold() for name in fs.list(current)):
+            if any(folder_code(name).casefold() == batch.project_code.casefold() for name in fs.list(current)):
                 raise AppError("ingest_destination_conflict", "终审目录下已有同编号项目，请核对存放位置", 409)
         except NasPermissionDenied:
             # 可恢复的 NAS 权限问题沿用步骤 1 的权限检查、告警和本人重试流程。
@@ -298,7 +301,7 @@ class IngestService:
             raise JobFailure("目标同名目录无法确认属于本批次", retryable=False)
         parent = target.rsplit("/", 1)[0]
         if fs.exists(parent):
-            if any(name != execution.folder and name.split("_")[0].casefold() == batch.project_code.casefold()
+            if any(name != execution.folder and folder_code(name).casefold() == batch.project_code.casefold()
                    for name in fs.list(parent)):
                 raise JobFailure("终审目录下已有同编号项目", retryable=False)
         try:
@@ -353,7 +356,10 @@ class IngestService:
         content = snapshot.content
         review = content["review"]
         segment = batch.final_path.split("/")
-        company, name = execution.folder.split("_")[1:]
+        parts = parse_folder(execution.folder)
+        if not parts or parts.code != batch.project_code:
+            raise JobFailure("项目文件夹与入库编号不一致", retryable=False)
+        company, name = parts.company, parts.project
         actors = {}
         for user_id in (batch.uploader_id, snapshot.submitted_by, batch.first_reviewer_id, batch.final_reviewer_id):
             user = session.get(User, user_id)

@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timezone
 import csv
 import json
 from io import StringIO
-from typing import Iterator
+from typing import Iterator, Literal
 
 from sqlalchemy import func, select, tuple_
 from sqlalchemy.orm import Session
@@ -65,13 +65,15 @@ def csv_cell(value: object) -> object:
     return value
 
 
-def csv_export(header: tuple[str, ...], rows: Iterator[tuple]) -> str:
+def csv_export(header: tuple[str, ...], rows: Iterator[tuple]) -> tuple[str, int]:
     data = StringIO(newline="")
     data.write("\ufeff")
     writer = csv.writer(data)
     writer.writerow(header)
-    writer.writerows(tuple(csv_cell(value) for value in row) for row in rows)
-    return data.getvalue()
+    count = 0
+    for count, row in enumerate(rows, 1):
+        writer.writerow(tuple(csv_cell(value) for value in row))
+    return data.getvalue(), count
 
 
 def inspection_dates(start_date: date | None, end_date: date | None) -> tuple[datetime | None, datetime | None]:
@@ -187,7 +189,18 @@ class AdminService:
                 query = query.where(compare(value.astimezone(timezone.utc).replace(tzinfo=None) if value.tzinfo else value))
         return query.where(model.user_id == filters.user_id) if filters.user_id else query
 
-    def logs(self, actor: User, filters: OperationLogFilter, export: bool = False) -> LogPage | str:
+    def _record_export(self, actor: User, host: str, filters: LogFilter, kind: Literal["oplog", "search_log"],
+                       count: int) -> None:
+        # CSV 生成后再短暂加写锁复核权限。只记录行数和时间范围，不复制日志正文、搜索词或文本筛选项。
+        action, feature = ("导出操作日志", "ops.oplog_export") if kind == "oplog" else ("导出搜索日志", "ops.searchlog_export")
+        summary = {"rows": count, **filters.model_dump(mode="json", include={"since", "until"})}
+        with self.auth.lock, self.auth.database.session() as session:
+            session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+            self.queue._require_admin(session, actor)
+            self.auth.features.require(session, feature)
+            OplogService(session).write(actor.id, "admin", action, kind, None, None, summary, "成功", host)
+
+    def logs(self, actor: User, filters: OperationLogFilter, *, export_host: str | None = None) -> LogPage | str:
         query = self._date_filter(select(Oplog, User.username).outerjoin(User), Oplog, filters)
         for name in ("action", "object_type", "object_id", "result"):
             if value := getattr(filters, name):
@@ -198,35 +211,39 @@ class AdminService:
         with self.auth.database.session() as session:
             self.queue._require_admin(session, actor)
             ordered = query.order_by(Oplog.id.desc())
-            if export:
-                rows = (operation_log(row, username) for row, username in session.execute(ordered))
-                return csv_export(("时间", "账号", "角色", "操作", "对象类型", "对象 ID", "结果", "来源", "变更前", "变更后",
-                                   "送审单号", "请求回执号", "结果说明"),
-                    ((row.ts, row.username, row.role, row.action, row.object_type, row.object_id, row.result, row.client_host,
-                      json.dumps(row.before, ensure_ascii=False), json.dumps(row.after, ensure_ascii=False),
-                      row.submission_id, row.request_receipt_id, row.result_message) for row in rows))
-            total = session.scalar(select(func.count()).select_from(query.subquery()))
-            items = [operation_log(row, username) for row, username in
-                     session.execute(ordered.offset((filters.page-1)*filters.limit).limit(filters.limit))]
-            return LogPage(total=total, items=items)
+            if export_host is None:
+                total = session.scalar(select(func.count()).select_from(query.subquery()))
+                items = [operation_log(row, username) for row, username in
+                         session.execute(ordered.offset((filters.page-1)*filters.limit).limit(filters.limit))]
+                return LogPage(total=total, items=items)
+            rows = (operation_log(row, username) for row, username in session.execute(ordered))
+            data, count = csv_export(("时间", "账号", "角色", "操作", "对象类型", "对象 ID", "结果", "来源", "变更前", "变更后",
+                                      "送审单号", "请求回执号", "结果说明"),
+                ((row.ts, row.username, row.role, row.action, row.object_type, row.object_id, row.result, row.client_host,
+                  json.dumps(row.before, ensure_ascii=False), json.dumps(row.after, ensure_ascii=False),
+                  row.submission_id, row.request_receipt_id, row.result_message) for row in rows))
+        self._record_export(actor, export_host, filters, "oplog", count)
+        return data
 
-    def searches(self, actor: User, filters: LogFilter, export: bool = False) -> SearchLogPage | str:
+    def searches(self, actor: User, filters: LogFilter, *, export_host: str | None = None) -> SearchLogPage | str:
         clicks = select(func.count(SearchClick.id)).where(SearchClick.search_id == SearchLog.id).correlate(SearchLog).scalar_subquery()
         query = self._date_filter(select(SearchLog, User.username, clicks).outerjoin(User), SearchLog, filters)
-        if filters.unclicked or export:
+        if filters.unclicked or export_host is not None:
             query = query.where(clicks == 0)
         with self.auth.database.session() as session:
             self.queue._require_admin(session, actor)
             ordered = query.order_by(SearchLog.id.desc())
-            if export:
-                return csv_export(("搜索时间", "账号", "查询", "结果数", "点击", "毫秒", "降级提示", "检索模式"),
-                    ((row.ts, username, row.query, row.result_count, count, row.duration_ms, "、".join(row.warnings), "快速匹配" if row.mode == "quick" else "AI 自然语言搜索")
-                     for row, username, count in session.execute(ordered)))
-            total = session.scalar(select(func.count()).select_from(query.subquery()))
-            items = [SearchLogView(id=row.id, ts=row.ts, user_id=row.user_id, username=username, query=row.query, mode=row.mode,
-                result_count=row.result_count, clicks=count, duration_ms=row.duration_ms, warnings=row.warnings)
-                for row, username, count in session.execute(ordered.offset((filters.page-1)*filters.limit).limit(filters.limit))]
-            return SearchLogPage(total=total, items=items)
+            if export_host is None:
+                total = session.scalar(select(func.count()).select_from(query.subquery()))
+                items = [SearchLogView(id=row.id, ts=row.ts, user_id=row.user_id, username=username, query=row.query, mode=row.mode,
+                    result_count=row.result_count, clicks=count, duration_ms=row.duration_ms, warnings=row.warnings)
+                    for row, username, count in session.execute(ordered.offset((filters.page-1)*filters.limit).limit(filters.limit))]
+                return SearchLogPage(total=total, items=items)
+            data, row_count = csv_export(("搜索时间", "账号", "查询", "结果数", "点击", "毫秒", "降级提示", "检索模式"),
+                ((row.ts, username, row.query, row.result_count, count, row.duration_ms, "、".join(row.warnings), "快速匹配" if row.mode == "quick" else "AI 自然语言搜索")
+                 for row, username, count in session.execute(ordered)))
+        self._record_export(actor, export_host, filters, "search_log", row_count)
+        return data
 
     def errors(self, actor: User) -> list[ErrorItem]:
         return self.error_page(actor, page=None).items

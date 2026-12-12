@@ -15,6 +15,7 @@ from app.services.nas import NasFs, NasNotFound, NasPaths, Region, safe_join
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
 from app.services.postops.drift import EXTERNAL
+from app.services.project_folder import folder_code
 from app.services.upload.service import UploadService
 
 CHUNK_SIZE = 1024 * 1024
@@ -115,7 +116,7 @@ def _directories(fs: NasFs, root: str) -> Iterator[str]:
 
 def _roots(fs: NasFs, paths: NasPaths, code: str) -> Iterator[str]:
     def belongs(name: str) -> bool:
-        return name.partition("_")[0].casefold() == code.casefold()
+        return folder_code(name).casefold() == code.casefold()
 
     for branch in ("01已中标项目", "02未中标项目"):
         for industry in _directories(fs, paths.join(Region.FORMAL, branch)):

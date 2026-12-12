@@ -1,6 +1,8 @@
 """精确编号、关键词与向量混合检索。仅向模型发送授权的脱敏候选。"""
 from __future__ import annotations
 
+from collections.abc import Callable
+from importlib.resources import files
 from itertools import islice
 import json
 import re
@@ -8,17 +10,16 @@ import time
 from typing import Iterable
 from uuid import uuid4
 
-from pydantic import ValidationError
-from sqlalchemy import Select, select
+from sqlalchemy import Select, delete, func, or_, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
-from app.db.models import CompanyIndustryMap, Product, ProductRelation, ProductTag, Project, QueryCache, SearchClick, SearchLog, User
+from app.db.models import CompanyIndustryMap, Product, ProductRelation, ProductTag, Project, QueryCache, SearchClick, SearchLog, Setting, User
 from app.errors import AppError
 from app.tag_values import concrete_value, split_terms
 from app.schemas.catalog import ProjectFilters
-from app.schemas.search import ClickRequest, Conditions, SearchConditions, SearchHit, SearchProjectHit, SearchRequest, SearchResult
+from app.schemas.search import ClickRequest, Conditions, SearchConditions, SearchGroup, SearchHit, SearchProjectHit, SearchRequest, SearchResult
 from app.services.ai.client import AiCallError, collect_search_usage
 from app.services.ai.field_catalog import FIXED_FIELDS, fixed_fields
 from app.services.ai.orchestrator import AiService
@@ -31,8 +32,11 @@ from app.services.oplog import OplogService
 from app.services.usage import record_search
 from . import quick
 from .indexes import active_products, inputs_for
-from .intent import PAPER_SIZE, interpret
-from .scoring import Candidate, fuse, lexical
+from .evidence import Review, direct_check, evaluate, evidence, proof
+from .intent import PAPER_SIZE
+from .plan import Plan, build_plan, literal_groups
+from .recall import Pool, collect
+from .scoring import Candidate
 from .store import VectorStore
 
 CANDIDATE_LIMIT = 60
@@ -40,17 +44,23 @@ CANDIDATE_LIMIT = 60
 CODE = re.compile(r"(?=.*\d)[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*", re.ASCII)
 PRIVATE_PATTERN = re.compile(
     r"(?i)(?:https?://\S+|\\\\[^\s]+|[A-Z]:[\\/][^\s]+|(?:[\w.\-\u3400-\u9fff]+[/\\]){2,}[^\s]+"
-    r"|(?:password|passwd|cookie|authorization|api[_ -]?key|密码|密钥)\s*[=:：]\s*\S+"
-    r"|\b(?:sk[-_][A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{28,}|Bearer\s+[A-Za-z0-9._-]+|[PH]\d{3,}(?:-\d+){0,2})\b)")
+    r"|(?:password|passwd|cookie|authorization|api[_ -]?key|密码|密钥)\s*[=:：]\s*(?:Bearer\s+)?\S+"
+    r"|(?<![A-Za-z0-9_])(?:sk[-_][A-Za-z0-9_-]{8,}|[A-Za-z0-9_-]{28,}|Bearer\s+[A-Za-z0-9._-]+)(?![A-Za-z0-9_]))")
 
 
 class Redactor:
-    def __init__(self, values: Iterable[str]) -> None:
+    def __init__(self, values: Iterable[str], project_codes: Iterable[str] = ()) -> None:
         literals = sorted(set(filter(None, values)), key=len, reverse=True)
         self.pattern = re.compile("|".join(re.escape(value) for value in literals), re.IGNORECASE) if literals else None
+        # 区分开放的规格词（如 IP68）与正式编号。自定义项目编号也要连同商品后缀一起处理。
+        codes = [re.escape(code) for code in sorted(set(filter(None, project_codes)), key=len, reverse=True)]
+        codes.append(r"[PH]\d{3,}(?:-\d+)?")
+        self.codes = re.compile(r"(?<![A-Za-z0-9_])(?:" + "|".join(codes)
+                                + r")(?:-\d{3,})?(?![A-Za-z0-9_])", re.I)
 
     def clean(self, text: str) -> str:
         cleaned = PRIVATE_PATTERN.sub("[已省略]", text)
+        cleaned = self.codes.sub("[已省略]", cleaned)
         return self.pattern.sub("[已省略]", cleaned) if self.pattern else cleaned
 
 
@@ -62,28 +72,36 @@ class SearchService:
         nas = self.auth.config.nas
         words = [nas.host, nas.share, nas.root_path.strip("/"), nas.temp_path.strip("/"), nas.backup_path.strip("/"), nas.system_user]
         words.extend(session.scalars(select(User.username)))
+        codes = []
         for code, name, source in session.execute(
             select(Project.project_code, Project.company_name, Project.archive_review["source_company"].as_string())
         ):
-            words.extend([code, name, source or ""])
+            codes.append(code)
+            words.extend([name, source or ""])
         for row in session.scalars(select(CompanyIndustryMap)):
             words.extend([row.company_name, *row.aliases])
         # 当前外部密钥若被粘贴到查询输入，也不进入日志或其它请求体。
-        config = self.ai.settings._effective(session)
-        encrypted = config.api_key_enc.get_secret_value()
-        if encrypted:
-            from app.services.crypto import CryptoError
-            words.append(encrypted)
-            try:
-                words.append(self.ai.cipher.decrypt(encrypted))
-            except CryptoError:
-                pass
+        return Redactor([*words, *self._credentials(session)], codes)
+
+    def _credentials(self, session: Session) -> Iterable[str]:
+        from app.services.crypto import CryptoError
+        config = self.auth.config.ai
+        yield config.search.rerank_env_secret()
+        setting = session.scalar(select(Setting.value).where(Setting.key == "ai"))
+        stored = setting.get("api_key_enc") if isinstance(setting, dict) else None
+        for encrypted in (stored, config.api_key_enc.get_secret_value()):
+            if isinstance(encrypted, str) and encrypted:
+                yield encrypted
+                try:
+                    yield self.ai.cipher.decrypt(encrypted)
+                except CryptoError:
+                    pass
         for user in self.auth.config.dev_users if self.auth.config.mode == "dev" else []:
-            words.append(user.password.get_secret_value())
-        return Redactor(words)
+            yield user.password.get_secret_value()
 
     @staticmethod
-    def _scrub_conditions(conditions: Conditions, redactor: Redactor, warnings: list[str] | None = None) -> Conditions:
+    def _scrub_conditions(conditions: Conditions, redactor: Redactor, warnings: list[str] | None = None,
+                          original: str = "") -> Conditions:
         def scrub(values: list[str], field: str = "") -> list[str]:
             result = []
             for value in values:
@@ -91,7 +109,7 @@ class SearchService:
                 if not clean or len(clean) > 50 or "[已省略]" in clean:
                     continue
                 # A4 等纸张规格外形与编号相同。只允许它们作为已脱敏的尺寸字段值。
-                if CODE.fullmatch(clean) and not (field == "size" and PAPER_SIZE.fullmatch(clean)):
+                if CODE.fullmatch(clean) and clean not in original and not (field == "size" and PAPER_SIZE.fullmatch(clean)):
                     continue
                 if clean not in result:
                     result.append(clean)
@@ -99,47 +117,62 @@ class SearchService:
         fields = {key: terms for key, values in conditions.fields.items() if (terms := scrub(values, key))}
         lost = [FIXED_FIELDS[key] for key in conditions.required_fields if key not in fields]
         if lost and warnings is not None:
-            warnings.append("未能可靠解析必选条件「" + "、".join(lost) + "」，本次未按该条件过滤，请核对结果或改写查询")
+            warnings.append("未能可靠解析必选条件「" + "、".join(lost) + "」，请核对原话或改写查询")
         return Conditions(fields=fields, required_fields=[key for key in conditions.required_fields if key in fields],
                           keywords=scrub(conditions.keywords), exclude=scrub(conditions.exclude))
 
-    def _understand(self, query: str, redactor: Redactor, warnings: list[str]) -> Conditions:
+    def _understand(self, query: str, redactor: Redactor, warnings: list[str],
+                    categories: set[str]) -> tuple[Plan, str | None]:
         with self.auth.database.session() as session:
             config = self.ai.settings._effective(session)
             fields = [{"key": row.key, "label": row.label, "hint": redactor.clean(row.hint), "version": row.version}
                       for row in fixed_fields(session)]
-            # 旧缓存可能已丢失纸张尺寸等必选条件。
-            signature = ["field-constraints-v2", self.auth.config.ai_mode, query, config.model_text,
-                         config.base_url, config.model_text_version, fields]
+            prompts = [vectors.text_hash(files("app").joinpath("prompts", name).read_text(encoding="utf-8"))
+                       for name in ("query_understanding.txt", "ranking.txt")]
+            signature = ["evidence-groups-v1", self.auth.config.ai_mode, query, config.search_query_model,
+                         config.base_url, config.model_text_version, fields, prompts]
             key = vectors.text_hash(json.dumps(signature, ensure_ascii=False, sort_keys=True))
             cached = session.get(QueryCache, key)
             cached_conditions = cached.conditions if cached else None
-        if cached_conditions is not None:
-            return self._scrub_conditions(Conditions.model_validate(cached_conditions), redactor, warnings)
         try:
-            client = self.ai.client()
-            if (client.config.model_text, client.config.model_text_version, client.config.base_url) != (
-                config.model_text, config.model_text_version, config.base_url
-            ):
-                raise AiCallError("查询模型配置已变化")
-            conditions = Conditions.model_validate_json(client.search_chat("query", {"query": query, "fields": fields}))
-            conditions = self._scrub_conditions(interpret(query, conditions), redactor, warnings)
-            if warnings:
-                return conditions  # 避免只缓存删减后的条件，导致下次查询丢失提示。
-        except (AiCallError, ValidationError):
-            warnings.append("AI 查询解释失败，已使用本地查询解析")
-            return self._scrub_conditions(interpret(query, None), redactor, warnings)
-        with self.auth.database.session() as session:
-            session.execute(insert(QueryCache).values(key=key, conditions=conditions.model_dump()).on_conflict_do_nothing())
-        return conditions
+            if cached_conditions is not None:
+                parsed = Plan.model_validate(cached_conditions)
+            else:
+                client = self.ai.client()
+                if (client.config.search_query_model, client.config.model_text_version, client.config.base_url) != (
+                    config.search_query_model, config.model_text_version, config.base_url
+                ):
+                    raise AiCallError("查询模型配置已变化")
+                parsed = Plan.model_validate_json(client.search_chat("query", {"query": query, "fields": fields}))
+            # 旧响应的必选项被脱敏移除时，不能默默转换成只含其他条件的分组。
+            if not parsed.groups and parsed.required_fields:
+                self._scrub_conditions(parsed.summary(), redactor, warnings)
+                if warnings:
+                    return Plan(), None
+            plan, complete = build_plan(query, parsed, categories)
+            if any(redactor.clean(r.span) != r.span for g in plan.groups for r in g.rules):
+                warnings.append("部分原文无法安全核验，请单独使用编号查询或改写条件")
+                return Plan(), None
+            safe = self._scrub_conditions(plan.summary(), redactor, warnings, query)
+            plan = Plan(**safe.model_dump(), groups=plan.groups)
+            if warnings or not complete or not plan.same_requirements(parsed):
+                # 缓存不包含推断的库内品类、删减过的解释或未验证的旧版响应。
+                return plan, None
+        except (AiCallError, ValueError):
+            if cached_conditions is not None:
+                self._invalidate(key)
+            warnings.append("AI 查询解释不完整，已保留原话并使用本地解析")
+            plan, _ = build_plan(query, None, categories)
+            safe = self._scrub_conditions(plan.summary(), redactor, warnings, query)
+            return Plan(**safe.model_dump(), groups=plan.groups), None
+        if cached_conditions is None:
+            with self.auth.database.session() as session:
+                session.execute(insert(QueryCache).values(key=key, conditions=plan.model_dump()).on_conflict_do_nothing())
+        return plan, key
 
-    @staticmethod
-    def _edited(conditions: Conditions, removed: list[str]) -> Conditions:
-        ignored = set(removed)
-        return Conditions(fields={key: value for key, value in conditions.fields.items() if key not in ignored},
-            required_fields=[key for key in conditions.required_fields if key not in ignored],
-            keywords=[value for value in conditions.keywords if f"keyword:{value}" not in ignored],
-            exclude=[value for value in conditions.exclude if f"exclude:{value}" not in ignored])
+    def _invalidate(self, key: str) -> None:
+        with self.auth.database.session() as session:
+            session.execute(delete(QueryCache).where(QueryCache.key == key))
 
     def _scope(self, body: SearchRequest, query: str = "") -> Select[tuple[Project]]:
         filters = ProjectFilters(q=query, won=body.won, industry=body.industry, company=body.company)
@@ -170,7 +203,7 @@ class SearchService:
             self.catalog.media._check_login(session, login)
             redactor = self._redactor(session)
             exact_project, exact_product = self._exact_ids(session, body.query)
-            exact = bool(exact_project or exact_product or CODE.fullmatch(body.query))
+            exact = bool(exact_project or exact_product or (CODE.fullmatch(body.query) and not PAPER_SIZE.fullmatch(body.query)))
             scope = self._scope(body)
             if exact:
                 matched_projects = list(session.scalars(scope.where(Project.id == exact_project)))
@@ -182,6 +215,10 @@ class SearchService:
             statement = active_products().where(Product.project_id.in_(scope.with_only_columns(Project.id).order_by(None)))
             if exact:
                 statement = statement.where(Product.id == (exact_product or -1))
+            elif codes := [c.lower() for c in redactor.codes.findall(body.query)]:
+                # 混合编号只作为本地范围。编号不存在时不扩大到全库。
+                statement = statement.where(or_(func.lower(Product.product_code).in_(codes),
+                                                func.lower(Project.project_code).in_(codes)))
             products = {row.id: row for row in session.scalars(statement)}
             candidates = self._candidates(session, products)
             model = vectors.formal_model(self.ai, session) if not exact else None
@@ -203,13 +240,13 @@ class SearchService:
                 raise
             return False
 
-    def _project_hits(self, rows: Iterable[tuple[Project, str | None]], login: LoginContext, host: str,
+    def _project_hits(self, rows: Iterable[tuple[Project, str | None, bool]], login: LoginContext, host: str,
                       candidate_codes: list[str] | None = None) -> tuple[list[SearchProjectHit], bool]:
         visible: list[SearchProjectHit] = []
         denied = False
         selected = candidate_codes if candidate_codes is not None else visible
         limit = CANDIDATE_LIMIT if candidate_codes is not None else 5
-        for row, reason in rows:
+        for row, reason, partial in rows:
             if len(selected) >= limit:
                 break
             try:
@@ -222,7 +259,7 @@ class SearchService:
                 if (current and current.status == "active"
                         and (row.current_path, row.asset_version) == (current.current_path, current.asset_version)):
                     if len(visible) < 5:
-                        visible.append(SearchProjectHit(**self.catalog._row(session, current).model_dump(), reason=reason))
+                        visible.append(SearchProjectHit(**self.catalog._row(session, current).model_dump(), reason=reason, partial=partial))
                     if candidate_codes is not None:
                         candidate_codes.append(current.project_code)
         return visible, denied
@@ -247,34 +284,127 @@ class SearchService:
             warnings.append("正式向量模型暂不可用或维度错误，已使用关键词检索")
             return {}, model.generation
 
-    def _rank(self, ids: list[int], candidates: dict[int, Candidate], query: str, conditions: Conditions, redactor: Redactor,
-              warnings: list[str]) -> tuple[list[int], dict[int, str]]:
-        payload = [{"index": index, "name": redactor.clean(candidates[pid].name)[:120],
-                    "tags": {key: redactor.clean(value)[:100] for key, value in candidates[pid].tags.items()},
-                    "description": redactor.clean(candidates[pid].description)[:300]}
-                   for index, pid in enumerate(ids, 1)]
+    def _relations(self, products: dict[int, Product], plan: Plan, accessible: Callable[[int], bool]) -> dict[int, list[int]]:
+        if not any(r.target != "product" for g in plan.groups for r in g.rules):
+            return {}
+        sets = [p.id for p in products.values() if p.kind == "set"]
+        members: dict[int, list[int]] = {}
+        with self.auth.database.session() as session:
+            for offset in range(0, len(sets), 400):
+                statement = select(ProductRelation.set_product_id, ProductRelation.item_product_id).where(
+                    ProductRelation.set_product_id.in_(sets[offset:offset+400]), ProductRelation.status == "active"
+                ).order_by(ProductRelation.item_product_id)
+                for pid, mid in session.execute(statement):
+                    if (mid in products and products[mid].kind == "item"
+                            and products[mid].project_id == products[pid].project_id
+                            and accessible(pid) and accessible(mid)):
+                        members.setdefault(pid, []).append(mid)
+        return members
+
+    def _current(self, ids: list[int], products: dict[int, Product], projects: dict[int, Project],
+                 members: dict[int, list[int]], login: LoginContext) -> list[int]:
+        """在每次向外发送以及响应用户前，复核候选和证据依赖的权限与版本。"""
+        if not ids:
+            return []
+        visible = []
+        with self.auth.database.session() as session:
+            self.catalog.media._check_login(session, login)
+            dependencies = {mid for pid in ids for mid in members.get(pid, [])}
+            live = {}
+            for pid in set(ids) | dependencies:
+                row = products[pid]
+                before = projects[row.project_id]
+                current = session.get(Project, row.project_id)
+                live[pid] = (current is not None and current.status == "active"
+                             and (before.asset_version, before.current_path) == (current.asset_version, current.current_path)
+                             and self._authorized(row, login))
+            pairs = set()
+            if dependencies:
+                pairs = set(session.execute(select(ProductRelation.set_product_id, ProductRelation.item_product_id)
+                            .where(ProductRelation.set_product_id.in_(ids), ProductRelation.status == "active")).tuples())
+            for pid in ids:
+                if live[pid] and all(live[mid] and (pid, mid) in pairs for mid in members.get(pid, [])):
+                    visible.append(pid)
+        return visible
+
+    def _rank(self, pool: Pool, candidates: dict[int, Candidate], products: dict[int, Product],
+              members: dict[int, list[int]], query: str, effective: str, plan: Plan,
+              local_groups: list[SearchGroup], redactor: Redactor, warnings: list[str],
+              current: Callable[[list[int]], list[int]]) -> tuple[list[int], Review]:
+        client = self.ai.client()
+        ids = current(pool.shortlist)
+        rows = {}
+        for pid in ids:
+            lines = evidence(candidates[pid], products[pid].kind, redactor.clean)
+            for i, mid in enumerate(members.get(pid, []), 1):
+                lines.extend(evidence(candidates[mid], products[mid].kind, redactor.clean, i))
+            rows[pid] = lines
+        if len(ids) > 24 and client.rerank_available:
+            documents = ["\n".join(f"{owner} {key} {value}" for owner, key, value in rows[pid]) for pid in ids]
+            try:
+                ranking = client.search_rerank(effective, documents)
+                ids = pool.compress([ids[i-1] for i in ranking])
+            except AiCallError:
+                warnings.append("专用重排不可用，已跳过压缩并继续核验")
+            ids = current(ids)
+        # 只保留完整证据，不截取半个条件或半件商品。
+        selected, remaining = [], 48_000
+        for pid in ids:
+            length = len(json.dumps(rows[pid], ensure_ascii=False))
+            if length <= remaining:
+                selected.append(pid)
+                remaining -= length
+        if len(selected) < len(ids):
+            warnings.append("部分候选资料超过本次核验上限，未直接展示")
+        if not selected:
+            return [], Review(status="partial" if ids else "no_candidates")
+
+        def verify(task: str, batch: list[int]) -> Review:
+            payload = [{"index": i, "evidence": dict(enumerate(rows[pid], 1))}
+                       for i, pid in enumerate(batch, 1)]
+            compact = len(batch) > 20
+            request = {"query": query, "groups": [g.model_dump() for g in plan.groups],
+                       "candidates": payload, "compact": compact}
+            if effective != query:
+                request["edited_query"] = effective
+            result = evaluate(client.search_chat(task, request), payload, plan.groups, compact)
+            result.reasons = {batch[i-1]: reason for i, reason in result.reasons.items()}
+            result.disputed = [batch[i-1] for i in result.disputed]
+            return result
+
         try:
-            raw = json.loads(self.ai.client().search_chat("rank", {
-                "query": query, "conditions": conditions.model_dump(), "candidates": payload,
-            }))
-            if not isinstance(raw, dict) or set(raw) != {"items"} or not isinstance(raw["items"], list):
-                raise ValueError("排序返回结构无效")
-            selected: dict[int, str] = {}
-            for row in raw["items"][:10]:
-                if (not isinstance(row, dict) or set(row) != {"index", "reason"} or type(row["index"]) is not int
-                        or not 1 <= row["index"] <= len(ids) or not isinstance(row["reason"], str)):
-                    continue
-                pid = ids[row["index"] - 1]
-                if pid not in selected:
-                    selected[pid] = redactor.clean(row["reason"])[:120]
-            if len(selected) < min(len(raw["items"]), 10):
-                if not selected:
-                    raise ValueError("排序未返回有效序号")
-                warnings.append("已忽略 AI 排序中的无效或重复条目")
-            return list(selected), selected
+            review = verify("rank", selected)
         except (ValueError, AiCallError):
-            warnings.append("AI 排序不可用，已按关键词命中和向量相似度排序")
-            return ids, {}
+            warnings.append("AI 核验未完成，仅展示本地能确认全部要求的商品")
+            review = Review(status="local")
+            by_id = {g.id: g for g in local_groups}
+            for pid in selected:
+                check = direct_check(1, rows[pid], local_groups)
+                if check.decision == "pass" and (reason := proof(check, by_id[check.group], rows[pid])):
+                    review.reasons[pid] = reason
+            review.counts.update(local=len(review.reasons), unreviewed=len(selected)-len(review.reasons))
+            return selected, review
+        if review.intent_issue:
+            warnings.append("两次理解存在分歧，已暂停展示商品，请核对搜索条件后重试")
+        if review.disputed and client.review_available and (batch := current(review.disputed)):
+            try:
+                extra = verify("review", batch)
+                if extra.intent_issue:
+                    warnings.append("复核发现条件理解存在分歧，请核对搜索条件后重试")
+                    return selected, Review(status="uncertain", intent_issue=True)
+                review.reasons.update(extra.reasons)
+                review.counts["pass"] += len(extra.reasons)
+                review.counts["unreviewed"] -= len(extra.reasons)
+                if not review.counts["unreviewed"]:
+                    review.status = "verified"
+            except (ValueError, AiCallError):
+                warnings.append("额外复核未完成，已保留通过首次核验的结果")
+        if len(selected) < len(ids):
+            review.counts["unreviewed"] += len(ids) - len(selected)
+            review.status = "partial"
+        if review.status == "partial":
+            warnings.append("已隐藏缺少有效核验依据的候选")
+        return selected, review
 
     def _hits(self, ids: list[int], products: dict[int, Product], candidates: dict[int, Candidate],
               lexical_scores: dict[int, tuple[float, list[str], float]], similarities: dict[int, float],
@@ -344,6 +474,12 @@ class SearchService:
                 # 先对原句脱敏，以免拆词时将凭据的值与前缀分离。
                 _, sanitized = quick.parse(body.model_copy(update={"query": query.replace("[已省略]", " ")}))
                 parsed = sanitized.model_dump()
+            if body.mode == "semantic":
+                parsed["groups"] = [g.model_dump() for g in result.groups]
+                parsed["verification"] = {"status": result.verification_status, "counts": result.verification_counts,
+                                          "keywords": result.keyword_candidates, "vectors": result.vector_candidates,
+                                          "candidates": len(result.candidate_codes), "products": len(result.products),
+                                          "projects": len(result.projects)}
             log = SearchLog(user_id=login.user.id, query=query, parsed=parsed,
                             mode=result.mode, result_count=len(result.products) + len(result.projects),
                             duration_ms=elapsed, index_generation=result.index_generation,
@@ -363,10 +499,6 @@ class SearchService:
         query, conditions = quick.parse(body)
         words = conditions.keywords
         nas = self.auth.config.nas
-        redactor = Redactor([nas.host, nas.share, nas.root_path.strip("/"), nas.temp_path.strip("/"),
-                            nas.backup_path.strip("/"), nas.system_user, login.user.username,
-                            *(user.password.get_secret_value() for user in self.auth.config.dev_users
-                              if self.auth.config.mode == "dev")])
         hits: list[SearchHit] = []
         project_hits: list[SearchProjectHit] = []
         exact = denied = False
@@ -375,16 +507,19 @@ class SearchService:
         with self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
             self.catalog.media._check_login(session, login)
+            redactor = Redactor([nas.host, nas.share, nas.root_path.strip("/"), nas.temp_path.strip("/"),
+                                 nas.backup_path.strip("/"), nas.system_user, login.user.username,
+                                 *self._credentials(session)])
             if words:
                 projects = self._scope(body)
                 scope = active_products().where(Product.project_id.in_(projects.with_only_columns(Project.id).order_by(None)))
                 project_id, product_id = self._exact_ids(session, query)
                 direct = project_id is not None or product_id is not None
                 if direct:
-                    project_rows = ((row, "编号精确匹配") for row in session.scalars(projects.where(Project.id == project_id)))
+                    project_rows = ((row, "编号精确匹配", False) for row in session.scalars(projects.where(Project.id == project_id)))
                     product_rows = [(row, 0, None) for row in session.scalars(scope.where(Product.id == product_id))]
                 else:
-                    project_rows = ((row, quick.explain(count, evidence, words)[0]) for row, count, evidence in
+                    project_rows = ((row, quick.explain(count, evidence, words)[0], count < len(words)) for row, count, evidence in
                         session.execute(quick.ranked_projects(projects, query, words).execution_options(yield_per=32)))
                     product_rows = session.execute(quick.ranked_products(scope, query, words).execution_options(yield_per=32))
                 project_hits, denied = self._project_hits(project_rows, login, host, project_codes)
@@ -403,6 +538,8 @@ class SearchService:
                     visible, filtered = self._hits(list(products), products, candidates, scores, {},
                         {pid: evidence[0] for pid, evidence in details.items()}, project_map, login,
                         body.limit - len(hits), product_codes)
+                    for hit in visible:
+                        hit.partial = not direct and scores[hit.id][0] < len(words)
                     hits.extend(visible)
                     denied = denied or filtered
                 exact = direct and bool(hits or project_hits)
@@ -420,72 +557,116 @@ class SearchService:
         exact, projects, project_map, products, candidates, redactor, model, dimension, digests = self._semantic_snapshot(body, login)
         query = redactor.clean(body.query)
         project_codes: list[str] | None = [] if body.include_candidates else None
-        projects, denied = self._project_hits(((row, None) for row in projects), login, host, project_codes)
+        denied = False
         warnings: list[str] = []
-        conditions, similarities, scores, reasons = Conditions(), {}, {}, {}
+        plan, pool, similarities = Plan(), Pool(), {}
         generation = None
-        keyword_ids, vector_ids = [], []
-        with collect_search_usage() as usage:
+        review = Review(status="not_applicable")
+        verified_ids = []
+        members: dict[int, list[int]] = {}
+        allowed: dict[int, bool] = {}
+
+        def accessible(pid: int) -> bool:
+            nonlocal denied
+            if pid not in allowed:
+                allowed[pid] = self._authorized(products[pid], login)
+                denied = denied or not allowed[pid]
+            return allowed[pid]
+
+        def current(ids: list[int]) -> list[int]:
+            nonlocal denied
+            visible = self._current(ids, products, project_map, members, login)
+            denied = denied or len(visible) != len(ids)
+            return visible
+
+        with collect_search_usage(self.auth.config.ai.search.timeout_s) as usage:
             if exact:
-                shortlist = [pid for pid, row in products.items() if self._authorized(row, login)]
-                denied = denied or len(shortlist) < len(products)
-                order = shortlist
+                pool.shortlist = [pid for pid in products if accessible(pid)]
+                order = pool.shortlist
             else:
                 private_query = query.replace("[已省略]", " ").strip()
+                review.status = "no_candidates"
+                cache_key = None
+                categories: set[str] = set()
+                for pid, row in candidates.items():
+                    name = row.tags.get("category")
+                    if name and name in private_query and name not in categories and accessible(pid):
+                        categories.add(name)
                 if private_query:
-                    conditions = self._edited(self._understand(private_query, redactor, warnings), body.remove)
-                for pid, candidate in candidates.items():
-                    score = lexical(candidate, conditions)
-                    if score is not None:
-                        scores[pid] = score
-                rewritten = " ".join([*(values[0] for values in conditions.fields.values()), *conditions.keywords])
-                vector_query = rewritten if body.remove else private_query
-                vector_pool = {pid: row for pid, row in products.items() if pid in scores}
-                if vector_query and vector_pool:
-                    similarities, generation = self._vectors(vector_query, model, dimension,
-                                                              {pid: digests[pid] for pid in vector_pool if pid in digests},
-                                                              warnings)
-                allowed: dict[int, bool] = {}
+                    plan, cache_key = self._understand(private_query, redactor, warnings, categories)
+                    plan = plan.edited(body.remove)
+                if not plan.groups:
+                    warnings.append("未保留可供核验的条件，请补充商品或属性")
+                    review.status = "uncertain"
+                effective = plan.effective_query() if body.remove else private_query
+                members = self._relations(products, plan, accessible)
+                pool = collect(plan, candidates, {p.id: p.kind for p in products.values()}, members)
+                if effective and pool.scores:
+                    vector_ids = set(pool.scores)
+                    for pid in pool.scores:
+                        vector_ids.update(members.get(pid, []))
+                    similarities, generation = self._vectors(effective, model, dimension,
+                        {p: digests[p] for p in vector_ids if p in digests}, warnings)
+                    # 单品向量也可召回其所在的套装，不能用它直接证明套装符合要求。
+                    for pid, mids in members.items():
+                        if pid in pool.scores:
+                            value = max((similarities.get(mid, -1) for mid in mids), default=-1)
+                            if value > similarities.get(pid, -1):
+                                similarities[pid] = value
+                    similarities = {pid: score for pid, score in sorted(similarities.items(),
+                                    key=lambda item: (-item[1], item[0])) if pid in pool.scores}
+                pool.select(similarities, accessible, CANDIDATE_LIMIT)
+                # 明确多组请求才允许补找一次。补充向量只改变候选次序，仍须完整核验。
+                if (generation and not warnings and (missing := pool.missing_subject(plan))
+                        and self.ai.client().group_vector_available):
+                    supplement = Plan(groups=[missing]).effective_query()
+                    extra_warnings: list[str] = []
+                    extra, extra_generation = self._vectors(supplement, model, dimension,
+                        {p: digests[p] for p in pool.scores if p in digests}, extra_warnings)
+                    if extra_warnings or extra_generation != generation:
+                        warnings.append("补充向量检索未完成，已使用首次召回结果")
+                    else:
+                        for pid, similarity in extra.items():
+                            similarities[pid] = max(similarities.get(pid, -1), similarity)
+                        rescued = list(islice((pid for pid in extra if accessible(pid)), 3))
+                        ranked = sorted(similarities, key=lambda pid: (-similarities[pid], pid))
+                        similarities = {p: similarities[p] for p in [*rescued, *ranked]}
+                        pool.select(similarities, accessible, CANDIDATE_LIMIT)
+                if pool.shortlist:
+                    direct = Plan(groups=literal_groups(private_query, categories)).edited(body.remove)
+                    verified_ids, review = self._rank(pool, candidates, products, members, private_query, effective,
+                        plan, direct.groups if direct.groups == plan.groups else [], redactor, warnings, current)
+                    if cache_key and review.intent_issue:
+                        self._invalidate(cache_key)
+                    live = set(current(list(dict.fromkeys([*pool.shortlist, *pool.keywords, *pool.vectors]))))
+                    pool.shortlist = [p for p in pool.shortlist if p in live]
+                    pool.keywords = [p for p in pool.keywords if p in live]
+                    pool.vectors = [p for p in pool.vectors if p in live]
+                    if any(p not in live for p in verified_ids):
+                        review.counts.clear()
+                        review.status = "partial"
+                        verified_ids = [p for p in verified_ids if p in live]
+                elif warnings and review.status == "no_candidates":
+                    review.status = "local"
+                order = [pid for pid in review.reasons if pid in pool.shortlist]
+        projects, denied_projects = self._project_hits(((row, None, False) for row in projects), login, host, project_codes)
+        hits, filtered = self._hits(order, products, candidates, pool.scores, similarities, review.reasons,
+                                    project_map, login, body.limit)
 
-                def accessible(pid: int) -> bool:
-                    nonlocal denied
-                    if pid not in allowed:
-                        allowed[pid] = self._authorized(products[pid], login)
-                        denied = denied or not allowed[pid]
-                    return allowed[pid]
+        def codes(ids: list[int]) -> list[str]:
+            return [products[pid].product_code for pid in ids]
 
-                strict = sorted((pid for pid, score in scores.items() if score[0]), key=lambda pid: (-scores[pid][0], pid))
-                for pid in strict:
-                    if accessible(pid):
-                        keyword_ids.append(pid)
-                    if len(keyword_ids) == 50:
-                        break
-                if len(keyword_ids) < 10:
-                    relaxed = sorted((pid for pid, score in scores.items() if not score[0] and score[2]),
-                                     key=lambda pid: (-scores[pid][2], pid))
-                    for pid in relaxed:
-                        if accessible(pid):
-                            keyword_ids.append(pid)
-                        if len(keyword_ids) == 50:
-                            break
-                for pid in similarities:
-                    if accessible(pid):
-                        vector_ids.append(pid)
-                    if len(vector_ids) == 50:
-                        break
-                shortlist = fuse(keyword_ids, vector_ids, limit=CANDIDATE_LIMIT)
-                local = sorted(shortlist, key=lambda pid: (-scores[pid][0], -scores[pid][2], -similarities.get(pid, -1), pid))
-                # 召回融合约束候选集合，降级结果严格按关键词优先。
-                order, reasons = self._rank(local, candidates, vector_query, conditions, redactor, warnings) if local else ([], {})
-        hits, filtered = self._hits(order, products, candidates, scores, similarities, reasons, project_map, login, body.limit)
         return SearchResult(search_id=0, mode="semantic", products=hits, projects=projects,
-            conditions=SearchConditions.model_validate(conditions.model_dump()),
-            warnings=warnings, degraded=bool(warnings), exact=exact, permission_filtered=denied or filtered, index_generation=generation,
-            candidate_codes=[products[pid].product_code for pid in shortlist], keyword_candidates=len(keyword_ids),
+            conditions=SearchConditions.model_validate(plan.summary().model_dump()), groups=plan.groups,
+            verification_status=review.status, verification_counts=dict(review.counts),
+            verification_candidate_codes=codes(verified_ids) if body.include_candidates else None,
+            warnings=warnings, degraded=bool(warnings), exact=exact, permission_filtered=denied or denied_projects or filtered,
+            index_generation=generation,
+            candidate_codes=codes(pool.shortlist), keyword_candidates=len(pool.keywords),
             project_candidate_codes=project_codes if project_codes is not None else [row.project_code for row in projects],
-            vector_candidates=len(vector_ids),
-            keyword_candidate_codes=[products[pid].product_code for pid in keyword_ids] if body.include_candidates else None,
-            vector_candidate_codes=[products[pid].product_code for pid in vector_ids] if body.include_candidates else None,
+            vector_candidates=len(pool.vectors),
+            keyword_candidate_codes=codes(pool.keywords) if body.include_candidates else None,
+            vector_candidate_codes=codes(pool.vectors) if body.include_candidates else None,
             field_labels=FIXED_FIELDS, usage=usage, elapsed_ms=0), redactor
 
     def click(self, body: ClickRequest, login: LoginContext, host: str) -> None:

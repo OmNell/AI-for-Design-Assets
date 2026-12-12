@@ -67,7 +67,8 @@ def test_final_destination_too_long_stays_editable_and_can_be_shortened(settings
         assert c.app.state.jobs.wait_idle(8) and progress(flow)["status"] == "已入库"
 
 
-def test_occupied_target_can_still_be_rejected(settings, tmp_path):
+@pytest.mark.parametrize("occupied", ["p001_另一个企业_重复编号", "p001-另一个企业-重复编号"])
+def test_occupied_target_can_still_be_rejected(settings, tmp_path, occupied):
     with TestClient(app_for(settings, tmp_path)) as c:
         flow = Flow(c)
         final_review(flow)
@@ -77,7 +78,7 @@ def test_occupied_target_can_still_be_rejected(settings, tmp_path):
         root.write_bytes(b"test")
         assert flow.audit("final", "pass", ALL).json()["code"] == "ingest_destination_conflict"
         root.unlink()
-        (root / "p001_另一个企业_重复编号").mkdir(parents=True)
+        (root / occupied).mkdir(parents=True)
         assert flow.audit("final", "pass", ALL).json()["code"] == "ingest_destination_conflict"
         assert flow.audit("final", "reject", {"comment": "请核对重复编号"}).status_code == 200
 

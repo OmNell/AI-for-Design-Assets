@@ -115,7 +115,8 @@ def logs(filters: Annotated[OperationLogFilter, Query()], request: Request, acto
 @router.get("/admin/oplog/export")
 def export_logs(filters: Annotated[OperationLogFilter, Query()], request: Request, actor: User = Depends(admin)) -> Response:
     feature_access(request, "ops.oplog_export")
-    return Response(request.app.state.maintenance.logs(actor, filters, export=True), media_type="text/csv; charset=utf-8",
+    data = request.app.state.maintenance.logs(actor, filters, export_host=client_host(request))
+    return Response(data, media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="operations.csv"', "Cache-Control": "no-store"})
 
 
@@ -127,7 +128,8 @@ def search_logs(filters: Annotated[LogFilter, Query()], request: Request, actor:
 @router.get("/admin/search-logs/export")
 def export_search_logs(filters: Annotated[LogFilter, Query()], request: Request, actor: User = Depends(admin)) -> Response:
     feature_access(request, "ops.searchlog_export")
-    return Response(request.app.state.maintenance.searches(actor, filters, export=True), media_type="text/csv; charset=utf-8",
+    data = request.app.state.maintenance.searches(actor, filters, export_host=client_host(request))
+    return Response(data, media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="unclicked-searches.csv"', "Cache-Control": "no-store"})
 
 

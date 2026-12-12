@@ -21,7 +21,6 @@ import { PreDescriptionPage } from '../pages/PreDescriptionPage'
 import { ReviewPage } from '../pages/ReviewPage'
 import { AuditPage } from '../pages/AuditPage'
 import { QueuePage } from '../pages/QueuePage'
-import { CompanyMapPage } from '../pages/CompanyMapPage'
 import { SearchPage } from '../pages/SearchPage'
 import { ProjectsPage } from '../pages/ProjectsPage'
 import { useRemixAvailable } from '../components/remix/RemixEntry'
@@ -35,6 +34,7 @@ import { safeLoginReturn, canAccess, navigation, type NavigationItem } from './n
 
 
 const UsageDashboardPage = lazy(() => import('../pages/UsageDashboardPage').then(module => ({ default: module.UsageDashboardPage })))
+const CompanyMapPage = lazy(() => import('../pages/CompanyMapPage').then(module => ({ default: module.CompanyMapPage })))
 const RemixPage = lazy(() => import('../pages/RemixPage').then(m => ({ default: m.RemixPage })))
 const FeatureFlagsPage = lazy(() => import('../pages/FeatureFlagsPage').then(module => ({ default: module.FeatureFlagsPage })))
 const NasSettingsPage = lazy(() => import('../pages/NasSettingsPage').then(module => ({ default: module.NasSettingsPage })))
@@ -89,11 +89,15 @@ function AuthBootstrap() {
   }, [])
   if (!initialized) return <p className="p-12 text-slate-600" role="status">正在确认登录状态…</p>
   return <Routes><Route path="/login" element={<LoginPage />} />
+    <Route path="/admin/company-map" element={<Navigate to="/company-map" replace />} />
     <Route element={<Guard />}><Route element={<Shell />}>
       <Route index element={<HomePage />} />
       <Route path="/todos" element={<TodosPage />} />
       <Route path="/usage" element={<FeaturePage feature="ops.usage_dashboard"><Suspense fallback={<p role="status">正在读取使用看板…</p>}><UsageDashboardPage /></Suspense></FeaturePage>} />
-      {navigation.filter(item => !['/', '/todos', '/remix', '/usage'].includes(item.path)).map(item => <Route key={item.path} path={item.path} element={<RoleGuard item={item}>
+      <Route path="/company-map" element={<FeaturePage feature="workbench.business_access">
+        <Suspense fallback={<p role="status">正在读取企业对照表…</p>}><CompanyMapPage /></Suspense>
+      </FeaturePage>} />
+      {navigation.filter(item => !['/', '/todos', '/remix', '/usage', '/company-map'].includes(item.path)).map(item => <Route key={item.path} path={item.path} element={<RoleGuard item={item}>
         {item.path === '/search' ? <SearchPage /> : item.path === '/projects' ? <AssetsPage /> : item.path === '/admin/roles' ? <RolesPage /> : item.path === '/upload' ? <UploadPage /> : item.path === '/admin/nas-settings' ? <Suspense fallback={<p role="status">正在加载 NAS 存储设置…</p>}><NasSettingsPage /></Suspense> : item.path === '/settings' ? <AiSettingsPage /> : item.path === '/first-review' ? <QueuePage stage="first" /> : item.path === '/final-review' ? <QueuePage stage="final" /> : <PlaceholderPage title={item.label} />}
       </RoleGuard>} />)}
       <Route path="/admin/feature-flags" element={<FeatureGuard />} />
@@ -115,7 +119,6 @@ function AuthBootstrap() {
       <Route path="/batches/:id/pre-descriptions" element={<PreDescriptionPage />} />
       <Route path="/batches/:id/review" element={<ReviewPage />} />
       <Route path="/review/:id" element={<AuditPage />} />
-      <Route path="/admin/company-map" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><CompanyMapPage /></RoleGuard>} />
       <Route path="/components" element={<DevComponents />} /><Route path="*" element={<PlaceholderPage title="页面不存在" />} />
     </Route></Route></Routes>
 }

@@ -1,7 +1,7 @@
 import { NavLink } from 'react-router'
 import { useAuthStore } from '../stores/auth'
 
-const items = [['/admin/maintenance', '运营管理'], ['/admin/recovery', '资产恢复与索引管理'], ['/admin/roles', '角色管理'], ['/admin/nas-settings', 'NAS 存储设置'], ['/admin/tag-fields', '标签字段'], ['/admin/company-map', '对照表']]
+const items = [['/admin/maintenance', '运营管理'], ['/admin/recovery', '资产恢复与索引管理'], ['/admin/roles', '角色管理'], ['/admin/nas-settings', 'NAS 存储设置'], ['/admin/tag-fields', '标签字段']]
 
 export function AdminLinks() {
   const canManage = useAuthStore(state => state.user?.can_manage_features)

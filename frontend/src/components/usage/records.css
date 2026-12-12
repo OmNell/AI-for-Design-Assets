@@ -1,0 +1,130 @@
+.usage-board { grid-template-columns: minmax(0, 1fr); }
+#usage-title { scroll-margin-top: 1.5rem; }
+.usage-sections {
+  @apply flex items-stretch gap-6 border-b border-slate-200;
+}
+.usage-sections button {
+  @apply inline-flex items-center justify-center gap-2 border-b-2 border-transparent px-1 pb-3 pt-1 font-medium text-slate-600 hover:text-blue-700;
+}
+.usage-sections button[aria-pressed=true] { @apply border-blue-600 font-semibold text-blue-700; }
+.record-recent { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: .9rem; }
+.record-recent section { @apply p-5; }
+.record-recent .usage-panel-head { margin-bottom: .55rem; }
+.record-recent .ui-link { @apply inline-flex items-center text-xs; }
+.record-recent li { @apply grid items-center gap-4 border-t border-slate-100 py-2.5 last:pb-0; grid-template-columns: auto minmax(0,1fr) auto; }
+.record-recent time { @apply text-xs text-slate-500; }
+.record-recent p { @apply py-4 text-center text-sm text-slate-500; }
+.record-recent b, .record-recent small { @apply block truncate text-sm font-medium; }
+.record-recent small { @apply mt-0.5 text-xs font-normal text-slate-500; }
+.record-period, .record-period label, .record-controls, .record-people, .event-summary {
+  @apply flex min-w-0 flex-wrap items-center gap-3;
+}
+.record-period { @apply gap-x-3 text-xs text-slate-500; }
+.record-period .field { color-scheme: light; }
+.record-period label { @apply ml-auto gap-2; }
+.record-period .field { @apply w-auto py-1.5 text-xs; }
+.record-panel { @apply min-w-0; }
+.record-controls { @apply gap-2.5 border-b border-slate-200 p-4; }
+.record-controls .field { @apply w-auto py-2 text-[.82rem]; }
+.record-keyword { @apply relative min-w-0 max-w-sm; flex: 1 1 16rem; }
+.record-keyword .field { @apply w-full pl-9; }
+.record-keyword svg { @apply pointer-events-none absolute left-3 top-2.5 text-slate-400; }
+.record-person, .event-high-toggle {
+  @apply inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-[.82rem] text-slate-600;
+}
+.record-person { @apply border-blue-200 bg-blue-50 text-blue-800; }
+.event-high-toggle[aria-pressed=true] { @apply border-amber-300 bg-amber-50 text-amber-900; }
+.record-figures { @apply grid grid-cols-4 gap-y-4 py-5; }
+.record-figures > div { @apply border-r border-slate-200 px-5 last:border-r-0; }
+.record-figures dt { @apply flex items-center gap-2 text-[.8rem] text-slate-600; }
+.record-figures dt svg { color: #5772aa; }
+.record-figures dd { @apply mt-1.5 text-2xl font-semibold leading-tight tracking-tight text-slate-900; }
+.record-note { @apply mx-4 mb-4 rounded-lg bg-amber-50 px-3 py-2 text-xs leading-5 text-amber-900; }
+.record-people { @apply gap-2 border-t border-slate-100 px-5 py-3 text-xs text-slate-500; }
+.record-people button { @apply rounded-full border border-slate-200 px-3 py-1.5 text-slate-700 hover:border-blue-300 hover:text-blue-700; }
+.record-people b { @apply ml-1 font-medium text-blue-700; }
+.record-people select { @apply w-auto py-1.5 text-xs; }
+.record-table { @apply w-full border-collapse text-left text-[.825rem] text-slate-700; table-layout: fixed; }
+.record-table th { @apply border-y border-slate-200 bg-slate-50 py-3 text-xs font-medium text-slate-500; }
+.record-table td { @apply border-b border-slate-100 py-3.5 align-middle; }
+.record-table tr:hover td { @apply bg-blue-50/40; }
+.record-table :is(th, td) { @apply px-2 first:pl-5 last:pr-5; }
+.record-table :is(th, td):last-child { width: 4rem; text-align: right; }
+.record-table b, .record-detail b { @apply block font-medium text-slate-900; }
+.record-table small, .record-detail small { @apply mt-1 block text-xs font-normal text-slate-500; }
+.record-table time b { @apply text-slate-700; }
+.record-table:not(.member-table) th:first-child { width: 7rem; }
+.record-table:not(.member-table) th:nth-child(2) { width: 17%; }
+.record-table.upload-table th:nth-child(2):nth-last-child(4) { width: 32%; }
+.member-table th:first-child { width: 22%; }
+.member-table th:nth-child(3) { width: 19%; }
+.upload-table th:nth-last-child(4) { width: 27%; }
+.event-table th:nth-child(3) { width: 23%; }
+.event-table th:nth-child(5) { width: 6.2rem; }
+.usage-actor, .usage-file, .event-action { @apply flex min-w-0 items-center gap-2.5; }
+.usage-actor > span, .usage-file > i, .event-action > i {
+  @apply grid size-8 shrink-0 place-items-center rounded-lg bg-blue-50 text-sm font-medium text-blue-700;
+}
+.usage-actor > span { @apply rounded-full bg-indigo-50 text-indigo-700; }
+.usage-file > i.image { @apply bg-teal-50 text-teal-700; }
+.usage-file > div, .event-action > div, .usage-actor > div { @apply min-w-0; }
+.record-table .usage-file b, .event-desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.member-bar { @apply inline-flex w-full max-w-[9.5rem] flex-wrap items-center gap-y-1.5 text-left font-medium text-blue-700 hover:underline; }
+.member-bar > span { @apply h-1 w-full overflow-hidden rounded-full bg-blue-50; }
+.member-bar i { @apply block h-full rounded-full bg-blue-500; }
+.event-summary { @apply gap-x-6 gap-y-2 px-5 py-4 text-sm text-slate-600; }
+.event-summary span { @apply inline-flex items-center gap-1; }
+.event-summary small { @apply ml-auto text-xs text-slate-500; }
+.event-action i.high { @apply bg-amber-50 text-amber-700; }
+.event-action em, .record-recent em, .event-priority { @apply font-medium not-italic text-amber-800; }
+.event-failed { @apply text-rose-700; }
+.event-result { @apply inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2 py-1 text-xs font-medium; }
+.event-result i { @apply size-1.5 rounded-full bg-current; }
+.event-result.is-success { @apply bg-emerald-50 text-emerald-700; }
+.event-result.is-failed { @apply bg-rose-50 text-rose-700; }
+.event-result.is-pending { @apply bg-slate-100 text-slate-700; }
+.record-detail { @apply grid min-w-0 gap-4; }
+.record-detail > p { @apply rounded-lg bg-slate-50 p-3 leading-relaxed text-slate-700; }
+.event-detail-title { @apply flex flex-wrap items-center justify-between gap-2; }
+.record-facts > div { @apply grid gap-3 border-t border-slate-100 py-2.5; grid-template-columns: 6rem minmax(0, 1fr); }
+.record-facts dt { @apply text-slate-500; }
+.record-facts dd { @apply min-w-0 text-slate-800; }
+@container (max-width: 900px) {
+  .record-table .usage-actor > span, .record-table .event-action > i { display: none; }
+  .event-summary small { margin-left: 0; }
+}
+@container (max-width: 760px) {
+  .record-recent { grid-template-columns: minmax(0, 1fr); }
+  .record-period label { margin-left: 0; }
+  .record-period .usage-toggle { margin-right: auto; }
+  .record-keyword { flex-basis: 100%; max-width: none; }
+  .record-figures { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  .record-figures > div:nth-child(even) { border: 0; }
+  .record-figures dd { font-size: 1.25rem; }
+  .record-table, .record-table tbody { display: block; }
+  .record-panel { position: relative; }
+  .record-table thead { @apply sr-only; }
+  .record-table tr { @apply grid grid-cols-2 gap-x-3 gap-y-4 border-t border-slate-200 p-4; }
+  .record-table tr td, .record-table tr td:first-child, .record-table tr td:last-child { width: auto; text-align: left; border: 0; padding: 0; min-width: 0; }
+  .record-table td::before { content: attr(data-label); @apply mb-1 block text-xs text-slate-500; }
+  .record-table tr:hover td { background: none; }
+  .record-table:not(.member-table) td:nth-last-child(4), .record-table:not(.member-table) td:nth-last-child(3) { grid-column: 1/-1; }
+  .record-table tr td:last-child { align-self: end; text-align: right; }
+  .member-table td:last-child { grid-column: 2; }
+  .record-table tr td:last-child button { @apply rounded-lg border border-blue-100 px-4 py-1; }
+  .record-table .usage-actor > span, .record-table .event-action > i { display: grid; }
+}
+@container (max-width: 540px) {
+  .usage-sections { justify-content: space-between; gap: .25rem; }
+  .usage-sections button { @apply flex-col gap-1 px-0 text-xs; }
+  .record-figures > div { @apply px-3; }
+  .record-figures dt { @apply gap-1 text-xs; }
+  .record-recent li { @apply gap-x-2 gap-y-1; grid-template-columns: minmax(0,1fr) auto; }
+  .record-recent time { grid-column: 1/-1; }
+  .record-controls { @apply p-3; }
+  .event-summary { @apply gap-x-3 px-3 text-xs; }
+  .record-period { @apply gap-x-2; }
+  .record-period .field { @apply px-1; }
+  .record-period .usage-toggle { width: 100%; }
+  .record-period button { flex: 1; }
+}

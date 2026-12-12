@@ -107,7 +107,10 @@ def availability(request: Request, response: Response) -> dict[str, str]:
     auth.context(request.cookies.get(COOKIE_NAME), client_host(request), require_nas=False)
     response.headers["Cache-Control"] = "no-store"
     with auth.database.session() as session:
-        return auth.features.unavailable(session)
+        blocked = auth.features.unavailable(session)
+        if auth.config.recovery.read_only:
+            blocked["ops.company_map_edit"] = "recovery_read_only"
+        return blocked
 
 
 @router.get("/admin/feature-flags", response_model=FeatureSettings)

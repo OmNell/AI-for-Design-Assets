@@ -11,7 +11,7 @@ import { checkSupplement, createSupplement, getOperationOptions } from '../api/o
 import { canReadPicker, readDrop, readInput, readPicker, type DirectorySelection } from '../lib/dirReader'
 import { ApiError } from '../api/client'
 import { useAuthStore } from '../stores/auth'
-import { isIgnored, manifest, preflight, type Issue } from '../lib/preflight'
+import { isIgnored, manifest, preflight, projectFolderPattern, type Issue } from '../lib/preflight'
 import { resumePrefixes, Uploader } from '../lib/uploader'
 
 // 只在当前标签页保留最近一次完整传输的实测速率。
@@ -71,13 +71,15 @@ export function UploadPage() {
   const projectId = directProject ?? turnedIntoSupplement ?? (batch?.kind === 'supplement' ? batch.project_id : null)
   const newProject = !projectId && !resumeId && !batch
   const showCompany = newProject && checked?.company_id !== undefined && checked.code_status !== 'exists'
-  const companyId = chosenCompany === undefined ? checked?.company_id ?? undefined : chosenCompany
+  const requestedCompany = chosenCompany === undefined ? checked?.company_id ?? undefined : chosenCompany
   const catalog = useQuery({ queryKey: ['catalog-tree'], queryFn: getCatalogTree, enabled: showCompany, retry: false })
-  const catalogRoot = catalog.data?.find(item => item.won === won)
-  const industry = catalogRoot?.industries.find(item => item.companies.some(company => company.id === companyId))
-  const company = industry?.companies.find(item => item.id === companyId)
-  const placement = chosenCompany === undefined ? (won ? checked?.won_path : checked?.lost_path)
-    : catalogRoot && industry && company ? [catalogRoot.folder, industry.folder, company.folder].join('/') : null
+  const catalogRoot = showCompany ? catalog.data?.find(item => item.won === won) : undefined
+  const industry = catalogRoot?.industries.find(item => item.companies.some(company => company.id === requestedCompany))
+  const company = industry?.companies.find(item => item.id === requestedCompany)
+  // 目录刷新后若企业已被移除，不能再向服务器提交旧的归属 ID。
+  const companyId = catalogRoot && requestedCompany && !company ? null : requestedCompany
+  const placement = catalogRoot && industry && company ? [catalogRoot.folder, industry.folder, company.folder].join('/')
+    : chosenCompany === undefined && !catalogRoot ? (won ? checked?.won_path : checked?.lost_path) : null
   const replaceQuery = replaceTarget ? `?replace=${replaceTarget}` : ''
   const apply = (value: Batch) => { liveBatch.current = value; setBatch(value) }
   useEffect(() => {
@@ -309,7 +311,9 @@ export function UploadPage() {
       {batch && <div className="mt-4 space-y-2 border-t border-slate-200 pt-4"><p className="break-all text-xs text-slate-500">{batch.batch_no}</p><Badge tone="info">{batch.queued ? '排队中' : batch.status}</Badge></div>}
     </Panel>
     <div className="min-w-0 space-y-4"><Panel><h1 className="text-2xl font-semibold">{resumeId ? '继续上传' : replaceTarget ? '上传替换主图' : projectId ? '补充已入库项目' : '上传新项目'}</h1>
-    <p className="mt-3 text-sm text-slate-500">{projectId ? '请使用目标项目编号命名补充文件夹，只放本次要补充或替换的文件。' : '项目文件夹按「编号_企业或分部名称_项目名」命名。中间一段可填写子项目的实际名称。'}</p>
+    {choose && <p className="mt-3 text-sm text-slate-500">{resumeId || batch ? '请选择上次上传的原文件夹，无需改名。'
+      : projectId ? `补充文件夹按「${projectFolderPattern}」命名，沿用目标项目编号，只放本次要补充或替换的文件。`
+      : `最外层文件夹按「${projectFolderPattern}」命名，例如 P2026-0012-青禾食品-中秋礼盒。企业名称也可填写分部或子项目的实际名称。`}</p>}
     {error && !confirm && <p role="alert" className="mt-5 text-red-800">{error}</p>}
     {batch && <p className="mt-4 text-sm text-emerald-800">{batch.batch_no} · {batch.folder_name} · {batch.queued ? '排队中' : batch.status}</p>}
     {!batch && !projectId && <fieldset className="mt-6 flex flex-wrap gap-x-7 gap-y-2"><legend className="mb-3 text-sm">是否中标（必选）</legend>{[true, false].map(value => <label key={String(value)} className="text-sm"><input type="radio" name="won" checked={won === value} onChange={() => setWon(value)} className="mr-2" />{value ? '已中标' : '未中标'}</label>)}</fieldset>}
@@ -335,7 +339,17 @@ export function UploadPage() {
     {selection && !selection.preservesEmptyDirectories && <p role="alert" className="mt-4 text-amber-800">该浏览器的普通文件夹选择无法列出空目录。包含空文件夹时，请改用拖入方式，或使用 Chrome / Edge 目录选择。</p>}
     {selection && needsYear && !historicalPaused && <label className="mt-5 block text-sm">实际所属年份（必填）<input type="number" min={1} max={9999} required className="field ml-4 max-w-32" value={year} onChange={event => setYear(event.target.value)} /></label>}
   </Panel>
-  {selection && <Panel><h2 className="text-xl font-semibold">预检结果</h2><div className="mt-4 grid grid-cols-1 gap-4 2xl:grid-cols-2">
+  {selection && <Panel><h2 className="text-xl font-semibold">预检结果</h2>
+  {newProject && checked?.project_code && <div className="mt-4 rounded-xl bg-blue-50 px-4 py-3 text-sm">
+    <dl className="grid gap-3 sm:grid-cols-3">
+      <div><dt className="text-xs text-slate-600">立项编号</dt><dd className="break-all font-medium">{needsYear ? 'H（系统发号）' : checked.project_code}</dd></div>
+      <div><dt className="text-xs text-slate-600">企业或分部名称</dt><dd className="break-all font-medium">{checked.company_name}</dd></div>
+      <div><dt className="text-xs text-slate-600">项目名称</dt><dd className="break-all font-medium">{checked.project_name}</dd></div>
+    </dl>
+    {selection.folder_name.includes('_') && checked.code_status !== 'exists' && !blocked &&
+      <p className="mt-2 text-xs text-blue-800">新项目入库时会将两处下划线改为短横线（-），本地文件夹名称不变。</p>}
+  </div>}
+  <div className="mt-4 grid grid-cols-1 gap-4 2xl:grid-cols-2">
     <div className="max-h-96 overflow-auto rounded-xl bg-slate-50 p-4 font-mono text-xs"><p className={`mb-3 font-semibold ${blocked ? 'text-red-800' : warnings.length ? 'text-amber-700' : 'text-slate-600'}`}>{selection.folder_name}</p>{selection.entries.map(entry => {
       const matching = issues.filter(issue => issue.path === entry.rel_path || entry.rel_path.startsWith(issue.path + '/') || entry.is_dir && issue.path.startsWith(entry.rel_path + '/'))
       const color = matching.some(i => i.level === 'block') ? 'text-red-800' : matching.some(i => i.level === 'warn') ? 'text-amber-700' : matching.some(i => i.level === 'ignore') ? 'text-slate-400' : 'text-slate-600'
@@ -345,7 +359,6 @@ export function UploadPage() {
   </div>
   {showCompany && <section className="mt-5 space-y-3 rounded-xl border border-slate-200 p-4">
     <h3 className="font-semibold">项目归属</h3>
-    <p className="break-words text-sm">文件夹中的名称：{checked.company_name}</p>
     <p className="text-sm text-slate-600">{companyId
       ? chosenCompany === undefined ? '已按企业标准名或已登记的别名匹配，可调整归属。' : '已选择归属企业。'
       : '可为这个分部或子项目选择归属企业，也可先上传，由终审核定。'}</p>
@@ -353,6 +366,7 @@ export function UploadPage() {
       catalog.isError ? <div className="flex flex-wrap items-center gap-2 text-sm"><span role="alert">{catalog.error.message}</span>
         <Button primary={false} onClick={() => void catalog.refetch()}>重新读取企业目录</Button></div> :
         <CompanySelect key={selection.folder_name} industries={catalogRoot?.industries ?? []} rawName={checked.company_name}
+          refreshing={catalog.isFetching} onRefresh={() => void catalog.refetch()}
           companyId={companyId ?? null} onChange={setChosenCompany} emptyLabel="暂不指定，交由终审核定" />}
   </section>}
   <div className="mt-6 space-y-3">{warnings.map(code => <label key={code} className="block text-sm"><input type="checkbox" checked={acks.includes(code)} onChange={event => setAcks(event.target.checked ? [...acks, code] : acks.filter(v => v !== code))} className="mr-2" />我已知晓：{issues.find(issue => issue.rule_code === code)?.message}</label>)}</div>

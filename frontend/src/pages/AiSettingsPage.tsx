@@ -7,6 +7,10 @@ import { Link } from 'react-router'
 import { getAiAlerts, getAiSettings, saveAiSettings, testAiModels, type AiSettings, type AiSettingsInput, type ModelTest } from '../api/ai'
 import { VectorIndexPanel } from '../components/VectorIndexPanel'
 
+const modelLabels: Record<string, string> = {
+  vision: '识图模型', text: '文本模型', embed: '向量模型',
+  search_query: '查询理解', search_verify: '商品核验', search_review: '分歧复核', search_rerank: '专用排序',
+}
 const editable = (value: AiSettings): AiSettingsInput => ({ base_url: value.base_url, model_vision: value.model_vision, model_text: value.model_text, model_embed: value.model_embed, concurrency: value.concurrency, timeout_s: value.timeout_s, retries: value.retries, stall_alert_min: value.stall_alert_min, api_key: '' })
 
 function SettingsForm({ initial }: { initial: AiSettings }) {
@@ -60,7 +64,7 @@ function SettingsForm({ initial }: { initial: AiSettings }) {
     </div>
     {message && <p role="status" className="text-sm text-emerald-800">{message}</p>}
     {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
-    {!!results.length && <ul className="space-y-3 text-sm">{results.map(result => <li key={result.kind} className="rounded-xl bg-slate-50 p-4"><p className={result.success ? 'text-emerald-800' : 'text-red-800'}>{{ vision: '识图模型', text: '文本模型', embed: '向量模型' }[result.kind] ?? result.kind} · {result.model || '未配置模型'} · {result.success ? '连接成功' : '测试未通过'}</p>{result.error && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-red-800">{result.error}</p>}</li>)}</ul>}
+    {!!results.length && <ul className="space-y-3 text-sm">{results.map(result => <li key={result.kind} className="rounded-xl bg-slate-50 p-4"><p className={result.success ? 'text-emerald-800' : 'text-red-800'}>{modelLabels[result.kind] ?? result.kind} · {result.model || '未配置模型'} · {result.success ? '连接成功' : '测试未通过'}</p>{result.error && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-red-800">{result.error}</p>}</li>)}</ul>}
   </form>
 }
 

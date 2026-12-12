@@ -28,7 +28,7 @@ from .prompts import build_prompt
 logger = logging.getLogger("nas_workbench")
 
 _TEST_TOKENS = 256
-_SEARCH_TOKENS = {"query": 2048, "rank": 3072}
+_SEARCH_TOKENS = {"query": 2048, "rank": 3072, "review": 3072}
 _OMNI_TEXT_MODEL = "qwen3.8-omni-flash"
 _PROVIDER_ERRORS = {
     "AccessDenied": "账号无调用权限",
@@ -46,15 +46,19 @@ _PROVIDER_ERRORS = {
 
 
 _search_usage: ContextVar[list[dict[str, object]] | None] = ContextVar("search_usage", default=None)
+_search_deadline: ContextVar[float | None] = ContextVar("search_deadline", default=None)
 
 
 @contextmanager
-def collect_search_usage() -> Iterator[list[dict[str, object]]]:
+def collect_search_usage(timeout_s: float = 12) -> Iterator[list[dict[str, object]]]:
+    """一次检索共用墙钟预算，包含排队、向量、可选排序、核验及其间的本地处理。"""
     calls: list[dict[str, object]] = []
     token = _search_usage.set(calls)
+    deadline_token = _search_deadline.set(time.monotonic() + timeout_s)
     try:
         yield calls
     finally:
+        _search_deadline.reset(deadline_token)
         _search_usage.reset(token)
 
 
@@ -143,6 +147,17 @@ def _direct_answer_budget(model: str, tokens: int) -> dict[str, object]:
     options = _text_budget(model, tokens)
     if model.strip().casefold() == _OMNI_TEXT_MODEL:
         options["reasoning_effort"] = "none"
+    return options
+
+
+def _search_text_options(model: str, tokens: int) -> dict[str, object]:
+    """只对已知支持非思考模式和 JSON Object 的百炼型号加参数，其他兼容接口仍按原协议。"""
+    options = _direct_answer_budget(model, tokens)
+    if model.strip().casefold() in {
+        "qwen3.5-plus", "qwen3.5-flash", "qwen3.6-plus", "qwen3.6-flash",
+        "qwen3.7-plus", "qwen3.7-flash", "qwen3.7-max", "qwen3.8-flash", "qwen3.8-max", "qwen4-max",
+    }:
+        options.update(enable_thinking=False, response_format={"type": "json_object"})
     return options
 
 
@@ -247,6 +262,22 @@ def _embedding(body: dict[str, object]) -> list[float]:
     return vector
 
 
+def _rerank_order(body: dict[str, object], model: str, count: int) -> list[int]:
+    """只接收当前文档的完整排列。百炼从 0 编号，商品核验从 1 编号。"""
+    rows = body.get("results")
+    if body.get("model", model) != model or not isinstance(rows, list) or len(rows) != count:
+        raise _AttemptError("排序模型或返回数量与请求不一致", usage=_usage(body))
+    order: list[int] = []
+    for row in rows:
+        index = row.get("index") if isinstance(row, dict) else None
+        score = row.get("relevance_score") if isinstance(row, dict) else None
+        if (type(index) is not int or not 0 <= index < count or index + 1 in order
+                or type(score) not in (int, float) or not 0 <= score <= 1):
+            raise _AttemptError("排序模型返回无效的文档序号或得分", usage=_usage(body))
+        order.append(index + 1)
+    return order
+
+
 class AiClient:
     def __init__(self, config: AiConfig, database: Database, cipher: SecretCipher,
                  transport: httpx.BaseTransport | None = None, retry_delay_seconds: float = 0.1) -> None:
@@ -255,7 +286,7 @@ class AiClient:
         self.cipher = cipher
         self.retry_delay_seconds = retry_delay_seconds
         self.http = httpx.Client(timeout=config.timeout_s, transport=transport, follow_redirects=False, trust_env=False)
-        self._remix_transport = transport
+        self._bounded_transport = transport
         self._secret = ""
         _LIMITER.configure(config.concurrency)
 
@@ -282,9 +313,16 @@ class AiClient:
     def _connection(self, endpoint: str, model: str) -> tuple[str, dict[str, str]]:
         if not model.strip():
             raise _AttemptError("模型名尚未配置")
-        key = self._key()
+        is_rerank = endpoint == "/reranks"
+        search = self.config.search
+        if is_rerank and search.rerank_credential == "environment":
+            key = search.rerank_env_secret()
+            if not key or not key.isascii() or not key.isprintable():
+                raise _AttemptError("尚未设置有效的排序服务凭据")
+        else:
+            key = self._key()
         try:
-            base = httpx.URL(self.config.base_url)
+            base = httpx.URL(search.rerank_base_url if is_rerank else self.config.base_url)
             if base.scheme != "https" or not base.host or base.username or base.password or base.query or base.fragment:
                 raise ValueError("接口地址格式不正确")
         except (ValueError, httpx.InvalidURL):
@@ -292,7 +330,11 @@ class AiClient:
         return str(base).rstrip("/") + endpoint, {"Authorization": f"Bearer {key}"}
 
     @contextmanager
-    def _request(self, endpoint: str, model: str, payload: dict[str, object]) -> Iterator[httpx.Response]:
+    def _request(self, endpoint: str, model: str, payload: dict[str, object],
+                 deadline: float | None = None) -> Iterator[httpx.Response]:
+        if deadline is not None:
+            yield asyncio.run(self._bounded_response(endpoint, model, payload, deadline, "检索"))
+            return
         url, headers = self._connection(endpoint, model)
         try:
             with self.http.stream("POST", url, json=payload, headers=headers) as response:
@@ -325,8 +367,9 @@ class AiClient:
         _check_model_error(body, diagnostics=diagnostics)
         return body
 
-    def _post(self, endpoint: str, model: str, payload: dict[str, object], *, diagnostics: bool = False) -> dict[str, object]:
-        with self._request(endpoint, model, payload) as response:
+    def _post(self, endpoint: str, model: str, payload: dict[str, object], *, diagnostics: bool = False,
+              deadline: float | None = None) -> dict[str, object]:
+        with self._request(endpoint, model, payload, deadline) as response:
             return self._response_json(response, diagnostics=diagnostics)
 
     @staticmethod
@@ -335,9 +378,10 @@ class AiClient:
             return {**payload, "stream": True, "modalities": ["text"], "stream_options": {"include_usage": True}}
         return payload
 
-    def _chat(self, model: str, payload: dict[str, object], *, diagnostics: bool = False) -> _Result:
+    def _chat(self, model: str, payload: dict[str, object], *, diagnostics: bool = False,
+              deadline: float | None = None) -> _Result:
         payload = self._chat_payload(model, payload)
-        with self._request("/chat/completions", model, payload) as response:
+        with self._request("/chat/completions", model, payload, deadline) as response:
             return self._chat_result(response, diagnostics=diagnostics, stream=bool(payload.get("stream")))
 
     def _chat_result(self, response: httpx.Response, *, diagnostics: bool, stream: bool) -> _Result:
@@ -374,6 +418,9 @@ class AiClient:
         prompt_tokens = count("prompt_tokens", "input_tokens")
         completion_tokens = count("completion_tokens", "output_tokens")
         total_tokens = count("total_tokens") or prompt_tokens + completion_tokens
+        if kind in ("search_rerank", "search_rerank_test", "embed") and not prompt_tokens and not completion_tokens:
+            # 百炼文本排序接口通常只返回 total_tokens，全部为输入。
+            prompt_tokens = total_tokens
         with self.database.session() as session:
             session.add(AiCall(model=model, kind=kind, batch_id=batch_id, batch_product_id=product_id,
                 duration_ms=milliseconds, prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
@@ -387,12 +434,16 @@ class AiClient:
                     logged_model, kind, milliseconds, prompt_tokens, completion_tokens, total_tokens, "成功" if success else "失败")
 
     def _run(self, model: str, kind: str, action: Callable[[], _Result], batch_id: int | None = None,
-             product_id: int | None = None, *, retries: int | None = None) -> str:
+             product_id: int | None = None, *, retries: int | None = None, deadline: float | None = None) -> str:
         budget = self.config.retries if retries is None else retries
+        if deadline is not None:
+            budget = 0
         for attempt in range(budget + 1):
             failure: _AttemptError | None = None
             outcome = _Result("", {})
-            with _LIMITER.slot():
+            with _LIMITER.slot(deadline):
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise AiCallError("检索模型调用预算已耗尽")
                 start = time.perf_counter()
                 try:
                     outcome = action()
@@ -409,18 +460,18 @@ class AiClient:
                 time.sleep(self.retry_delay_seconds * 2 ** attempt)
         raise AiCallError("AI调用失败")
 
-    async def _bounded_chat(self, model: str, payload: dict, deadline: float) -> _Result:
-        """单次二创请求有墙钟时限，包括分段响应、连接及流式输出。"""
-        url, headers = self._connection("/chat/completions", model)
-        if self._remix_transport is not None and not isinstance(self._remix_transport, httpx.AsyncBaseTransport):
-            raise _AttemptError("当前连接适配器不支持带时限的二创请求")
-        payload = self._chat_payload(model, payload)
+    async def _bounded_response(self, endpoint: str, model: str, payload: dict, deadline: float,
+                                purpose: str) -> httpx.Response:
+        """二创和检索使用墙钟时限，涵盖连接、分段响应及流式输出。"""
+        url, headers = self._connection(endpoint, model)
+        if self._bounded_transport is not None and not isinstance(self._bounded_transport, httpx.AsyncBaseTransport):
+            raise _AttemptError(f"当前连接适配器不支持带时限的{purpose}请求")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise _AttemptError("二创任务已超时")
+            raise _AttemptError(f"{purpose}任务已超时")
         try:
             async with asyncio.timeout(remaining), httpx.AsyncClient(
-                transport=self._remix_transport, timeout=min(self.config.timeout_s, remaining),
+                transport=self._bounded_transport, timeout=min(self.config.timeout_s, remaining),
                 follow_redirects=False, trust_env=False,
             ) as http:
                 async with http.stream("POST", url, headers=headers, json=payload) as response:
@@ -429,14 +480,20 @@ class AiClient:
                         if len(content) + len(chunk) > 2 * 1024 * 1024:
                             raise _AttemptError("模型响应过大")
                         content.extend(chunk)
-                    plain = httpx.Response(response.status_code, content=bytes(content), headers={
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                    return httpx.Response(response.status_code, content=bytes(content), headers={
                         "content-type": response.headers.get("content-type", "")
                     })
-                    return self._chat_result(plain, stream=bool(payload.get("stream")), diagnostics=False)
         except (TimeoutError, httpx.TimeoutException):
-            raise _AttemptError("二创模型请求超时", retryable=True) from None
+            raise _AttemptError(f"{purpose}模型请求超时", retryable=True) from None
         except httpx.HTTPError:
-            raise _AttemptError("二创模型连接失败", retryable=True) from None
+            raise _AttemptError(f"{purpose}模型连接失败", retryable=True) from None
+
+    async def _bounded_chat(self, model: str, payload: dict, deadline: float) -> _Result:
+        payload = self._chat_payload(model, payload)
+        response = await self._bounded_response("/chat/completions", model, payload, deadline, "二创")
+        return self._chat_result(response, stream=bool(payload.get("stream")), diagnostics=False)
 
     def remix_once(self, kind: str, instruction: str, data: dict, *, image: bytes | None,
                    deadline: float, before_request: Callable[[], None]) -> str:
@@ -479,43 +536,120 @@ class AiClient:
 
     def embed(self, text: str, batch_id: int | None) -> list[float]:
         model = self.config.model_embed.strip()
+        # 入库与建索引不在检索上下文中，继续使用原重试策略。
+        deadline = _search_deadline.get()
+        if deadline and any(call["kind"] == "embed" for call in _search_usage.get() or []):
+            if not self.group_vector_available:
+                raise AiCallError("补充查询向量未启用或预算不足")
+            deadline = self._search_limit(reserve_verification=True)
 
         def action() -> _Result:
-            body = self._post("/embeddings", model, {"model": model, "input": text})
+            body = self._post("/embeddings", model, {"model": model, "input": text}, deadline=deadline)
             vector = _embedding(body)
             if body.get("model") != model:
-                raise _AttemptError("向量响应的模型与配置不一致")
+                raise _AttemptError("向量响应的模型与配置不一致", usage=_usage(body))
             return _Result(json.dumps(vector), _usage(body))
 
-        return json.loads(self._run(model, "embed", action, batch_id))
+        return json.loads(self._run(model, "embed", action, batch_id, deadline=deadline))
+
+    def _search_limit(self, *, reserve_verification: bool = False) -> float:
+        timeout = self.config.search.timeout_s
+        deadline = _search_deadline.get() or (time.monotonic() + timeout)
+        # 可选排序不能占用最后核验所需的时间。
+        return deadline - min(4, timeout / 3) if reserve_verification else deadline
+
+    def _optional_search(self, kind: str, deadline: float) -> bool:
+        return (not isinstance(self, FakeAiClient) and deadline - time.monotonic() >= 0.5
+                and not any(row["kind"] == kind for row in _search_usage.get() or []))
+
+    @property
+    def group_vector_available(self) -> bool:
+        return (self.config.search.supplement_group_vector and not isinstance(self, FakeAiClient)
+                and self._search_limit(reserve_verification=True) - time.monotonic() >= 0.5
+                and sum(call["kind"] == "embed" for call in _search_usage.get() or []) == 1)
+
+    @property
+    def review_available(self) -> bool:
+        return bool(self.config.search.review_model) and self._optional_search("search_review", self._search_limit())
+
+    @property
+    def rerank_available(self) -> bool:
+        return self.config.search.rerank_enabled and self._optional_search(
+            "search_rerank", self._search_limit(reserve_verification=True))
+
+    def search_rerank(self, query: str, documents: list[str]) -> list[int]:
+        """输入是检索服务已授权、脱敏的短文本，输出只用于安排核验顺序。"""
+        if not self.rerank_available:
+            raise AiCallError("本次检索未启用专用排序或可用预算不足")
+        if (not isinstance(query, str) or not query.strip() or not isinstance(documents, list) or not 1 <= len(documents) <= 60
+                or any(not isinstance(item, str) or not item.strip() for item in documents)):
+            raise AiCallError("排序需要有效的查询和候选文本")
+        deadline = self._search_limit(reserve_verification=True)
+        model = self.config.search.rerank_model
+        action = lambda: self._rerank_result(query, documents, deadline=deadline)
+        return json.loads(self._run(model, "search_rerank", action, deadline=deadline))
+
+    def _rerank_result(self, query: str, documents: list[str], *, deadline: float, diagnostics: bool = False) -> _Result:
+        model = self.config.search.rerank_model
+        payload = {"model": model, "query": query, "documents": documents, "top_n": len(documents),
+                   "return_documents": False, "instruct": (
+                       "Rank design products by how well the product itself satisfies the requested object and "
+                       "its mandatory attributes. Distinguish it from accessories, packaging and printed motifs. "
+                       "Preferences break ties. A shared attribute alone is insufficient when a product is named.")}
+
+        body = self._post("/reranks", model, payload, deadline=deadline, diagnostics=diagnostics)
+        return _Result(json.dumps(_rerank_order(body, model, len(documents))), _usage(body))
 
     def search_chat(self, task: str, data: dict[str, object]) -> str:
-        path = {"query": "query_understanding.txt", "rank": "ranking.txt"}[task]
+        if task == "review" and not self.review_available:
+            raise AiCallError("本次检索未启用额外复核或可用预算不足")
+        deadline = self._search_limit()
+        path = "query_understanding.txt" if task == "query" else "ranking.txt"
         instruction = files("app").joinpath("prompts", path).read_text(encoding="utf-8")
-        model = self.config.model_text
-        payload = {"model": model, "temperature": 0, **_text_budget(model, _SEARCH_TOKENS[task]), "messages": [
+        model = {"query": self.config.search_query_model, "rank": self.config.search_verify_model,
+                 "review": self.config.search.review_model}[task]
+        payload = {"model": model, "temperature": 0, **_search_text_options(model, _SEARCH_TOKENS[task]), "messages": [
             {"role": "system", "content": instruction},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ]}
-        return self._run(model, "search_" + task, lambda: self._chat(model, payload))
+        return self._run(model, "search_" + task, lambda: self._chat(model, payload, deadline=deadline), deadline=deadline)
 
     def test_models(self) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
-        for kind, model in (("vision", self.config.model_vision), ("text", self.config.model_text), ("embed", self.config.model_embed)):
+        models = [("vision", self.config.model_vision), ("text", self.config.model_text), ("embed", self.config.model_embed)]
+        search = self.config.search
+        # 仅探测部署显式指定的额外模型，共用一个文本型号只测一次。
+        seen = {self.config.model_text}
+        for role, name in (("search_query", search.query_model), ("search_verify", search.verify_model),
+                           ("search_review", search.review_model)):
+            if name and name not in seen:
+                models.append((role, name))
+                seen.add(name)
+        if search.rerank_enabled:
+            models.append(("search_rerank", search.rerank_model))
+        for kind, model in models:
+            deadline = self._search_limit() if kind.startswith("search_") else None
             payload: dict[str, object] = {"model": model}
             if kind == "embed":
                 payload["input"] = "连接测试"
                 action = lambda model=model, payload=payload: self._embedding_test(model, payload)
+            elif kind == "search_rerank":
+                action = lambda: self._rerank_result("蓝色方块", ["白色圆形", "蓝色方块"], deadline=deadline,
+                                                     diagnostics=True)
             else:
                 content: object = "仅回复好"
                 if kind == "vision":
                     content = [{"type": "text", "text": "请用一句话回答图片的主色。"}, {"type": "image_url", "image_url": {
                         "url": "data:image/jpeg;base64," + base64.b64encode(_test_image()).decode("ascii")}}]
-                payload.update(_direct_answer_budget(model, _TEST_TOKENS))
+                if kind.startswith("search_"):
+                    content = '只回复 JSON 对象 {"ok":true}'
+                    payload.update(_search_text_options(model, _TEST_TOKENS))
+                else:
+                    payload.update(_direct_answer_budget(model, _TEST_TOKENS))
                 payload["messages"] = [{"role": "user", "content": content}]
-                action = lambda model=model, payload=payload: self._chat(model, payload, diagnostics=True)
+                action = lambda model=model, payload=payload: self._chat(model, payload, diagnostics=True, deadline=deadline)
             try:
-                self._run(model, f"{kind}_test", action, retries=0)
+                self._run(model, f"{kind}_test", action, retries=0, deadline=deadline)
                 rows.append({"kind": kind, "model": model, "success": True, "error": None})
             except AiCallError as error:
                 rows.append({"kind": kind, "model": model, "success": False, "error": error.message})
@@ -572,22 +706,37 @@ class FakeAiClient(AiClient):
             query = str(data["query"])
             if f"假{task}失败" in query or "fail" in model.lower():
                 raise _AttemptError("假文本模型调用失败", retryable=False)
-            if task == "rank":
-                candidates = data["candidates"]
-                answer = {"items": [{"index": row["index"], "reason": "匹配已确认的商品属性"} for row in candidates[:10]]}
+            from app.services.search.plan import Plan, build_plan
+            from app.services.search.evidence import direct_check
+            from app.schemas.search import SearchGroup
+            examples = {"festival": ["春节", "过年", "新年"], "audience": ["商务客户", "企业客户", "送领导"],
+                        "color": ["红色", "中国红", "红"], "material": ["陶瓷", "瓷器"],
+                        "style": ["极简", "简约"], "usage_scene": ["商务社交", "日常居家"]}
+            if task in ("rank", "review"):
+                groups = [SearchGroup.model_validate(g) for g in data["groups"]]
+                synonyms = {word: terms for terms in examples.values() for word in terms}
+                checks, order = [], []
+                for row in data["candidates"]:
+                    check = direct_check(row["index"], list(row["evidence"].values()), groups, synonyms)
+                    if check.decision == "pass":
+                        if len(order) == 10:
+                            continue
+                        order.append(check.index)
+                    if not data["compact"] or check.decision == "pass":
+                        checks.append(check.model_dump(exclude_defaults=True))
+                answer = {"checks": checks, "order": order}
             else:
                 # 假模型只供开发验收，正式字段值由人工填写并由真实模型解释。
                 fields = {}
                 remaining = query
-                for key, variants in {"festival": ["春节", "过年", "新年"], "audience": ["商务客户", "企业客户", "送领导"],
-                    "color": ["红色", "中国红", "红"], "material": ["陶瓷", "瓷器"],
-                    "style": ["极简", "简约"], "usage_scene": ["商务社交", "日常居家"]}.items():
+                for key, variants in examples.items():
                     if any(term in query for term in variants):
                         fields[key] = variants
                         for term in variants:
                             remaining = remaining.replace(term, " ")
-                answer = {"fields": fields, "required_fields": [],
-                          "keywords": [term for term in remaining.split() if len(term) >= 2][:12], "exclude": []}
+                plan, _ = build_plan(query, Plan(fields=fields,
+                    keywords=[term for term in remaining.split() if 2 <= len(term) <= 50][:12]), set())
+                answer = plan.model_dump()
             return _Result(json.dumps(answer, ensure_ascii=False), {"prompt_tokens": 8, "completion_tokens": 8})
 
         return self._run(model, "search_" + task, action)

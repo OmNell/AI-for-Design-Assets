@@ -6,12 +6,13 @@ from hashlib import sha256
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Batch, CompanyIndustryMap, Industry, User
+from app.db.models import Batch, CompanyIndustryMap, Industry, User, UserSession
 from app.errors import AppError
 from app.schemas.audit import CompanyItem, CompanyMap, CompanyMapUpdate, IndustryItem, TreeCompany, TreeIndustry, TreeRoot
-from app.services.auth.service import AuthService
+from app.services.auth.service import AuthService, LoginContext, is_expired
 from app.services.nas import NasPermissionDenied, safe_join
 from app.services.oplog import OplogService
+from app.services.project_folder import parse_folder
 
 WON_FOLDERS = {True: "01已中标项目", False: "02未中标项目"}
 # 位置仍可能变化的状态：对照表更新后重新计算这些批次的推荐位置。
@@ -29,8 +30,8 @@ def company_path(won: bool, row: CompanyIndustryMap) -> str:
 
 
 def folder_company(name: str) -> str:
-    parts = name.split("_")
-    return parts[1] if len(parts) == 3 else ""
+    parts = parse_folder(name)
+    return parts.company if parts else ""
 
 
 def batch_company(batch: Batch) -> str:
@@ -97,10 +98,12 @@ class CompanyMapService:
         self.auth = auth
 
     @staticmethod
-    def _admin(session: Session, actor: User) -> User:
-        user = session.get(User, actor.id)
-        if user is None or not user.enabled or "admin" not in user.roles:
-            raise AppError("forbidden", "只有管理员可以维护对照表", 403)
+    def _actor(session: Session, login: LoginContext) -> User:
+        user = session.get(User, login.user.id)
+        token = session.get(UserSession, login.session_id)
+        if (not user or not user.enabled or not token or token.user_id != user.id
+                or token.revoked_at is not None or is_expired(token.expires_at)):
+            raise AppError("session_expired", "登录已失效，请重新登录", 401)
         return user
 
     @staticmethod
@@ -115,10 +118,11 @@ class CompanyMapService:
         result.revision = sha256(result.model_dump_json(exclude={"revision"}).encode()).hexdigest()
         return result
 
-    def read(self, actor: User) -> CompanyMap:
+    def read(self, login: LoginContext) -> CompanyMap:
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN")
-            self._admin(session, actor)
+            self._actor(session, login)
+            self.auth.features.require(session, business=True)
             return self._read(session)
 
     @staticmethod
@@ -131,14 +135,20 @@ class CompanyMapService:
         for identity in ids:
             rows.pop(identity).retired = True
 
-    def save(self, actor: User, body: CompanyMapUpdate, host: str) -> CompanyMap:
+    def save(self, login: LoginContext, body: CompanyMapUpdate, host: str, *, legacy_admin: bool = False) -> CompanyMap:
         """仅处理明示的增改删；删除保留原编号和历史引用。"""
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            admin = self._admin(session, actor)
-            self.auth.features.require(session, "ops.company_map_edit")
+            actor = self._actor(session, login)
+            if legacy_admin and "admin" not in actor.roles:
+                raise AppError("forbidden", "当前账号没有此操作权限", 403)
+            self.auth.features.require(session, "ops.company_map_edit", business=True)
+            if self.auth.config.recovery.read_only:
+                raise AppError("recovery_read_only", "恢复只读期间无法修改企业对照表", 403)
             before = self._read(session)
-            if (body.revision or body.deleted_company_ids or body.deleted_industry_ids) and body.revision != before.revision:
+            # 仅旧管理接口保留未传版本的增改请求，删除始终校验版本。
+            unversioned = legacy_admin and not (body.revision or body.deleted_company_ids or body.deleted_industry_ids)
+            if not unversioned and body.revision != before.revision:
                 raise AppError("company_map_changed", "对照表已变化，请刷新后重新核对修改", 409)
             industries = {row.id: row for row in session.scalars(select(Industry).where(Industry.retired.is_(False)))}
             companies = {row.id: row for row in session.scalars(select(CompanyIndustryMap).where(CompanyIndustryMap.retired.is_(False)))}
@@ -223,7 +233,7 @@ class CompanyMapService:
             changes = {**after.model_dump(), "recommended_paths": refreshed}
             if body.deleted_company_ids or body.deleted_industry_ids:
                 changes.update(deleted_company_ids=body.deleted_company_ids, deleted_industry_ids=body.deleted_industry_ids)
-            OplogService(session).write(admin.id, ",".join(admin.roles), "修改企业行业对照表", "company_map", None,
+            OplogService(session).write(actor.id, ",".join(actor.roles), "修改企业行业对照表", "company_map", None,
                                        before.model_dump(), changes, "成功", host)
             return after
 

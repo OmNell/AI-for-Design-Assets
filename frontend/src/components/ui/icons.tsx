@@ -1,8 +1,18 @@
 const paths = {
+  shield: 'M12 3 4 6v5c0 5 4 8 8 10 4-2 8-5 8-10V6zM12 8v4m0 3v.2',
+  refresh: 'M20 10a8 8 0 0 0-14-4L3 9m0-5v5h5m-4 5a8 8 0 0 0 14 4l3-3m0 5v-5h-5',
+  chart: 'M4 4v16h16M8 16v-4m5 4V6m5 10V9',
+  flag: 'M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0',
+
   remix: 'm13 6 5 5M4 20l5-1L21 7a2 2 0 0 0-4-4L5 15z',
   brand: 'M4 10h16v10H4z M3 4h18v5H3z M9 14h6',
   home: 'm3 10 9-7 9 7v10h-6v-6H9v6H3z',
   folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  hierarchy: 'M9 3h6v5H9zM2 16h6v5H2zm14 0h6v5h-6zM12 8v4m-7 4v-4h14v4',
+  plus: 'M12 5v14M5 12h14',
+  trash: 'M3 6h18M9 6V3h6v3M5 6l1 13a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2l1-13M10 10v7m4-7v7',
+  building: 'M2 21h20M4 21V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v17m0-13h4v13M8 7h1m3 0h1m-5 4h1m3 0h1M9 21v-6h3v6',
+  pencil: 'M4 16 16 4a2.83 2.83 0 0 1 4 4L8 20l-5 1zM14 6l4 4',
   upload: 'M12 16V4m-5 5 5-5 5 5M4 16v4h16v-4',
   inbox: 'M4 5h16l2 10v4H2v-4zm-2 10h6l2 2h4l2-2h6',
   check: 'm5 12 4 4L19 6',

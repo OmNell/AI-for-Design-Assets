@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../stores/auth'
 import { UploadPage } from './UploadPage'
 
-const project = 'P2026-0001_企业_项目'
+const project = 'P2026-0001-企业-项目'
 const precheck = { project_code: 'P2026-0001', company_name: '企业', project_name: '项目', code_status: 'new', issues: [] }
 let host: HTMLDivElement
 let root: Root
@@ -102,6 +102,28 @@ async function openUploadConfirmation(won = true) {
   await selectUploadDirectory(won)
   await act(async () => button('开始上传')!.click())
 }
+
+it.each([project, 'P2026-0001_企业_项目'])('预检展示三段名称，兼容下划线并保持本地文件夹原名 %s', async folder => {
+  const fetcher = vi.fn(async (_url: string, _options: RequestInit) => Response.json(precheck))
+  vi.stubGlobal('fetch', fetcher)
+  await selectUploadDirectory(true, folder)
+  expect(host.textContent).toContain('立项编号-企业名称-项目名称')
+  expect([...host.querySelectorAll('dl dd')].map(item => item.textContent)).toEqual(['P2026-0001', '企业', '项目'])
+  expect(host.textContent?.includes('下划线改为短横线')).toBe(folder.includes('_'))
+  expect(JSON.parse(String(fetcher.mock.calls[0][1].body)).folder_name).toBe(folder)
+  expect(button('开始上传')?.disabled).toBe(false)
+})
+
+it('旧名称转换会改变企业时，显示服务端提示并阻止继续上传', async () => {
+  const folder = 'P2026-0001_企业-分部_项目'
+  const message = '旧目录名中的短横线会改变编号或企业'
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...precheck, company_name: '企业-分部',
+    issues: [{ rule_code: 'P01', level: 'block', path: folder, message }] })))
+  await selectUploadDirectory(true, folder)
+  expect(host.textContent).toContain(message)
+  expect(host.textContent).not.toContain('下划线改为短横线')
+  expect(button('开始上传')).toBeUndefined()
+})
 
 it.each(['AbortError', 'NotAllowedError', 'SecurityError'])('选择器返回 %s 时显示提示，可用普通选择继续', async (name) => {
   vi.stubGlobal('showDirectoryPicker', vi.fn().mockRejectedValue(new DOMException('不可读取', name)))
@@ -240,6 +262,28 @@ it.each([
   expect(body.folder_name).toBe(folder)
   if (mode === '暂不指定') expect(body).not.toHaveProperty('company_id')
   else expect(body.company_id).toBe(expected)
+})
+
+it('上传途中可以另开对照表补录企业，刷新后直接选择并预览最新归档路径', async () => {
+  const company = { id: 3, name: '青禾食品', folder: '01青禾食品' }
+  let added = false
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/api/catalog/tree') return Response.json([{ won: true, folder: '01已中标项目', industries:
+      added ? [{ id: 2, name: '食品', folder: '02食品', companies: [company] }] : [] }])
+    if (url === '/api/batches/precheck') return Response.json({ ...precheck, company_id: null })
+    throw new Error('未预期的接口请求')
+  })
+  vi.stubGlobal('fetch', fetcher)
+  await selectUploadDirectory()
+  expect(host.querySelector('a[href="/company-map"]')?.getAttribute('target')).toBe('_blank')
+  added = true
+  await act(async () => { button('刷新目录')!.click(); await new Promise(resolve => setTimeout(resolve, 15)) })
+  const selector = host.querySelector<HTMLSelectElement>('select[aria-label="归属企业"]')!
+  expect(selector.textContent).toContain('青禾食品')
+  act(() => { selector.value = '3'; selector.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => button('开始上传')!.click())
+  expect(document.querySelector('dialog[open]')?.textContent).toContain('01已中标项目/02食品/01青禾食品')
+  expect(fetcher.mock.calls.filter(([url]) => url === '/api/batches/precheck')).toHaveLength(1)
 })
 
 it('历史编号建批回执丢失后刷新重试找回原批次，核对续传差异后才开始传输', async () => {

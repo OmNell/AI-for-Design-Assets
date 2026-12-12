@@ -22,6 +22,7 @@ from app.errors import AppError
 from app.schemas.review import (BulkRequest, DraftValue, FolderFile, FolderGroup, OwnerResponse, Pending, ProductPatch, ProductUpdate,
                                 RelationView, ReviewBatch, ReviewField, ReviewProduct, ReviewResponse, TagValue, TagView)
 from app.services.usage import record_upload
+from app.services.project_folder import parse_folder
 from app.services.ai.orchestrator import RELATION_FLAGS, REVIEWING, AiService, active_products
 from .history import round_history
 from .submissions import ReviewSubmissions
@@ -205,12 +206,12 @@ class ReviewService:
         roots = set(groups) | {path.split("/")[0] for path in batch.payload.get("directories", [])}
         groups = {**{name: [] for name in standard_folders(roots)}, **groups}
         owner = session.get(User, batch.owner_id)
-        parts = str(batch.payload["folder_name"]).split("_")
+        parts = parse_folder(str(batch.payload["folder_name"]))
         return ReviewResponse(history=round_history(session, batch.id),
             batch=ReviewBatch(id=batch.id, batch_no=batch.batch_no, project_code=batch.project_code,
                 kind=batch.kind, project_id=batch.project_id,
-                folder_name=str(batch.payload["folder_name"]), company_name=parts[1] if len(parts) == 3 else "",
-                project_name=parts[2] if len(parts) == 3 else "", status=batch.status, won=batch.won, round=batch.round,
+                folder_name=str(batch.payload["folder_name"]), company_name=parts.company if parts else "",
+                project_name=parts.project if parts else "", status=batch.status, won=batch.won, round=batch.round,
                 owner_id=batch.owner_id, owner_name=(owner.display_name or owner.username) if owner else "",
                 uploader_id=batch.uploader_id, recommended_path=batch.recommended_path, note_to_reviewer=batch.note_to_reviewer,
                 review_snapshot_hash=batch.review_snapshot_hash,
@@ -568,7 +569,8 @@ class ReviewService:
                         other.flags = [*other.flags, RECHECK]
                     rechecked.append(other.id)
             self.thumbs.enqueue(session, batch, file, actor_id=user.id, session_id=login.session_id, retry=True)
-            record_upload(session, user.id, batch.batch_no, file.rel_path, digest, file.size, "main")
+            record_upload(session, user.id, batch.batch_no, file.rel_path, digest, file.size, "main",
+                          folder_name=self._folder(batch))
             self._log(session, user, "追加主图", "batch_product", product.id, None,
                       {"rel_path": rel_path, "size": len(data), "fingerprint": digest, "sets_to_recheck": rechecked}, host)
             return self._response(session, batch, user)

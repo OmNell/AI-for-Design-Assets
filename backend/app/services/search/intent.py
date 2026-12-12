@@ -11,15 +11,16 @@ _COLOR = r"(?:(?:天|海|湖|宝|藏|深|浅|淡|亮|墨|米|粉|酒)?[红橙黄
 _MATERIAL = r"不锈钢|铝合金|陶瓷|玻璃|硅胶|亚克力|纯棉|全棉|真皮|实木|黄铜|尼龙|涤纶"
 PAPER_SIZE = re.compile(r"[AaBbCc](?:10|[0-9])(?![A-Za-z0-9_-])")
 _ATTRIBUTE = re.compile(rf"(?P<color>{_COLOR})|(?P<material>{_MATERIAL})|(?P<size>{PAPER_SIZE.pattern})")
-_REQUEST = re.compile(r"^(?:请问|请)?(?:帮我)?(?:我)?(?:有没有|想要找|想找|需要|寻找|查找|想要|推荐|搜索|搜|找|要)\s*(?:一(?:个|款|条|只|把|件|套|些|种|张|支)|几(?:个|款|条|件|种)|些)?")
+_REQUEST = re.compile(r"^(?:请问|请)?(?:帮我|给我)?(?:我)?(?:有没有|想要找|想找|想买|需要|寻找|查找|想要|推荐|搜索|搜|找|要)\s*(?:一(?:个|款|条|只|把|件|套|些|种|张|支)|几(?:个|款|条|件|种)|些)?")
 _PREFERENCE = r"(?:最好|优先|倾向于|偏好|更喜欢)(?:选|是|用)?"
 _GENERIC = {"礼品", "赠品", "礼物", "商品", "产品", "东西", "设计", "灵感", "创意", "方案", "案例", "素材"}
 # 遇到比较、用途、并列或修饰从句等复杂表达，交由模型处理。
-_COMPLEX_HEAD = re.compile(r"的|最好|优先|适合|用于|带有|带着|搭配|以及|或者|还是|和|或|不要|都可|不限|风格|为主|灵感|背景|设计|参考|思路|方案|案例|创意|素材|活动|送礼|赠礼|推荐")
+_COMPLEX_HEAD = re.compile(r"的|最好|优先|适合|用于|带有|带着|搭配|以及|或者|还是|和|或|不要|都可|不限|风格|为主|灵感|背景|设计|参考|思路|方案|案例|创意|素材|活动|送礼|赠礼|推荐|造型|外形|图案|包装|适配|包含|必须|不能|不带|不含|排除")
 
 
 def _literal_request(query: str) -> tuple[dict[str, list[str]], list[str]]:
-    phrase = re.split(r"不需要|不要|不含|排除", query.strip(), maxsplit=1)[0].strip(" ，,。.!！?？")
+    parts = re.split(r"不需要|不要|不含|排除", query.strip(), maxsplit=1)
+    phrase = parts[0].strip(" ，,。.!！?？")
     if phrase.endswith("吗"):
         phrase = phrase[:-1].strip()
         if phrase.startswith("有") and _ATTRIBUTE.match(phrase, 1):
@@ -30,6 +31,13 @@ def _literal_request(query: str) -> tuple[dict[str, list[str]], list[str]]:
     phrase = re.sub(rf"^(?:只要)?尺寸(?:为|是)?\s*(?={PAPER_SIZE.pattern})", "", phrase)
     attributes: dict[str, list[str]] = {}
     preferred: set[str] = set()
+    # 词序不改变条件的归属。「品类，要某属性」与「某属性的品类」同义。
+    suffix = re.fullmatch(rf"(?P<head>.+?)(?:[，,\s]+(?:明确要求|必须是|要)?|必须是|要求|要|主色为)\s*"
+                          rf"(?P<value>{_ATTRIBUTE.pattern})的?", phrase)
+    if suffix and not re.search(_PREFERENCE, suffix["head"]):
+        key = next(key for key in _ATTRIBUTE.groupindex if suffix[key])
+        attributes[key] = [suffix["value"]]
+        phrase = suffix["head"].strip()
     # 「毛巾，最好是蓝色」「冰桶优先不锈钢」只将品类设为必需。
     preference = re.fullmatch(rf"(?P<head>.+?)[，,\s]*{_PREFERENCE}(?P<value>{_ATTRIBUTE.pattern})(?:的)?", phrase)
     if not preference:
@@ -55,7 +63,7 @@ def _literal_request(query: str) -> tuple[dict[str, list[str]], list[str]]:
         if key == "size":
             phrase = phrase.removeprefix("尺寸").removeprefix("大小").strip()
         phrase = phrase.removeprefix("的").strip()
-    if not attributes and not request:
+    if not attributes and not request and len(parts) == 1:
         return {}, []
     if not phrase and ("color" in attributes or "size" in attributes):
         return attributes, [key for key in attributes if key not in preferred]
@@ -78,9 +86,10 @@ def interpret(query: str, parsed: Conditions | None) -> Conditions:
     fields = dict(parsed.fields)
     required_keys = list(parsed.required_fields)
     for key, terms in literal.items():
-        if key == "category" and key not in fields and any(terms[0] in variants for variants in fields.values()):
-            # 保留模型明确识别为其他字段的词义。
-            continue
+        if key == "category" and key not in fields and terms[0] in fields.get("material_name", []):
+            # 不允许模型把明确的商品主体降为可选的物料名称。
+            fields.pop("material_name")
+            required_keys = [k for k in required_keys if k != "material_name"]
         alternatives = fields.get(key, [])
         if key == "category":
             # “毛巾架”含有“毛巾”，但是“架”才是其商品主体。模型扩展同样要守住这个边界。

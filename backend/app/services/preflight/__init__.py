@@ -4,6 +4,7 @@ from collections.abc import Iterable
 from app.schemas.upload import Issue, ManifestEntry
 from app.services.nas.paths import safe_join
 from app.services.nas.errors import NasPermissionDenied
+from app.services.project_folder import parse_folder
 
 FINAL_FOLDER = "01大货打样稿定稿"
 LEGACY_FINAL_FOLDER = "01定稿文件"
@@ -43,9 +44,9 @@ def check(folder: str, files: list[ManifestEntry], exists: bool = False, prefix_
     issues: list[Issue] = []
     def add(code: str, level: str, path: str, message: str) -> None:
         issues.append(Issue(rule_code=code, level=level, path=path, message=message))
-    parts = folder.split("_")
-    if len(parts) != 3 or any(not value for value in parts):
-        add("P01", "block", folder, "项目文件夹名须为 编号_企业或分部名称_项目名 三段")
+    parts = parse_folder(folder)
+    if not parts:
+        add("P01", "block", folder, "项目文件夹请按「立项编号-企业或分部名称-项目名」命名，使用半角短横线 -")
     if exists:
         add("P02", "block", folder, "该项目已入库，请从项目页发起补充")
     seen: set[str] = set()
@@ -93,6 +94,6 @@ def check(folder: str, files: list[ManifestEntry], exists: bool = False, prefix_
     for name in standard_folders(roots):
         if name not in roots:
             add("P08", "warn", name, "缺少资料夹：" + name)
-    if len(parts) == 3 and re.search(r"[·—\s\uFF00-\uFFEF\u3000-\u303F]", parts[2]):
+    if parts and re.search(r"[·—\s\uFF00-\uFFEF\u3000-\u303F]", parts.project):
         add("P09", "warn", folder, "项目名包含不建议的空格或标点")
     return issues

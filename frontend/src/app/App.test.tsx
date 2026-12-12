@@ -29,6 +29,7 @@ beforeEach(() => {
   Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.open = false } })
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url.startsWith('/api/projects?')) return response({ items: [], total: 0, page: 1, page_size: 20 })
+    if (url === '/api/company-map') return response({ revision: 'rev1', industries: [{ id: 1, name: '家居', seq: 1 }], companies: [] })
     if (url === '/api/features') return response(paused)
     if (url === '/api/batches/5') return response({ id: 5, batch_no: 'B5', folder_name: '在途资料', status: '上传中断', won: false, files: [], directories: [] })
     if (url === '/api/health') return response({ version: '0.1.0', mode, database_available: true })
@@ -398,4 +399,63 @@ it('普通账号的侧栏提供独立使用看板，暂停后直接访问显示�
   await until(() => host.textContent!.includes('正在建设中'))
   expect(host.querySelector('nav a[href="/usage"]')).toBeNull()
   expect(fetch).not.toHaveBeenCalledWith(expect.stringMatching(/^\/api\/usage\/dashboard/), expect.anything())
+})
+
+it('普通账号可由工作区打开企业对照表，侧栏高亮并保持其他管理入口隐藏', async () => {
+  logged = true; roles = []
+  window.history.replaceState({}, '', '/')
+  act(() => root.render(<App />))
+  const selector = 'nav[aria-label="主导航"] a[href="/company-map"]'
+  await until(() => !!host.querySelector(selector))
+  const link = host.querySelector<HTMLAnchorElement>(selector)!
+  expect(link.getAttribute('aria-label')).toBe('企业对照表')
+  expect(link.title).toBe('企业对照表')
+  expect(link.querySelector('svg path')?.getAttribute('d')).toBeTruthy()
+  act(() => link.click())
+  await until(() => !!host.querySelector('main input[type="search"]'))
+  expect(host.querySelector('main h1')?.textContent).toBe('企业对照表')
+  expect(host.textContent).toContain('新增行业')
+  expect(host.textContent).toContain('保存对照表')
+  expect(host.querySelector(selector)?.getAttribute('aria-current')).toBe('page')
+  expect(host.querySelector('a[href^="/admin/"]')).toBeNull()
+  expect(fetch).toHaveBeenCalledWith('/api/company-map', expect.anything())
+  expect(fetch).not.toHaveBeenCalledWith('/api/admin/company-map', expect.anything())
+})
+
+it('管理员使用同一个企业对照表入口，管理页不重复显示', async () => {
+  logged = true; roles = ['admin']
+  act(() => root.render(<App />))
+  await until(() => !!host.querySelector('nav[aria-label="管理功能"]'))
+  expect(host.querySelectorAll('a[href="/company-map"]')).toHaveLength(1)
+  expect(host.querySelector('nav[aria-label="主导航"] a[href="/company-map"]')).not.toBeNull()
+  expect(host.querySelector('a[href="/admin/company-map"]')).toBeNull()
+  expect(host.querySelector('nav[aria-label="管理功能"] a[href="/admin/roles"]')).not.toBeNull()
+})
+
+it.each(['/admin/company-map', '/company-map'])('从 %s 登录后回到工作区对照表，单独暂停编辑仍可查看', async path => {
+  paused = { 'ops.company_map_edit': 'ops.company_map_edit' }
+  window.history.replaceState({}, '', path)
+  act(() => root.render(<App />))
+  await until(() => window.location.pathname === '/login')
+  expect(window.history.state.usr.returnTo).toBe('/company-map')
+  expect(fetch).not.toHaveBeenCalledWith('/api/company-map', expect.anything())
+  act(() => useAuthStore.getState().setUser({ id: 7, username: 'reader', enabled: true, display_name: null, roles: [] }))
+  await until(() => !!host.querySelector('main input[type="search"]'))
+  expect(window.location.pathname).toBe('/company-map')
+  expect(host.querySelector('nav a[href="/company-map"]')).not.toBeNull()
+  expect(host.textContent).toContain('仅可查看和搜索')
+  expect(host.textContent).not.toContain('新增行业')
+  expect(host.textContent).not.toContain('保存对照表')
+  expect(fetch).toHaveBeenCalledWith('/api/company-map', expect.anything())
+})
+
+it('业务总开关暂停时隐藏对照表，旧管理地址也不会请求对照表', async () => {
+  logged = true; roles = ['admin']
+  paused = { 'workbench.business_access': 'workbench.business_access' }
+  window.history.replaceState({}, '', '/admin/company-map')
+  act(() => root.render(<App />))
+  await until(() => host.querySelector('main [role="status"]')?.textContent?.includes('正在建设中') === true)
+  expect(window.location.pathname).toBe('/company-map')
+  expect(host.querySelector('nav a[href="/company-map"]')).toBeNull()
+  expect(fetch).not.toHaveBeenCalledWith('/api/company-map', expect.anything())
 })

@@ -2,9 +2,9 @@ import { useState } from 'react'
 import type { TreeRoot } from '../api/audit'
 import { Button } from './ui'
 
-export function CompanySelect({ industries, companyId, onChange, rawName = '', emptyLabel = '选择归属企业', disabled = false }: {
+export function CompanySelect({ industries, companyId, onChange, rawName = '', emptyLabel = '选择归属企业', disabled = false, refreshing, onRefresh }: {
   industries: TreeRoot['industries']; companyId: number | null; onChange: (id: number | null) => void
-  rawName?: string; emptyLabel?: string; disabled?: boolean
+  rawName?: string; emptyLabel?: string; disabled?: boolean; refreshing: boolean; onRefresh: () => void
 }) {
   const [search, setSearch] = useState('')
   const term = search.trim().toLowerCase()
@@ -37,6 +37,11 @@ export function CompanySelect({ industries, companyId, onChange, rawName = '', e
       {groups.map(industry => <optgroup key={industry.id} label={industry.name}>{industry.companies.map(company =>
         <option key={company.id} value={company.id}>{industry.name} / {company.name}</option>)}</optgroup>)}
     </select>
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600">
+      {!industries.some(item => item.companies.length) && <span>暂无可选企业，可在对照表中补录。</span>}
+      <a className="ui-link" href="/company-map" target="_blank" rel="noopener noreferrer">打开企业对照表</a>
+      <button type="button" className="ui-link" disabled={disabled || refreshing} onClick={onRefresh}>{refreshing ? '正在刷新…' : '刷新目录'}</button>
+    </div>
     {term && !groups.length &&
       <p className="text-xs text-slate-600">没有找到相关企业，可更换关键词。</p>}
   </div>

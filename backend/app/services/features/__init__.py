@@ -91,7 +91,7 @@ class FeatureFlags:
         if not values.get(BUSINESS, True) and (
             key.startswith(("upload.", "review.", "audit.", "catalog.", "search.", "postop."))
             or key in {"nas.browse", "nas.preview", "nas.download", "ai.batch_tag", "ai.retry",
-                       "ai.pre_description", "ops.usage_dashboard"}
+                       "ai.pre_description", "ops.usage_dashboard", "ops.company_map_edit"}
         ):
             return BUSINESS
         return None

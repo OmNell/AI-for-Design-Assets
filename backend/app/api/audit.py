@@ -16,15 +16,23 @@ from app.schemas.auth import Role
 router = APIRouter(prefix="/api", route_class=ActionRoute)
 
 
-@router.get("/admin/company-map", response_model=CompanyMap)
-def company_map(request: Request, actor: User = Depends(require_role(Role.ADMIN))) -> CompanyMap:
-    return request.app.state.company_map.read(actor)
+@router.get("/company-map", response_model=CompanyMap)
+@router.get("/admin/company-map", response_model=CompanyMap, dependencies=[Depends(require_role(Role.ADMIN))])
+def company_map(request: Request, response: Response, login: LoginContext = Depends(require_login_context)) -> CompanyMap:
+    response.headers.update(NO_CACHE)
+    return request.app.state.company_map.read(login)
+
+
+@router.put("/company-map", response_model=CompanyMap,
+            dependencies=[track("保存企业行业对照表", "settings")])
+def save_company_map(body: CompanyMapUpdate, request: Request, login: LoginContext = Depends(require_login_context)) -> CompanyMap:
+    return request.app.state.company_map.save(login, body, client_host(request))
 
 
 @router.put("/admin/company-map", response_model=CompanyMap,
-             dependencies=[track("保存企业行业对照表", "settings")])
-def save_company_map(body: CompanyMapUpdate, request: Request, actor: User = Depends(require_role(Role.ADMIN))) -> CompanyMap:
-    return request.app.state.company_map.save(actor, body, client_host(request))
+            dependencies=[track("保存企业行业对照表", "settings"), Depends(require_role(Role.ADMIN))])
+def save_admin_company_map(body: CompanyMapUpdate, request: Request, login: LoginContext = Depends(require_login_context)) -> CompanyMap:
+    return request.app.state.company_map.save(login, body, client_host(request), legacy_admin=True)
 
 
 @router.get("/catalog/tree", response_model=list[TreeRoot])

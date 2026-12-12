@@ -24,6 +24,7 @@ from app.services.jobs import JobQueue
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, Region, safe_join
 from app.services.nas.factory import create_paths, create_session_pool
 from app.services.oplog import OplogService
+from app.services.project_folder import folder_code, parse_folder
 from app.services.thumbs import ThumbService
 from app.services.thumbs.images import ImageDecodeError, render_variants
 from app.services.upload.fingerprint import fingerprint
@@ -80,8 +81,7 @@ def _project_directories(fs: NasFs, root: str, inaccessible: list[dict], relativ
             if not fs.stat(absolute).is_dir:
                 continue
             parts = path.split("/")
-            project_name = len(name.split("_")) == 3 and bool(name.partition("_")[0])
-            project_folder = project_name and (len(parts) >= 4 or parts[0] == "_已作废项目")
+            project_folder = (len(parts) >= 4 or parts[0] == "_已作废项目") and parse_folder(name) is not None
             if project_folder or fs.exists(safe_join(absolute, archive.PROJECT_FILE)):
                 yield path
             else:
@@ -151,7 +151,7 @@ def scan(fs: NasFs, root: str, selections: dict[str, dict] | None = None, *,
     review = selections or {}
     for path in _project_directories(fs, root, inaccessible):
         absolute = safe_join(root, path)
-        guess = path.rsplit("/", 1)[-1].partition("_")[0]
+        guess = folder_code(path.rsplit("/", 1)[-1])
         row = Candidate(path, guess, None)
         try:
             row.data = archive.parse_project(fs, absolute)

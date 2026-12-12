@@ -55,7 +55,7 @@ class TodoAcknowledgement(Base):
 
 class Oplog(Record, Base):
     __tablename__ = "oplog"
-    __table_args__ = (Index("ix_oplog_object", "object_type", "object_id"),)
+    __table_args__ = (Index("ix_oplog_object", "object_type", "object_id"), Index("ix_oplog_ts", "ts"))
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     role: Mapped[str] = mapped_column(String)
@@ -625,6 +625,11 @@ class UsageActivity(Base):
 class UsageUpload(Base):
     """保留上传时的身份与大小，使后续文件替换或清理不改写历史。"""
     __tablename__ = "usage_uploads"
+    __table_args__ = (Index("ix_usage_uploads_user_day", "user_id", "day"),)
+    uploaded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    batch_no: Mapped[str | None] = mapped_column(String)
+    folder_name: Mapped[str | None] = mapped_column(String)
+    rel_path: Mapped[str | None] = mapped_column(String)
     file_key: Mapped[str] = mapped_column(String(64), primary_key=True)
     fingerprint: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))

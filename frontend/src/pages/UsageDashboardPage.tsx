@@ -1,14 +1,32 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
-import { getUsageDashboard, usageExportUrl, type UsageDay, type UsageRange } from '../api/usage'
-import { Button, Dialog, EmptyState, ErrorState, Icon, LoadingState, Pagination } from '../components/ui'
+import { getUsageDashboard, usageExportUrl, type UsageDay, type UsageRange, type UsageView, type Person } from '../api/usage'
+import { Button, Dialog, EmptyState, ErrorState, Icon, LoadingState, Pagination, type IconName } from '../components/ui'
 import { DayStatus, UsageDetails } from '../components/usage/UsageDetails'
 import { UsageTrend } from '../components/usage/UsageTrend'
 import { metrics, previousDay, sources, valueText, withUnit, type Metric } from '../components/usage/metrics'
 import { formatBytes } from '../lib/terms'
 import { useAuthStore } from '../stores/auth'
+import { UploadRecords } from '../components/usage/UploadRecords'
+import { MemberRecords } from '../components/usage/MemberRecords'
+import { SensitiveRecords } from '../components/usage/SensitiveRecords'
+import { RecentRecords } from '../components/usage/RecentRecords'
 import '../components/usage/usage.css'
+import '../components/usage/records.css'
+
+const sections: { key: UsageView; label: string; icon: IconName; admin?: boolean }[] = [
+  {key: 'overview', label: '数据概览', icon: 'chart'},
+  {key: 'members', label: '成员明细', icon: 'users', admin: true},
+  {key: 'uploads', label: '上传明细', icon: 'upload'},
+  {key: 'sensitive', label: '敏感操作', icon: 'shield', admin: true},
+]
+
+function startOfPeriod(end: string, count: number) {
+  const instant = new Date(end + 'T00:00:00Z')
+  instant.setUTCDate(instant.getUTCDate() - count + 1)
+  return instant.getUTCFullYear() < 2 ? '0002-01-01' : instant.toISOString().slice(0, 10)
+}
 
 function UploadComposition({ day, onInspect }: { day: UsageDay; onInspect: () => void }) {
   const total = day.files
@@ -39,11 +57,23 @@ export function UsageDashboardPage() {
   const [detail, setDetail] = useState<string | null>(null)
   const [rules, setRules] = useState(false)
   const [page, setPage] = useState(1)
-  const canExport = useAuthStore(state => state.user?.roles.includes('admin'))
-  const query = useQuery({ queryKey: ['usage-dashboard', date, range],
+  const [section, setSection] = useState<UsageView>('overview')
+  const [person, setPerson] = useState<Person>()
+  const [span, setSpan] = useState(1)
+  const user = useAuthStore(state => state.user)
+  const open = (view: UsageView, member?: Person) => {
+    if (section === 'overview') setSpan(1)
+    setDetail(null)
+    setSection(view)
+    setPerson(member && {user_id:member.user_id, username:member.username, display_name:member.display_name})
+    document.getElementById('usage-title')?.scrollIntoView?.({block: 'start'})
+  }
+  const query = useQuery({ queryKey: ['usage-dashboard', user?.id, date, range],
     queryFn: ({ signal }) => getUsageDashboard(date, range, signal), refetchInterval: 60_000 })
   const denied = query.error instanceof ApiError && (query.error.status === 401 || query.error.status === 403)
   const data = denied ? undefined : query.data
+  const team = !!user?.roles.includes('admin') && !denied && data?.can_view_team !== false
+  const view = !team && (section === 'members' || section === 'sensitive') ? 'overview' : section
   const days = [...(data?.days ?? [])].sort((a,b) => a.date.localeCompare(b.date))
   const selected = days.find(day => day.date === data?.selected_date)
   const currentDetail = days.find(day => day.date === detail)
@@ -57,20 +87,47 @@ export function UsageDashboardPage() {
   const pages = Math.max(1, Math.ceil(days.length / 5))
   const currentPage = Math.min(page, pages)
   const rows = [...days].reverse().slice((currentPage - 1) * 5, currentPage * 5)
+  const period = { start: end ? startOfPeriod(end, span) : '', end: end ?? '' }
+  const recordsKey = [user?.id, team, period.start, period.end].join('-')
   return <div className="usage-board">
-    <header className="usage-heading"><div><h1>使用看板</h1>
-      <p>北京时间{end && ' · ' + end}{selected && (end === today ? ' · 截至 ' + asOf : selected.status === 'complete' ? ' · 全日统计' : '')}</p>
+    <header className="usage-heading"><div><h1 id="usage-title">使用看板</h1>
+      <p>北京时间{end && ' · ' + (view !== 'overview' && span > 1 ? period.start + ' 至 ' : '') + end}{selected && (end === today ? ' · 截至 ' + asOf : view === 'overview' && selected.status === 'complete' ? ' · 全日统计' : '')}</p>
     </div><div className="usage-controls">
       <div className="usage-toggle" role="group" aria-label="快捷日期"><button type="button" aria-pressed={!date || date===today} onClick={() => selectDate('')}>今天</button>
         <button type="button" aria-pressed={!!today && date === previousDay(today)} disabled={!today} onClick={() => today && selectDate(previousDay(today))}>昨天</button></div>
-      <input className="field" aria-label="选择统计日期" type="date" value={displayedDate} max={today} onChange={event => {
+      <input className="field" aria-label="选择统计日期" title={view === 'overview' ? '统计日期' : '明细截止日期'} min="0002-01-01" type="date" value={displayedDate} max={today} onChange={event => {
         if (event.target.validity.valid) selectDate(event.target.value)
       }}/>
     </div></header>
+    <nav className="usage-sections" aria-label="看板视图">{sections.filter(item => !item.admin || team).map(item =>
+      <button type="button" key={item.key} aria-pressed={view === item.key} onClick={() => open(item.key)}>
+        <Icon name={item.icon}/>{item.key === 'uploads' && !team ? '我的上传' : item.label}
+      </button>)}</nav>
     {query.error && <ErrorState retry={() => void query.refetch()}>{query.error.message}</ErrorState>}
     {query.isPending && <LoadingState>正在加载使用数据…</LoadingState>}
     {data && !selected && <EmptyState title="所选日期暂无统计记录"/>}
-    {data && selected && <>
+    {data && selected && view !== 'overview' && <>
+      <div className="record-period">
+        <div className="usage-toggle" role="group" aria-label="明细时间范围">
+          {[1,7,30].map(n => <button type="button" key={n} aria-pressed={span === n}
+            onClick={() => setSpan(n)}>{n === 1 ? '当日' : '近 ' + n + ' 天'}</button>)}
+        </div>
+        <label>起始日期<input type="date" aria-label="明细起始日期" className="field" value={period.start} min={startOfPeriod(period.end, 90)} max={period.end}
+          onChange={event => {
+            if (event.target.value && event.target.validity.valid)
+              setSpan(Math.round((Date.parse(period.end) - Date.parse(event.target.value)) / 86400000) + 1)
+          }} /></label>
+        <span>至 {period.end}</span>
+      </div>
+      {view !== 'sensitive' && period.start <= data.coverage_start && <p className="usage-note">
+        {period.end < data.coverage_start ? '所选时段未采集使用数据。' : '仅显示已采集时段的记录。'} 自 {start} 起采集。
+      </p>}
+      {view === 'sensitive' && team && <SensitiveRecords key={recordsKey} period={period} person={person} select={setPerson}/>}
+      {period.end >= data.coverage_start && view === 'members' && team && <MemberRecords key={recordsKey} period={period} open={open}/>}
+      {period.end >= data.coverage_start && view === 'uploads' && <UploadRecords key={recordsKey} period={period}
+        team={team} person={team ? person : undefined} select={setPerson}/>}
+    </>}
+    {data && selected && view === 'overview' && <>
       {(selected.status === 'partial' || selected.status === 'unavailable') && <p className="usage-note">
         {selected.status === 'partial' ? '当天仅覆盖部分时段，以下为已采集的数据。' : '所选日期缺少统计覆盖。'} 自 {start} 起采集。
       </p>}
@@ -87,16 +144,17 @@ export function UsageDashboardPage() {
       <div className="usage-charts"><UsageTrend days={days} today={data.today} range={range} metric={metric} onInspect={setDetail}
         onMetric={setMetric} onRange={n => { setRange(n); setPage(1) }}/>
         <UploadComposition day={selected} onInspect={() => setDetail(selected.date)}/></div>
+      {team && data.can_view_team && <RecentRecords date={selected.date} covered={selected.status !== 'unavailable'} open={open}/>}
       <section className="ui-panel usage-history"><header className="usage-panel-head"><h2>每日记录</h2>
         <div className="flex flex-wrap gap-2"><Button primary={false} onClick={() => setRules(true)}>统计口径</Button>
-        {canExport && <a className="ui-button ui-secondary" href={usageExportUrl(selected.date, range)} download><Icon name="download"/>导出 CSV</a>}</div></header>
+        {team && <a className="ui-button ui-secondary" href={usageExportUrl(selected.date, range)} download><Icon name="download"/>导出 CSV</a>}</div></header>
         <table aria-label="每日记录"><thead><tr><th>日期</th>{metrics.map(m => <th key={m.key}>{m.label}</th>)}<th>统计状态</th><th><span className="sr-only">操作</span></th></tr></thead>
           <tbody>{rows.map(row => <tr key={row.date}><th scope="row">{row.date}</th>
             {metrics.map(m => <td key={m.key} data-label={m.label}>{valueText(row[m.key])}</td>)}
             <td><DayStatus day={row}/></td><td><Button primary={false} aria-label={`查看 ${row.date} 明细`} onClick={() => setDetail(row.date)}>明细</Button></td></tr>)}</tbody></table>
         <Pagination page={currentPage} pages={pages} total={days.length} onChange={setPage}/>
       </section>
-      {currentDetail && <UsageDetails day={currentDetail} today={data.today} asOf={asOf!} onClose={() => setDetail(null)}/>}
+      {currentDetail && <UsageDetails day={currentDetail} today={data.today} asOf={asOf!} team={team} open={view => {selectDate(currentDetail.date); open(view)}} onClose={() => setDetail(null)}/>}
     </>}
     <Dialog open={rules} title="统计口径" onClose={() => setRules(false)}><div className="usage-detail">
       <p>按北京时间自然日汇总{data && `，自 ${start} 起采集`}。</p>

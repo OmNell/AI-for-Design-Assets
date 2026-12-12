@@ -31,8 +31,8 @@ export interface Todo { key: string; label: string; count: number; link: string;
 export type Stage = 'first' | 'final'
 
 const json = (method: string, body?: unknown): RequestInit => ({ method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
-export const getCompanyMap = (): Promise<CompanyMap> => request('/api/admin/company-map')
-export const saveCompanyMap = (body: CompanyMapUpdate): Promise<CompanyMap> => request('/api/admin/company-map', json('PUT', body))
+export const getCompanyMap = (): Promise<CompanyMap> => request('/api/company-map')
+export const saveCompanyMap = (body: CompanyMapUpdate): Promise<CompanyMap> => request('/api/company-map', json('PUT', body))
 export const getCatalogTree = (): Promise<TreeRoot[]> => request('/api/catalog/tree')
 export const getTodos = (signal?: AbortSignal): Promise<Todo[]> => request('/api/todos', { signal })
 export const acknowledgeTodos = async (key: string, tokens: string[]): Promise<void> => {

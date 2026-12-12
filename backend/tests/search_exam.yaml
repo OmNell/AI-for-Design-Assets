@@ -1,11 +1,17 @@
 # 这里是可复现的开发考卷。正确答案来自 test_search_exam_demo 的三件模拟商品。
 # 真实验收请另建 YAML，沿用 cases 结构，填写人工确认的商品／项目编号（预计 100～200 条）。
+# products / projects 填应返编号。allowed_products / allowed_projects 是可返项，只计展示精度。
+# forbidden_products / forbidden_projects 记录禁返项。empty 题也能填写禁返项。
+# 标注未穷尽时加 complete: false，跳过展示精度及核验名单保留率，仍统计禁返和已知正例。
+# 多组查询按组填写应返编号，如 products: [A, B, C]、product_groups: [[A, B], [C]]。
+# 单一品类题可填 category，按考卷标注分别统计各品类的商品召回率。
+# 每组有一个展示即算该组命中。核验未完成、请求失败均不算命中。仅使用脱敏的查询原话。
 dataset: dev-fixture
 cases:
   - {query: P001-002, type: 商品编号, products: [P001-002]}
   - {query: P001, type: 项目编号, projects: [P001]}
-  - {query: 瓷器, type: 材质同义词, products: [P001-002]}
-  - {query: 红色, type: 主色, products: [P001-002]}
+  - {query: 瓷器, type: 材质同义词, category: 杯子, products: [P001-002]}
+  - {query: 红色, type: 主色, products: [P001-002], forbidden_products: [P001-001, P001-003]}
   - {query: 简约, type: 风格, products: [P001-002]}
   - {query: 过年, type: 节日场景, products: [P001-002]}
   - {query: 商务客户, type: 受众群体, products: [P001-003]}

@@ -68,7 +68,8 @@ def assert_access(client, catalog, embeddings, monkeypatch):
         patch.setattr(ai, "embed", lambda *_: query_vector)
         patch.setattr(ai, "search_chat", lambda task, _: json.dumps(
             {"fields": {}, "keywords": [], "exclude": []} if task == "query"
-            else {"items": [{"index": 1, "reason": "与已入库向量匹配"}]}))
+            else {"checks": [{"index": 1, "group": 1, "decision": "pass", "support": [[1, 2]]}],
+                  "order": [1]}))
         semantic = client.post("/api/search", json={"query": "查找已确认的杯类商品", "mode": "semantic"}).json()
     assert semantic["vector_candidates"] > 0 and not semantic["exact"], semantic
     assert item["id"] in {row["id"] for row in semantic["products"]}

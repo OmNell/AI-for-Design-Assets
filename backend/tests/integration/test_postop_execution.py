@@ -422,6 +422,7 @@ def test_move_preserves_identity_and_reuses_vectors(settings, tmp_path, monkeypa
         with app.state.database.session() as session:
             moved = session.get(Project, project.id)
             assert moved.current_path.startswith("02未中标项目/") and moved.won is False
+            assert moved.folder_name == project.folder_name == "P001-企业-项目"
             assert session.get(Product, product.id).file_id == product.file_id
         assert flow.call("other", "GET", "/l/" + link).json()["target_id"] == product.id
         assert calls == []

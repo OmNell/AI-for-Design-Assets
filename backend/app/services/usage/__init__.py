@@ -34,12 +34,13 @@ def record_activity(session: Session, user_id: int, *, now: datetime | None = No
 
 
 def record_upload(session: Session, user_id: int, batch_no: str, rel_path: str, fingerprint: str, size: int,
-                  category: UploadKind, *, now: datetime | None = None) -> None:
-    instant = now or utcnow()
+                  category: UploadKind, *, folder_name: str | None = None, now: datetime | None = None) -> None:
+    instant = _local(now or utcnow())
     # 文件清单恢复时可删除再创建，SQLite 行号会复用。以批次内逻辑路径标识文件。
     file_key = sha256((batch_no + "\0" + rel_path.casefold()).encode("utf-8")).hexdigest()
     inserted = session.execute(insert(UsageUpload).values(
-        file_key=file_key, fingerprint=fingerprint, day=_local(instant).date(), user_id=user_id,
+        file_key=file_key, fingerprint=fingerprint, day=instant.date(), user_id=user_id,
+        uploaded_at=instant.astimezone(timezone.utc), batch_no=batch_no, rel_path=rel_path, folder_name=folder_name,
         size=size, category=category).on_conflict_do_nothing(index_elements=["file_key", "fingerprint"]))
     if inserted.rowcount:
         record_activity(session, user_id, now=instant)

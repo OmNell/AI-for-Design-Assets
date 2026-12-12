@@ -89,6 +89,7 @@ def test_quick_indexes_and_actual_match_fields(assets):
     assert quick(flow, name)["projects"][0]["company_name"] == name
     assert quick(flow, "酒坊别名")["projects"][0]["reason"] == "企业匹配：酒坊别名"
     assert quick(flow, "酒坊别名 随便词")["projects"][0]["reason"].startswith("部分关键词匹配（1/2）")
+    assert quick(flow, "酒坊别名 随便词")["projects"][0]["partial"]
     assert quick(flow, "酒业")["projects"][0]["reason"] == "行业匹配：酒业"
     assert quick(flow, "已中标")["projects"][0]["won"]
     items = quick(flow, "陶瓷红杯")["products"]
@@ -117,6 +118,7 @@ def test_quick_product_code_and_keywords_share_coverage(assets):
     assert [row["product_code"] for row in hits[:2]] == [code, second]
     assert "编号匹配" in hits[0]["reason"] and "名称匹配" in hits[0]["reason"]
     assert "部分关键词" not in hits[0]["reason"] and "（1/2）" in hits[1]["reason"]
+    assert not hits[0]["partial"] and hits[1]["partial"]
     partial = quick(flow, f"{code} 食物")["products"]
     assert [row["product_code"] for row in partial] == [code]
     assert "（1/2）" in partial[0]["reason"]
