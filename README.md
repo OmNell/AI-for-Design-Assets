@@ -1,13 +1,13 @@
 # NAS 设计资产工作台
 
-公司内网设计资产工作台。当前源码版本为 **V1.1.23**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
+公司内网设计资产工作台。当前源码版本为 **V1.1.24**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
 
-V1.1.23 修复 17 项问题。入库前检查正式路径，补传套装可关联项目已有单品，巡检发现改名或覆盖后可走双审处理。检索保留尺寸和商品编号，管理员可重试缩略图任务并追溯 AI 推荐。[变更日志](docs/CHANGELOG.md#v1123--2026-12-12) · [部署手册](deploy/README.md)
+V1.1.24 增加 AI 检索条件分组和证据核验。登录成员可直接维护两级企业对照表，管理员可在看板查看成员上传明细和敏感操作。新项目使用「立项编号-企业名称-项目名称」命名，已有目录和续传批次保留原路径。[变更日志](docs/CHANGELOG.md#v1124--2026-12-13) · [部署手册](deploy/README.md)
 
-[v1.1.23 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.23)
+[v1.1.24 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.24)
 
-- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-workbench-v1.1.23-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-workbench-v1.1.23-windows.zip.sha256)
-- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-design-workbench-v1.1.23-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-design-workbench-v1.1.23-windows-docker-update.zip.sha256)
+- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-workbench-v1.1.24-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-workbench-v1.1.24-windows.zip.sha256)
+- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-design-workbench-v1.1.24-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-design-workbench-v1.1.24-windows-docker-update.zip.sha256)
 
 「库内产品二创」新安装时默认关闭。需要启用时，由绑定的开关负责人在「管理 → 功能开关 → WP10」开启。业务人员可选择已入库图片，与模型讨论设计方向，确认方案后生成提示词，导出原图与提示词。将参考图发送给视觉模型另由 `remix.allow_images` 控制，默认关闭。[试用说明与业务验收步骤](docs/库内产品二创-试用与验收.md)
 
@@ -22,7 +22,7 @@ git clone https://github.com/OmNell/AI-for-Design-Assets.git
 cd AI-for-Design-Assets
 ```
 
-已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。需要检出固定版本时使用标签 `v1.1.23`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
+已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。需要检出固定版本时使用标签 `v1.1.24`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
 
 ## 开发环境
 
@@ -129,7 +129,7 @@ python -m alembic -c backend/alembic.ini current
 curl http://localhost:8080/api/health
 ```
 
-成功示例为 `{"version":"1.1.23","mode":"dev","database_available":true}`。数据库不可用时返回 503。API 错误采用 `{code,message,detail}`，敏感内部信息留在服务端。非 `/api` 页面路由回退到 `index.html`。未知 API 和缺失的 `/assets/` 资源返回结构化 404。前端未构建时首页返回 404，health 仍可用。
+成功示例为 `{"version":"1.1.24","mode":"dev","database_available":true}`。数据库不可用时返回 503。API 错误采用 `{code,message,detail}`，敏感内部信息留在服务端。非 `/api` 页面路由回退到 `index.html`。未知 API 和缺失的 `/assets/` 资源返回结构化 404。前端未构建时首页返回 404，health 仍可用。
 
 重建验收：停止后端，将开发环境的 `data/` 移至临时备份位置或删除，再启动；应自动生成新数据库及新密钥，health 恢复正常。此操作仅针对可丢弃的开发数据。
 
@@ -299,12 +299,16 @@ upload:
 
 浏览器操作：
 
-1. 用拥有上传能力的 dev 账号登录，进入“上传”，先选是否中标，再拖入一个 `编号_企业_项目名` 文件夹。只能有一个顶层文件夹；Chrome/Edge 的“选择文件夹”优先使用目录选择 API，保留空目录，其他浏览器回退 `webkitdirectory`。回退无法枚举空目录，页面会提示改用拖入。
+1. 用拥有上传能力的 dev 账号登录，进入“上传”，先选是否中标，再拖入一个 `立项编号-企业名称-项目名称` 文件夹，使用半角短横线 `-`。只能有一个顶层文件夹；Chrome/Edge 的“选择文件夹”优先使用目录选择 API，保留空目录，其他浏览器回退 `webkitdirectory`。回退无法枚举空目录，页面会提示改用拖入。
 2. 左侧树和右侧问题清单按红/黄/灰显示拦截、提醒、忽略。首次入库至少需要一张商品主图，支持 jpg/jpeg/png（扩展名不区分大小写）；套装/单品必须平铺，其他目录及文件原样保留。Thumbs.db、.DS_Store、desktop.ini、`~$` 文件不上传；空文件和空目录可上传。每类提醒都需勾选“我已知晓”，后端会再次校验并记录 `preflight_acks`。
 3. 第一段恰为大写 `H` 时，必须填写项目实际所属年份，创建时原子发放 `H{年份}-{四位流水}`；页面和临时区使用新名称，本地目录无需改名。已存在的正式项目编号可转为「补充到这个项目」，补充沿用正式项目的归属。
 4. 在「项目归属」核对文件夹中的名称和归属企业。文件夹第二段可填写实际分部或子项目名称。唯一匹配标准名或别名时会推荐企业，也可手选企业，或将归属留给终审。确认中标状态、文件数和总大小后开始上传。页面显示总进度、平均速度、预计剩余时间及逐文件状态。同一账号已有活动上传时，后续批次排队，保持排队页打开可自动轮询并依次开始。
 5. 暂停、关闭页面或网络中断后，从首页“继续上传”重新拖入原文件夹，先比对路径、大小和浏览器修改时间（毫秒）。已完成且未变化的文件跳过，未完成的按服务端偏移续传。新增、缺失、变动及目录变化会先展示；明确确认差异后，缺失文件删除、变动文件从零重传，其他文件保留。
 6. 全部文件完成进入“已暂存”。“确认，开始 AI 处理”启动打标。发起人可以在终审通过前填原因并确认终止，记录为“已终止”并释放批次锁，保留临时文件和历史。
+
+以最外层文件夹为例， `P2026-0012-青禾食品-中秋礼盒-二期` 的立项编号为 `P2026-0012`，企业为「青禾食品」，项目为「中秋礼盒-二期」。上传前请在预检页核对三项。编号可带数字后缀，企业段如需包含短横线，请使用不含短横线的别名并在项目归属处选择对应企业。历史项目可用 `H-青禾食品-中秋礼盒` 申请编号。
+
+新建项目时，旧的 `编号_企业_项目名` 格式会自动转换为短横线格式。若转换会改变识别出的编号或企业，预检会提示调整名称。本地目录、已入库项目和已有批次的原路径不变，补充和续传沿用原有目录。内部文件和子目录名不受影响。
 
 文件仅写入 `nas.temp_path/{batch_no}/{项目文件夹名}/{相对路径}`；实际根由配置和后端 ID 拼接，不接收浏览器完整 NAS 路径。所有写入、重读、截断修复和删除均通过上传人 NasFs，不使用系统账号或正式区。
 
@@ -327,7 +331,7 @@ upload:
 
 所有上传文件均计算完整 SHA-256。服务重启后从 NAS 流式补算丢失的增量状态。旧摘要保留算法标记，继续或确认未结束批次时由本人补算，同时保留原值。NAS 已写但数据库未提交的尾部会在续传时按确认偏移校正。
 
-验收建议：在 dev 模式准备一个含中文、`05 详情页/空目录`、Thumbs.db、主图及 2GB 资料文件的项目，故意缺少 `04授权文件`。核对提醒知晓后可上传、空目录存在、垃圾文件不存在，抽查三个文件的完整 SHA-256；再测试半途关闭浏览器、重新登录/拖入续传，以及终止后临时目录保留、同编号可以重新发起。分别测试非三段名称、套装/单品子目录、系统保留名会拦截。`H_企业_项目名` 应获新编号。本机已验证 2GB 浏览器上传和三个完整摘要一致；真实 NAS 的 ACL、SMB 掉线后重新登录及性能仍需公司内网验收，不能用 dev 速度代替。
+验收建议：在 dev 模式准备一个含中文、`05 详情页/空目录`、Thumbs.db、主图及 2GB 资料文件的项目，故意缺少 `04授权文件`。核对提醒知晓后可上传、空目录存在、垃圾文件不存在，抽查三个文件的完整 SHA-256；再测试半途关闭浏览器、重新登录/拖入续传，以及终止后临时目录保留、同编号可以重新发起。分别测试非三段名称、套装/单品子目录、系统保留名会拦截。`H-企业-项目名` 应获新编号。本机已验证 2GB 浏览器上传和三个完整摘要一致；真实 NAS 的 ACL、SMB 掉线后重新登录及性能仍需公司内网验收，不能用 dev 速度代替。
 
 ## WP05 · 后台队列与三档主图缓存
 
@@ -370,7 +374,9 @@ Pillow 直接读取本人 NasFs 流，按 EXIF 方向转正，保留比例生成
 - 管理→标签字段固定 11 项，只能更改填写说明和顺序。PUT 提交完整版本与各字段的 `key/hint/sort_order`，实际变更后递增版本。版本冲突返回 409。旧扩展字段和旧标签仍可追溯，不参与新打标。
 - 字段为 category/material/color/style/festival/audience/usage_scene/size/craft/material_name/structure。明确无节日则留空。打标运行使用填写说明快照，新运行才读取最新配置。
 
-开始 AI 处理后，可在批次详情查看打标进度及推荐位置。位置取自上传时选定的归属企业，或企业对照表的唯一精确匹配。归属待定的批次可以继续打标、核对和初审，由终审在通过前选择已有企业。管理员在「管理 → 对照表」维护标准名和别名。
+开始 AI 处理后，可在批次详情查看打标进度及推荐位置。位置取自上传时选定的归属企业，或企业对照表的唯一精确匹配。归属待定的批次可以继续打标、核对和初审，由终审在通过前选择已有企业。
+
+所有登录用户都可在「工作区 → 企业对照表」维护行业、企业标准名和别名。在行业下点「新增企业」即可自动归入该行业，也可在「所属行业」中改归其他行业或新建行业。可一次录入多家企业，统一点「保存对照表」。保存会更新归档推荐，已有 NAS 文件夹保持原样。若其他人已经保存，页面会保留当前草稿并提示版本冲突。上传或终审时也可以在新标签页打开对照表，补录保存后回原页面点「刷新目录」即可选择。
 
 所有单品先处理，全部结束后才派发套装；一次套装调用同时打标签与推荐关系。单品清单只含临时序号、名称、标签；额外元数据/停用字段不进入提示词。生产客户端不发送源文件名；已知编号、企业及别名、上传人账号、NAS配置会从候选文字/说明中去除，外发图像只取本地无EXIF且长边≤1024的JPEG。损坏或尚未恢复的送审图不能借系统身份读取NAS，也不会改用原图发送。
 
@@ -433,7 +439,7 @@ python -m pytest backend/tests/bailian -m bailian -q -s --tb=short
 | `POST /api/review/{batch_id}/claim`、`/release` | 领取、释放该阶段的审核 |
 | `PUT /api/review/{batch_id}/pins`、`/path` | 暂存本轮意见、终审核定目录 |
 | `POST /api/review/{batch_id}/pass`、`/reject` | 提交六项清单或总体驳回意见。驳回可同时提交最终钉点 |
-| `GET/PUT /api/admin/company-map`、`GET /api/catalog/tree` | 管理员维护行业、标准名与别名，登录用户读取目录树 |
+| `GET/PUT /api/company-map`、`GET /api/catalog/tree` | 登录用户维护行业、标准名与别名并读取目录树，保存须带读取时的 `revision`。旧接口 `/api/admin/company-map` 仅供管理员兼容使用 |
 | `GET /api/todos` | 当前账号各类待办数和对应批次 |
 
 审核写请求均携带最近一次读到的 `X-Review-Version`。发生版本冲突返回 409，重新读取后再核对。已有决定的审核记录、钉点与提交快照由 SQLite 触发器保护。
@@ -465,17 +471,49 @@ python -m pytest backend/tests/bailian -m bailian -q -s --tb=short
 - `GET /api/l/{link_id}` 返回既有链接解析结构。旧 `/l/{link_id}` JSON 调用保留兼容，浏览器导航进入工作台页面。
 - 检测到内容变化时，页面警告后可授权查看当前 NAS 内容。唯一身份确认后的物理路径校正、内容变化或无法唯一定位的文件会进入管理员待办。
 
-迁移头为 `0017_asset_access`。升级生产前沿用 WP09 的停机与一致性快照备份流程，核验原项目、商品、文件与链接 ID 和 SQLite 外键后再恢复服务。
+资产访问功能最初随 `0017_asset_access` 引入。升级生产前沿用 WP09 的停机与一致性快照备份流程，核验原项目、商品、文件与链接 ID 和 SQLite 外键后再恢复服务。
 
 ## WP11 商品与项目检索
 
-搜索页支持商品编号、立项编号和自然语言，可按行业、企业或中标状态筛选。精确编号只查 SQLite。自然语言检索将确认字段的关键词召回与正式向量召回合并，可取消某个查询条件后重搜。解释、向量或排序不可用时，页面显示原因，并返回已核实的可访问结果。
+搜索页默认使用快速匹配，在本地按关键词搜索，部分命中单列。可带原句切换到 AI 自然语言搜索。两种模式均支持行业、企业和中标状态筛选。完整商品编号或立项编号在本地直达，纸张规格如 A4 可作尺寸查询。
+
+AI 搜索先把用户原话分成若干组，区分商品主体、必选属性、偏好和排除项。比如“红色背包或黑色雨伞”有两组，点击第一组的红色条件，仅放宽背包的颜色。只搜颜色或寻找主题灵感时可以跨品类。关键词与正式向量各取最多 50 件，融合为最多 60 件候选。同义词用于找候选，最后由百炼重读原话和有效编辑，按组引用已确认的资料。程序检查证据编号、来源、归属和可直接判断的冲突。套装内一个成员的属性必须由同一件可见单品证明。
+
+核验允许空结果。资料不足的商品不占用准确结果名额。模型故障时仅展示本地能够逐项确认的结果。证据核对能确认引用来源，语义是否等价仍需用人工标注考卷评估。商品最多展示 10 件，项目最多 5 个。
 
 - `POST /api/search` 查询，`POST /api/search/click` 记录点击。结果使用 WP10 页面和固定内网永久链接。
 - 管理员在 AI 设置页查看正式、候选和可回滚索引。先构建并检查覆盖率，再切换。切换与回滚都会核对当前有效商品的模型身份、维度、文本哈希和覆盖率。
 - 既有 SQLite 向量 BLOB 是数据源。常规安装包含 NumPy。若平台支持，可运行 `python -m pip install -e "./backend[vector]"` 启用 sqlite-vec，服务会优先使用已加载扩展。
 - 首次正式入库使用已配置的初始向量模型。正式代次一旦建立，由索引指针决定当前查询和新项目的入库模型。升级时应使用供应商能够同时调用的确切模型 ID。自填版本用于识别代次，供应商实际接收的仍是模型 ID。
-- 查询理解缓存包含查询文本、字段说明与版本、文本模型及 `ai.model_text_version`。企业标识、账号、NAS 路径和已知凭据在外发文本中剔除。
+- 查询理解缓存区分脱敏原话、字段说明与版本、模型、`ai.model_text_version`、提示词及解析规则版本。末轮发现原意有误时撤销该缓存。商品候选和权限每次重查。搜索阶段只发送脱敏文本，不发送图片或原始业务文件。
+- `groups` 返回分组原词。删除条件时在 `remove` 中传入 `rule:组号:条件号`。旧版按字段删除仍可用。`verification_status` 区分核验完成、部分完成、资料不确定、本地降级、无候选及无需核验。`include_candidates` 可用于考卷，`verification_candidate_codes` 表示进入核验的商品，实际通过数见 `verification_counts`。
+
+### 百炼检索配置
+
+原有安装默认沿用 `ai.model_text` 做查询理解和末轮核验。检索继续使用正式向量，无需重新打标签或重建向量。本版看板会在服务启动时自动执行数据库迁移。部署人员可在现有配置的 `ai` 下添加 `search`，重启服务生效。
+
+```yaml
+ai:
+  search:
+    timeout_s: 12
+    query_model: ""
+    verify_model: ""
+    review_model: ""
+    supplement_group_vector: false
+    rerank_enabled: false
+    rerank_model: qwen3.7-text-rerank
+    rerank_base_url: ""
+    rerank_credential: primary
+```
+
+- `timeout_s` 是同一次检索共享的模型调用预算，含排队。数据库和 NAS 检查会另外耗时。检索不自动重试，入库重试设置保持原样。
+- `query_model`、`verify_model` 可分别填写当前百炼业务空间已开通的对话模型。填写 `review_model` 后，若通过项的证据校验失败且仍有时间，最多追加一次复核。`supplement_group_vector` 开启后，多组查询中有主体未直接命中时，最多追加一次查询向量。
+- 专用排序实验需同时配置 `rerank_enabled: true` 和 `rerank_base_url`。按百炼业务空间填写形如 `https://<工作空间ID>.<地域>.maas.aliyuncs.com/compatible-api/v1` 的独立地址，客户端追加 `/reranks`。保持原 `ai.base_url` 不变。默认使用工作台百炼凭据，改用 `environment` 时从服务进程环境变量 `NASWB_RERANK_API_KEY` 读取独立凭据。
+- 候选超过 24 件时，可选排序器尝试将名单缩到约 20 件，给不同组、强关键词和纯向量候选留名额。排序失败会跳过压缩。排序分数不能代替核验。可选模型和补充向量可能增加计费。启用后可在 AI 设置页测试连接，再用同一套考卷检查效果。模拟服务不会调用这些额外模型。
+
+### 检索验收
+
+`backend/tests/search_exam.yaml` 提供考卷样例。记录应返、可返和禁返商品，可按品类和多组条件标注。报告中的 `product_metrics` 与 `project_metrics` 分开统计。优先检查实际展示精度、禁返数、漏答率、分组覆盖、核验前保留率和 `usage_by_model`。仅首条正确且其余九条错误的完整标注题，展示精度为 10%。标注不完整的题请设置 `complete: false`。
 
 开发考卷可通过 `python -m pytest backend/tests/integration/test_hybrid_search.py::test_search_exam_demo -s` 重现。业务方填写真实题库后，用同一个验收账号运行双模式考卷。
 
@@ -485,7 +523,17 @@ python scripts/run_exam.py --url http://固定内网入口:8080 --user 验收账
 
 脚本从终端读取密码。默认 `--mode both`，也可使用 `--mode quick` 或 `--mode semantic` 单独测试。JSON 的 `modes` 按模式分别记录候选召回、Top 3、Top 10、无结果正确率、平均及 P95 耗时、AI 降级、接口错误、模型调用及 token 用量。两种模式跑同一套题，准确率统计包含请求失败的题。耗时依据成功请求测量，包含考卷额外的候选权限检查。候选召回在页面数量截断前统计，每类最多 60 个有权查看的候选。传入每百万输入及输出 token 单价后会估算费用。接口错误或快速匹配出现模型调用时，命令返回非零。
 
-Alembic 头为 `0018_search`。生产升级前沿用一致性数据库快照流程，保留原向量及正式模型指针。
+检索功能最初随 `0018_search` 引入，当前版本的数据库迁移目标为 `0031_usage_upload_details`。生产升级前沿用一致性数据库快照流程，保留原向量及正式模型指针。
+
+## 使用看板（WP13）
+
+从「工作区 → 使用看板」进入。日期以北京时间为准，明细默认查看所选当天，也可切换近 7 天、近 30 天，或指定起始日期，单次最多查询 90 天。管理员可在概览导出每日汇总 CSV。
+
+- 登录员工可查看汇总和「我的上传」。管理员可在「成员明细」比较活跃天数、上传数量和容量、检索与首次入库情况，点击上传数量即可查看该成员的文件。统计排除 NAS 系统账号和配置中指定的验收账号。
+- 上传文件以接收校验完成时的实际账号、时间和项目文件夹为准。同批次内同一路径和内容只计一次。详情展示项目内路径、字节数、企业、项目、批次及当前批次状态。首次入库计入原上传人，即使发布当天他没有访问系统。
+- 管理员可在「敏感操作」查看权限及配置、资产变更、下载与导出、备份恢复等选定日志。重点标识代表操作影响，执行结果单独显示。授权下载不代表接收端已保存文件。点击「查看」可取得日志编号。敏感操作按审计记录查询，不套用使用统计的账号排除列表。
+- 首次升级到 `0031_usage_upload_details` 时，在本地核对历史文件清单。旧上传只显示日期，无法核实批次和文件名的记录仍计入汇总。导出日志和日报的留痕从本次升级开始。
+- 关闭 `ops.usage_dashboard` 会隐藏入口并暂停看板查询与日报导出，后台采集和操作日志照常记录。
 
 ## 巡检与备份恢复（WP13）
 
@@ -521,12 +569,12 @@ python scripts/rebuild_catalog.py --config 恢复目录/config.yaml \
 
 ## Windows 发布与上线验收
 
-从干净的 Git 工作区构建原生服务 ZIP，请使用 Python 3.12、与锁文件兼容的 Node 22.12+ 及 npm 10+，运行 `scripts/build_release.ps1` 或 `python scripts/build_release.py`。默认生成正式版，指定 `--version v1.1.23-rc.1` 可构建候选版。构建前会核对前端、锁文件、后端与版本号。包内包含 Vite 产物，目标 Windows 主机无需 Node。
+从干净的 Git 工作区构建原生服务 ZIP，请使用 Python 3.12、与锁文件兼容的 Node 22.12+ 及 npm 10+，运行 `scripts/build_release.ps1` 或 `python scripts/build_release.py`。默认生成正式版，指定 `--version v1.1.24-rc.1` 可构建候选版。构建前会核对前端、锁文件、后端与版本号。包内包含 Vite 产物，目标 Windows 主机无需 Node。
 
-本版 Docker 离线包复用 v1.1.22 已校验的运行环境。先在同一提交构建 Windows 原生包，将上一版 Docker ZIP 放入 `dist/`，确保本地已有 Git 标签 `v1.1.22`，再从仓库根目录运行以下命令。脚本会校验基础包摘要、后端依赖和提交编号，并从 Windows 包提取相同的前端文件。
+本版 Docker 离线包复用 v1.1.23 已校验的运行环境。先在同一提交构建 Windows 原生包，将上一版 Docker ZIP 放入 `dist/`，确保本地已有 Git 标签 `v1.1.23`，再从仓库根目录运行以下命令。脚本会校验基础包摘要、后端依赖和提交编号，并从 Windows 包提取相同的前端文件。
 
 ```sh
-python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.22-windows-docker-update.zip --base-sha 2479b6492a55d2e51c60b2d0041298d06737eb4e549d98ca66b89b36e176a25d --windows dist/nas-workbench-v1.1.23-windows.zip
+python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.23-windows-docker-update.zip --base-sha 2da10274f0692336ba9fe9df73ef4d12a1cd3f4cbfe8551a5d4e4a4f8cba76ec --windows dist/nas-workbench-v1.1.24-windows.zip
 ```
 
 部署、升级、回滚、自检和两类恢复操作详见 [Windows 部署运维手册](deploy/README.md)。自动化范围、性能和现场待验项见 [V1 候选验收报告](docs/V1-验收报告.md) 与 [50 项确认规则覆盖矩阵](docs/V1-规则覆盖矩阵.md)。

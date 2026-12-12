@@ -1,5 +1,32 @@
 # 开发与版本变更日志
 
+## V1.1.24 · 2026-12-13
+
+[v1.1.24 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.24) · [功能提交](https://github.com/OmNell/AI-for-Design-Assets/commit/a3425159fc10b1130e52820ebbda49caf25adb8b) · [本地验证与现场验收](PROGRESS.md#v1124--2026-12-13) · [部署和回退](../deploy/README.md)
+
+### AI 检索
+
+- 按商品主体、必选属性、偏好和排除项分组。搜索「红色背包或黑色雨伞」时，颜色跟随对应品类。单独移除背包的颜色限制，雨伞仍须为黑色。只搜「红色」时可以跨品类。
+- 关键词和向量检索先找候选，百炼再按原句和用户调整后的条件核对商品资料。工作台检查引用的字段、来源和归属。查找套装中的特定单品时，同一件可见单品须同时满足相关要求。
+- 页面区分资料不足、未完成核验和无匹配。核验服务不可用时，只展示本地能逐项确认的结果。默认沿用现有文本模型与正式向量，可另选查询、核验、复核和排序模型。[百炼检索配置](../README.md#百炼检索配置)
+
+### 企业对照表与上传
+
+- 「工作区 → 企业对照表」面向所有登录用户开放。按行业展开企业，可直接新增、编辑别名、调整所属行业，统一保存多项修改。多人同时编辑时，版本冲突会保留当前草稿。上传和终审页面可打开对照表，补录后刷新目录。
+- 最外层文件夹采用 `立项编号-企业名称-项目名称`，上传前分栏核对。旧格式用于新项目时自动转换，若转换会改变编号或企业则提示重新命名。既有项目、续传和补充沿用原目录，内部文件名保持不变。
+
+### 使用看板与审计
+
+- 员工可查看团队汇总和「我的上传」。管理员可从「成员明细」点击上传数量，查询实际上传人、完成时间、文件名、大小、项目内路径、企业、项目和批次状态。明细支持按北京时间查询，单次最多 90 天。
+- 管理员可在「敏感操作」按人员、类别和结果筛选权限变更、系统配置、资产操作、下载与导出、备份恢复等记录。操作影响和执行结果分别显示，可通过日志编号核对原记录。新增日报、操作日志和搜索日志导出记录。
+
+### 升级与安装
+
+数据库从 `0030_usage_dashboard` 迁移至 `0031_usage_upload_details`。旧上传记录仅在文件键、指纹和大小一致时补齐文件信息，时间保留到日期。无法核实的记录仍计入汇总。升级前请备份数据库、配置和密钥。
+
+- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-design-workbench-v1.1.24-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-design-workbench-v1.1.24-windows-docker-update.zip.sha256)。内含 linux/amd64 镜像，支持首次安装及从 v1.1.17 至 v1.1.23 的工作台 Docker 实例升级。回退切回旧卷，升级后新增的数据留在新版卷中。
+- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-workbench-v1.1.24-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-workbench-v1.1.24-windows.zip.sha256)。需 Windows x64、Python 3.12、NSSM 和可用的 Python 依赖源。
+
 ## V1.1.23 · 2026-12-12
 
 本版修复 17 项功能缺口。[功能提交](https://github.com/OmNell/AI-for-Design-Assets/commit/8e5268445db3c14c3b61250c2aefe460e97fc134) · [v1.1.23 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.23) · [部署和回退](../deploy/README.md)

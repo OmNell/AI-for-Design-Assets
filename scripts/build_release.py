@@ -104,7 +104,7 @@ def _run(*command: str, cwd: Path = ROOT) -> None:
 def check_version(version: str, root: Path = ROOT) -> None:
     match = VERSION.fullmatch(version)
     if not match:
-        raise ValueError("版本格式应为 v1.1.23 或 v1.1.23-rc.1")
+        raise ValueError("版本格式应为 v1.1.24 或 v1.1.24-rc.1")
     backend = tomllib.loads((root / "backend/pyproject.toml").read_text(encoding="utf-8"))
     frontend = json.loads((root / "frontend/package.json").read_text(encoding="utf-8"))
     lock = json.loads((root / "frontend/package-lock.json").read_text(encoding="utf-8"))
@@ -166,7 +166,7 @@ def build(version: str, dist: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="v1.1.23")
+    parser.add_argument("--version", default="v1.1.24")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--verify", type=Path)
     parser.add_argument("--expected-sha")

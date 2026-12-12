@@ -1,20 +1,20 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码和 Windows 发布包为 V1.1.23。请选择与现有部署方式相同的包。升级前先暂停写入并备份数据、配置和密钥。[版本变更日志](../docs/CHANGELOG.md#v1123--2026-12-12)
+当前源码和 Windows 发布包为 V1.1.24。请选择与现有部署方式相同的包。升级前先暂停写入并备份数据、配置和密钥。[版本变更日志](../docs/CHANGELOG.md#v1124--2026-12-13)
 
 ## Windows Docker 离线部署
 
-Windows Docker Desktop 使用 Linux 容器（linux/amd64）。下载离线部署包及校验文件，用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，再解压到新的固定目录。[Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-design-workbench-v1.1.23-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-design-workbench-v1.1.23-windows-docker-update.zip.sha256)
+Windows Docker Desktop 使用 Linux 容器（linux/amd64）。下载离线部署包及校验文件，用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，再解压到新的固定目录。[Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-design-workbench-v1.1.24-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-design-workbench-v1.1.24-windows-docker-update.zip.sha256)
 
-首次部署请先按包内说明填写本机的生产配置，再运行 `.\Install.ps1`。已有 v1.1.17（含送审热修版）至 v1.1.22 的工作台 Docker 实例使用下面的升级步骤，保留原安装目录和历次实际使用的升级目录。
+首次部署请先按包内说明填写本机的生产配置，再运行 `.\Install.ps1`。已有 v1.1.17（含送审热修版）至 v1.1.23 的工作台 Docker 实例使用下面的升级步骤，保留原安装目录和历次实际使用的升级目录。
 
 在维护窗口暂停写入，在新目录运行 `.\Upgrade.ps1 -Action Apply`。脚本从当前活动数据卷复制出新卷，再启动新版本执行数据库迁移。请预留一份现有数据卷及新镜像的空间。升级沿用目标电脑的数据、配置和密钥。
 
-核对 `/api/health` 返回版本 `1.1.23`。用原账号核对历史项目、批次和检索结果。以 A4 为必选尺寸检索，确认结果符合要求。如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。
+核对 `/api/health` 返回版本 `1.1.24`。用原账号核对历史项目、批次、企业对照表和看板上传明细。以品类和主色组合检索，确认两项必选条件同时生效。如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。
 
 ## Windows 原生服务部署前准备
 
-[Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-workbench-v1.1.23-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-workbench-v1.1.23-windows.zip.sha256)
+[Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-workbench-v1.1.24-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.24/nas-workbench-v1.1.24-windows.zip.sha256)
 
 - 一台公司管理的 64 位 Windows 主机，支持本机 ACL 的 SSD 数据盘，系统范围安装 Python 3.12。目标主机仅需 Python 和配置的依赖下载来源。公司断网时由 IT 在系统安装前准备批准的 Python 软件包镜像，并配置 pip 访问。
 - 一份原生服务 ZIP 和通过独立可信渠道取得的 SHA-256。NSSM 从公司批准的软件源或 NSSM 官方发行渠道取得，使用经 IT 核准的 Windows x64 二进制。记录二进制的 SHA-256 及文件属性的 `ProductVersion`，安装脚本同时检查两项。安装命令从已验证的解压目录运行。
@@ -42,7 +42,7 @@ Windows Docker Desktop 使用 Linux 容器（linux/amd64）。下载离线部署
 2. 在提升权限的 Windows PowerShell 中进入解压目录，执行：
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.23-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.24-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -50,10 +50,12 @@ Windows Docker Desktop 使用 Linux 容器（linux/amd64）。下载离线部署
 4. 检查 `logs/service.stdout.log` 和 `logs/service.stderr.log`。NSSM 在启动和运行期间按约 10 MiB 轮换这两类日志，应用日志按天轮换。浏览器从授权网段访问固定域名。确认看到首页并验证 `/api/health` 的生产模式和数据库状态。
 5. Windows 防火墙只创建一个工作台入站规则，适用 Domain 和 Private 配置文件，仅向填入的公司网段开放 TCP 8080。检查 GPO、默认入站策略及其他既有规则是否额外放行。不要使用 Any。
 
+原生服务首次安装时，生产配置默认开启恢复只读模式。核对历史资产并确认同一 NAS 工作区只有本实例写入后，在安装根目录的 `configuration/config.yaml` 中将 `recovery.read_only` 设为 `false`。在管理员 PowerShell 中运行 `Restart-Service -Name NASDesignWorkbench`，复查健康状态后再开放上传或企业对照表编辑。
+
 ## 首次登录和日常运营
 
 - 初始管理员用 NAS 账号登录。在「管理 → 角色管理」分配上传、初审、终审、管理员角色。拥有对应角色的提交人可参与本人批次的审核，同轮初审和终审须由不同账号执行。截图点包括角色表及同账号尝试完成两级审核的阻断结果。
-- 在企业行业对照表录入正式名称、序号和别名。固定 11 标签分别是品类、材质、主色、风格、节日场景、受众群体、使用场景、尺寸、工艺、物料名称、结构。管理员可维护填写说明和排序，字段身份固定。截图点包括对照表、固定字段和排序。
+- 登录成员可在「工作区 → 企业对照表」按行业录入企业标准名和别名，序号由系统分配。固定 11 标签分别是品类、材质、主色、风格、节日场景、受众群体、使用场景、尺寸、工艺、物料名称、结构。管理员可维护填写说明和排序，字段身份固定。截图点包括对照表、固定字段和排序。
 - 从「设置」填写百炼 API、识图、文本和向量模型，执行三项连接测试。升级向量模型使用候选索引全量核验和切换功能。截图点包括三个模型状态和候选覆盖率。
 - 「管理 → 运营管理」查看中国标准时间 02:00 巡检和 03:00 备份。需要时手动补跑。若巡检报告档案损坏，由终审角色发起修复草稿并经两级审核。临时区只清理已核实的终态批次或孤儿文件，按个人 NAS 会话核对和确认。保留操作日志。
 
@@ -83,15 +85,16 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.20 至 V1.1.23 的 Alembic 头版本为 `0030_usage_dashboard`。从 V1.1.19 升级时，在 `0029_product_remix` 上自动执行新增迁移。从 V1.1.18 或 12 月 7 日的送审热修升级时，由 `0028_action_receipts` 开始。从 V1.1.17 升级时，由 `0027_company_map_retirement` 开始。从 V1.1.16 升级时，按顺序执行以下迁移。
+本次看板升级的 Alembic 头版本为 `0031_usage_upload_details`，接续已发布 V1.1.20 至 V1.1.23 的 `0030_usage_dashboard`。从 V1.1.19 升级时，在 `0029_product_remix` 上自动执行新增迁移。从 V1.1.18 或 12 月 7 日的送审热修升级时，由 `0028_action_receipts` 开始。从 V1.1.17 升级时，由 `0027_company_map_retirement` 开始。从 V1.1.16 升级时，按顺序执行以下迁移。
 
 - `0026_todo_acknowledgements` 保存每个账号已确认的提醒。
-- `0027_company_map_retirement` 增加企业和行业的删除标记。现有条目升级后仍可选择，历史项目和审核记录保留原归属。管理员以后从对照表删除条目时，NAS 目录和原编号会保留。
+- `0027_company_map_retirement` 增加企业和行业的删除标记。现有条目升级后仍可选择，历史项目和审核记录保留原归属。成员从对照表删除条目时，NAS 目录和原编号会保留。
 - `0028_action_receipts` 登记正在处理的业务请求，为操作日志的对象查询和任务类型查询增加索引。
 - `0029_product_remix` 新增二创会话、操作回执、消息、方案确认和生成记录五张表。原账号、资产、审核记录与 NAS 文件继续沿用。
 - `0030_usage_dashboard` 新增统计覆盖、每日活跃、上传、搜索与首次入库五张表。首次迁移时记录采集起点。默认按北京时间统计，迁移前的日期显示「未采集」。
+- `0031_usage_upload_details` 保留上传完成时刻、批次号、项目文件夹名与文件相对路径，并为按账号查上传及按时间查日志增加索引。升级时会在本地数据库核对历史批次清单，文件键、内容指纹和大小一致时补齐文件信息。旧记录只保留上传日期，无法核实的文件仍计入原统计。
 
-核对 `/api/health` 的版本。使用源码启动时应为 `1.1.23`，使用Windows 原生正式包时应为 `v1.1.23`。用测试批次提交审核，刷新后核对送审单号，并在运营管理的操作日志中按单号查找结果。再到「管理 → 对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用原功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
+核对 `/api/health` 的版本。使用源码启动时应为 `1.1.24`，使用 Windows 原生正式包时应为 `v1.1.24`。用测试批次提交审核，刷新后核对送审单号，并在运营管理的操作日志中按单号查找结果。再到「工作区 → 企业对照表」检查原有行业、企业、别名及编号。从 V1.1.11 或更高版本升级可沿用原功能开关配置。从 V1.1.10 升级还需绑定开关负责人。公司已确认的节假日和调班日期可按「审核工作日历」配置。
 
 从正式 V1.1.18 升级时，WP10 的「库内产品二创」默认关闭。需要开放时，由绑定负责人在「管理 → 功能开关」单独启用，并检查正式资产浏览及预览已开启。参考图外发由部署配置 `remix.allow_images` 单独控制，默认关闭。已启用过二创的内部试用库会沿用其保存的开关状态。若将这类实例用作隐藏发布，负责人应先关闭二创并用普通账号复核。[二创使用和模型环境](../docs/库内产品二创-试用与验收.md)
 

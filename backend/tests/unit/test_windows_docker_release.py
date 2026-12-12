@@ -34,18 +34,21 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert f"fresh-version={VERSION}" in install
     assert health in upgrade and f'$next = "{prefix}' in upgrade
     assert f"$volume -notmatch '^{prefix}[0-9a-f]{{32}}$'" in upgrade
+    assert "('0031_usage_upload_details',)" in upgrade
+    assert "0031_usage_upload_details" in (DEPLOY / "升级说明.txt").read_text(encoding="utf-8")
 
 
-def test_upgrade_accepts_both_122_volume_types_and_rejects_other_names():
+@pytest.mark.parametrize("patch", [22, 23])
+def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
-    rule = next(line for line in upgrade.splitlines() if "$ImageName -eq 'nas-design-workbench:1.1.22'" in line)
+    rule = next(line for line in upgrade.splitlines() if f"$ImageName -eq 'nas-design-workbench:1.1.{patch}'" in line)
     pattern = rule.split("$VolumeName -match '")[1].split("'")[0]
-    prefix = "nas-design-workbench-state-v122-"
+    prefix = f"nas-design-workbench-state-v1{patch}-"
     assert "return '0030_usage_dashboard'" in rule
     assert re.fullmatch(pattern, prefix + "clean")
     assert re.fullmatch(pattern, prefix + "a1" * 16)
     assert not re.fullmatch(pattern, prefix + "clean-copy")
-    assert not re.fullmatch(pattern, "nas-design-workbench-state-v123-clean")
+    assert not re.fullmatch(pattern, f"nas-design-workbench-state-v1{patch + 1}-clean")
 
 
 def test_fresh_install_can_resume_but_does_not_overwrite_data(tmp_path):
