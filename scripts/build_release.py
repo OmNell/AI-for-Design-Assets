@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""使用已锁定前端依赖构建并验证 Windows 候选发布 ZIP。"""
+"""使用已锁定前端依赖构建并验证 Windows 正式版或候选版 ZIP。"""
 from __future__ import annotations
 
 import argparse
@@ -8,13 +8,16 @@ import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
+import runpy
 import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
+VERSION = re.compile(r"v(\d+\.\d+\.\d+)(?:-rc\.\d+)?")
 MANIFEST = "RELEASE.json"
 REQUIRED = {"backend/app/main.py", "backend/app/static/index.html", "backend/pyproject.toml",
             "backend/alembic.ini", "backend/config.production.example.yaml", "deploy/install.ps1",
@@ -73,7 +76,7 @@ def verify(package: Path, expected_sha: str | None = None, extract: Path | None 
         listed = manifest["files"]
         if manifest["format"] != 1 or set(names) != {*listed, MANIFEST} or not REQUIRED <= set(listed):
             raise ValueError("发布包文件与清单不一致")
-        if not re.fullmatch(r"v\d+\.\d+\.\d+(?:-rc\.\d+)?", manifest["version"]):
+        if not VERSION.fullmatch(manifest["version"]):
             raise ValueError("不支持的发布版本")
         if not any(name.startswith("backend/app/static/assets/") and name.endswith(".js") for name in listed):
             raise ValueError("发布包缺少 Vite 构建产物")
@@ -98,9 +101,27 @@ def _run(*command: str, cwd: Path = ROOT) -> None:
     subprocess.run(command, cwd=cwd, check=True)
 
 
+def check_version(version: str, root: Path = ROOT) -> None:
+    match = VERSION.fullmatch(version)
+    if not match:
+        raise ValueError("版本格式应为 v1.1.23 或 v1.1.23-rc.1")
+    backend = tomllib.loads((root / "backend/pyproject.toml").read_text(encoding="utf-8"))
+    frontend = json.loads((root / "frontend/package.json").read_text(encoding="utf-8"))
+    lock = json.loads((root / "frontend/package-lock.json").read_text(encoding="utf-8"))
+    versions = {
+        "backend/pyproject.toml": backend["project"]["version"],
+        "backend/app/__init__.py": runpy.run_path(str(root / "backend/app/__init__.py"))["__version__"],
+        "frontend/package.json": frontend["version"],
+        "frontend/package-lock.json": lock["version"],
+        "frontend/package-lock.json packages": lock["packages"][""]["version"],
+    }
+    for name, actual in versions.items():
+        if actual != match[1]:
+            raise ValueError(f"{name} 版本 {actual} 与发布版本 {version} 不一致")
+
+
 def build(version: str, dist: Path) -> Path:
-    if not re.fullmatch(r"v\d+\.\d+\.\d+-rc\.\d+", version):
-        raise ValueError("构建阶段只接受候选版本，例如 v1.1.22-rc.1")
+    check_version(version)
     if sys.version_info[:2] != (3, 12):
         raise ValueError("发布构建需要 Python 3.12")
     _run("git", "diff", "--quiet", "HEAD", "--")
@@ -115,7 +136,9 @@ def build(version: str, dist: Path) -> Path:
     _run(npm, "ci", cwd=ROOT / "frontend")
     _run(npm, "run", "check", cwd=ROOT / "frontend")
     # Vite 的 outDir 直接指向后端静态资源目录。
-    paths = {p for p in subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0") if p and eligible(p)}
+    tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode().split("\0")
+    # 旧版清单仍可校验。新构建仅附原生服务部署入口，Docker 脚本随离线镜像分发。
+    paths = {p for p in tracked if p and eligible(p) and not p.startswith("deploy/windows-docker/")}
     paths.update(p.relative_to(ROOT).as_posix() for p in (ROOT / "backend/app/static").rglob("*") if p.is_file())
     if not REQUIRED <= paths:
         raise ValueError("缺少已纳入 Git 的发布文件或 Vite 产物")
@@ -143,7 +166,7 @@ def build(version: str, dist: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="v1.1.22-rc.1")
+    parser.add_argument("--version", default="v1.1.23")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--verify", type=Path)
     parser.add_argument("--expected-sha")

@@ -3,9 +3,9 @@
 param([string]$ConfigPath = (Join-Path $PSScriptRoot 'config.yaml'))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$tag = 'nas-design-workbench:1.1.22'
+$tag = 'nas-design-workbench:1.1.23'
 $project = 'nas-design-workbench'
-$volume = 'nas-design-workbench-state-v122-clean'
+$volume = 'nas-design-workbench-state-v123-clean'
 $owner = 'windows-docker-v1'
 $composePath = Join-Path $PSScriptRoot 'compose.yaml'
 $compose = @('compose', '--project-name', $project, '--project-directory', $PSScriptRoot, '-f', $composePath)
@@ -17,7 +17,7 @@ function Invoke-Docker {
 
 function Assert-VolumeOwner {
     $info = @(Invoke-Docker volume inspect $volume | Out-String | ConvertFrom-Json)[0]
-    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.22') {
+    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.23') {
         throw 'The target volume belongs to another installation.'
     }
 }
@@ -69,7 +69,7 @@ try {
         Invoke-Docker image load --input (Join-Path $PSScriptRoot 'workbench-image.tar.gz') | Out-Host
         if ((Invoke-Docker image inspect --format '{{.Os}}/{{.Architecture}}' $tag) -ne 'linux/amd64') { throw 'Unexpected image architecture.' }
         if ($volumes -notcontains $volume) {
-            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.22' $volume | Out-Host
+            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.23' $volume | Out-Host
             Assert-VolumeOwner
         }
         $init = Join-Path $PSScriptRoot 'init-volume.py'
@@ -79,7 +79,7 @@ try {
     $id = Invoke-Docker @compose ps -aq web
     for ($n = 0; $n -lt 75; $n++) {
         $health = Invoke-Docker inspect --format '{{.State.Health.Status}}' $id
-        if ($health -eq 'healthy') { Write-Host "Workbench 1.1.22 is healthy. State volume: $volume"; return }
+        if ($health -eq 'healthy') { Write-Host "Workbench 1.1.23 is healthy. State volume: $volume"; return }
         if ($health -eq 'unhealthy') { break }
         Start-Sleep -Seconds 2
     }

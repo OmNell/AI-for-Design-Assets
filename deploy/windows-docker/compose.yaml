@@ -1,7 +1,7 @@
 name: nas-design-workbench
 services:
   web:
-    image: nas-design-workbench:1.1.22
+    image: nas-design-workbench:1.1.23
     platform: linux/amd64
     pull_policy: never
     restart: unless-stopped
@@ -14,12 +14,12 @@ services:
     volumes:
       - state:/state
     healthcheck:
-      test: ["CMD", "python", "-c", "import json,urllib.request; h=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert h['mode']=='prod' and h['version'].lstrip('v')=='1.1.22' and h['database_available']"]
+      test: ["CMD", "python", "-c", "import json,urllib.request; h=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert h['mode']=='prod' and h['version'].lstrip('v')=='1.1.23' and h['database_available']"]
       interval: 10s
       timeout: 5s
       start_period: 30s
       retries: 6
 volumes:
   state:
-    name: nas-design-workbench-state-v122-clean
+    name: nas-design-workbench-state-v123-clean
     external: true

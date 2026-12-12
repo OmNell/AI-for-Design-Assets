@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $project = 'nas-design-workbench'
 $originalVolume = 'nas-design-workbench-state'
-$tag = 'nas-design-workbench:1.1.22'
+$tag = 'nas-design-workbench:1.1.23'
 $previousTag = 'nas-design-workbench:1.1.18'
 $legacy = 'nas-design-workbench:1.1.17'
 $hotfix = 'nas-design-workbench:1.1.17-reviewfix-20261207'
@@ -47,8 +47,9 @@ function Get-SourceRevision([string]$ImageName, [string]$VolumeName) {
     if ($ImageName -eq 'nas-design-workbench:1.1.19' -and $VolumeName -match '^nas-design-workbench-state-v119-[0-9a-f]{32}$') { return '0029_product_remix' }
     if ($ImageName -eq 'nas-design-workbench:1.1.20' -and $VolumeName -match '^nas-design-workbench-state-v120-[0-9a-f]{32}$') { return '0030_usage_dashboard' }
     if ($ImageName -eq 'nas-design-workbench:1.1.21' -and $VolumeName -match '^nas-design-workbench-state-v121-[0-9a-f]{32}$') { return '0030_usage_dashboard' }
+    if ($ImageName -eq 'nas-design-workbench:1.1.22' -and $VolumeName -match '^nas-design-workbench-state-v122-(?:clean|[0-9a-f]{32})$') { return '0030_usage_dashboard' }
     if ($ImageName -eq $previousTag -and $VolumeName -match '^nas-design-workbench-state-v118-[0-9a-f]{32}$') { return '0028_action_receipts' }
-    throw 'Expected an existing v1.1.21, v1.1.20, v1.1.19, v1.1.18, v1.1.17 or v1.1.17 review hotfix installation.'
+    throw 'Expected an existing v1.1.22, v1.1.21, v1.1.20, v1.1.19, v1.1.18, v1.1.17 or v1.1.17 review hotfix installation.'
 }
 
 function Get-ComposeArgs([string]$Folder,[string[]]$ComposeFiles) {
@@ -119,9 +120,9 @@ try {
     $files = @(Get-ComposeFiles $web)
     if ($Action -eq 'Rollback') {
         if ($web.Config.Image -ne $tag -or $files.Count -lt 2 -or
-            $volume -notmatch '^nas-design-workbench-state-v122-[0-9a-f]{32}$' -or
+            $volume -notmatch '^nas-design-workbench-state-v123-[0-9a-f]{32}$' -or
             [IO.Path]::GetFileName($files[-1]) -ne "compose-$volume.yml") {
-            throw 'This container does not have a v1.1.22 rollback configuration.'
+            throw 'This container does not have a v1.1.23 rollback configuration.'
         }
         $previous = @(Get-ComposeArgs $folder $files[0..($files.Count - 2)])
         $model = Invoke-Docker @previous config --format json | Out-String | ConvertFrom-Json
@@ -153,9 +154,9 @@ try {
     Test-Package
     Invoke-Docker image load --input (Join-Path $PSScriptRoot 'workbench-image.tar.gz') | Out-Host
     if ((Invoke-Docker image inspect --format '{{.Os}}/{{.Architecture}}' $tag) -ne 'linux/amd64') { throw 'Image verification failed.' }
-    $next = "nas-design-workbench-state-v122-$([Guid]::NewGuid().ToString('N'))"
+    $next = "nas-design-workbench-state-v123-$([Guid]::NewGuid().ToString('N'))"
     $override = Join-Path $PSScriptRoot ("compose-" + $next + ".yml")
-    $health = "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert r['mode']=='prod' and r['version'].lstrip('v')=='1.1.22' and r['database_available']"
+    $health = "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert r['mode']=='prod' and r['version'].lstrip('v')=='1.1.23' and r['database_available']"
     $healthYaml = ConvertTo-Json -Compress -InputObject @('CMD','python','-c',$health)
     @("services:","  web:","    image: $tag","    healthcheck:","      test: $healthYaml","volumes:","  state:","    name: $next","    external: true") | Set-Content -LiteralPath $override -Encoding Ascii
     $updated = $base + @('-f',$override)

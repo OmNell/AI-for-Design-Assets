@@ -1,5 +1,42 @@
 # 开发与版本变更日志
 
+## V1.1.23 · 2026-12-12
+
+本版修复 17 项功能缺口。[功能提交](https://github.com/OmNell/AI-for-Design-Assets/commit/8e5268445db3c14c3b61250c2aefe460e97fc134) · [v1.1.23 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.23) · [部署和回退](../deploy/README.md)
+
+### 入库、双审与恢复
+
+1. 修改替换目标后必须重新确认套装关系。过期页面无法保存旧关系或继续送审。
+2. 提前拦截系统保留名、与标准目录同名的文件，以及超过 200 字符的正式路径。检查覆盖原件和系统生成的文件。
+3. 核对时追加再移除套装主图，入库仍会保留合法空目录。
+4. 待审的 1600 像素预览缺失或损坏时，使用当前查看人的 NAS 权限核对原件指纹后重建。
+5. 首次入库文件在 NAS 改名但内容未变时，可经巡检和双审更新档案路径与恢复凭据。
+6. 原件被覆盖后，补传文件须与巡检发现的新内容完全一致。双审通过后保留旧指纹，并标明原件已不可用。旧文件内容仍需从备份找回。
+7. 部分作废时拦截同批作废套装及其关联单品的操作。
+
+### 补传、协作与检索
+
+8. 补传套装的 AI 推荐覆盖项目已有单品及本批新增单品。候选信息脱敏后按临时序号发送，关系经人工确认后生效。
+9. 责任转交后，原上传人仍可在终审通过前填写原因终止批次。
+10. 管理员可集中查找待核对批次、转交责任人或解除占用。
+11. AI 检索在关键词与向量两路保留 A4 等必选尺寸，并提示检索降级情况。
+12. 快速匹配支持同时输入商品编号和关键词。
+13. 多值标签中单独的「无法确定」「无法判断」不再参与有效标签匹配。
+
+### 运维与审计
+
+14. 备份页显示只读模式等导致备份暂停的实际原因。
+15. 管理员可查看批次任务，按开关状态重试最新的失败缩略图任务。
+16. 普通业务总开关的影响在台账和预览中可见，保留各子开关原配置。
+17. 按批次查询和导出脱敏的 AI 推荐记录与首次入库、补传商品发号对应关系。
+
+### 部署
+
+数据库沿用 `0030_usage_dashboard`。升级前备份数据、配置和密钥，保留原安装目录。两种部署包共用同一提交和前端产物。
+
+- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-workbench-v1.1.23-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-workbench-v1.1.23-windows.zip.sha256)。需 Windows x64、Python 3.12、NSSM 和可用的 Python 依赖源。
+- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-design-workbench-v1.1.23-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.23/nas-design-workbench-v1.1.23-windows-docker-update.zip.sha256)。内含 linux/amd64 镜像，支持首次部署及从 v1.1.17 至 v1.1.22 的工作台 Docker 实例升级。回退会切回旧卷，升级后新增的记录保留在新卷中。
+
 ## V1.1.22 · 2026-12-10
 
 - AI 自然语言搜索区分必选条件与偏好。查找「蓝色的毛巾」时，关键词和向量候选都要满足已确认的品类与主色；「毛巾，最好是蓝色」允许显示其他颜色的毛巾。品类校验区分「毛巾」和「毛巾架」，颜色校验支持浅蓝、藏青等常用色调。

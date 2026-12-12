@@ -19,7 +19,7 @@ function Assert-Windows {
 
 function Get-Python312 {
     $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
-    $probe = 'import struct,sys; assert sys.version_info[:2] == (3,12) and struct.calcsize("P") == 8; print(sys.executable)'
+    $probe = 'import sys; assert sys.version_info[:2] == (3,12) and sys.maxsize > 2**32; print(sys.executable)'
     if ($launcher) { $answer = & $launcher.Source '-3.12' '-c' $probe }
     else { $answer = & python.exe '-c' $probe }
     if ($LASTEXITCODE -ne 0 -or !$answer) { throw '请安装 64 位 Python 3.12，并选择系统范围安装。' }
