@@ -83,6 +83,19 @@ class FeatureFlags:
         return next((blocked for dependency in DEPENDENCIES.get(key, ())
                      if (blocked := FeatureFlags.blocker(values, dependency))), None)
 
+    @staticmethod
+    def availability_blocker(values: dict[str, bool], key: str) -> str | None:
+        # 这里只描述普通业务操作入口。后台任务仍按自身检查点和依赖开关运行。
+        if reason := FeatureFlags.blocker(values, key):
+            return reason
+        if not values.get(BUSINESS, True) and (
+            key.startswith(("upload.", "review.", "audit.", "catalog.", "search.", "postop."))
+            or key in {"nas.browse", "nas.preview", "nas.download", "ai.batch_tag", "ai.retry",
+                       "ai.pre_description", "ops.usage_dashboard"}
+        ):
+            return BUSINESS
+        return None
+
     def checkpoint(self, session: Session, key: str, *, manual: bool = False) -> None:
         _, _, values, damaged = self.state(session)
         if reason := (key if damaged else self.blocker(values, key)):
@@ -109,7 +122,7 @@ class FeatureFlags:
 
     def describe(self, values: dict[str, bool]) -> list[dict]:
         return [{"key": item.key, "label": item.label, "package": item.package, "impact": item.impact,
-                 "enabled": values.get(item.key, item.default_enabled), "blocked_by": self.blocker(values, item.key)}
+                 "enabled": values.get(item.key, item.default_enabled), "blocked_by": self.availability_blocker(values, item.key)}
                 for item in FEATURES.values()]
 
     def proposed(self, session: Session, revision: int, changes: dict[str, bool]) -> tuple[Setting | None, dict[str, bool], dict[str, bool]]:

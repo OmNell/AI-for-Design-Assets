@@ -44,6 +44,20 @@ def project(code, *, published):
                    status="active" if published else "ingesting", ingested_at=utcnow() if published else None)
 
 
+def test_schedule_reports_actual_production_gate(production):
+    system, _ = production
+    database = system.auth.database
+    assert "没有已发布资产" in system.backup_schedule().write_blocked_reason
+    with database.session() as session:
+        session.add(project("P-01", published=True))
+    blocked = system.backup_schedule()
+    assert blocked.paused and "核验" in blocked.write_blocked_reason
+    with database.session() as session:
+        session.add(Setting(key=policy.ASSET_RECOVERY_CONFIRMED, value=True, encrypted=False))
+    ready = system.backup_schedule()
+    assert not ready.paused and ready.write_blocked_reason is None
+
+
 def test_production_backup_requires_verified_state_and_formal_assets(production):
     system, backup = production
     database = system.auth.database

@@ -6,16 +6,21 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
 import {
-  ackFinding, backupDownload, createRepairs, executeCleanup, exportLogs, getBackups, getBackupSchedule, getCleanup, getErrors,
+  ackFinding, getJobs, backupDownload, createRepairs, executeCleanup, exportLogs, getBackups, getBackupSchedule, getCleanup, getErrors,
   getFindings, getOpsLogs, getRepairs, getRuns, getSearchLogs, getSystem, previewCleanup, rebuildThumbs,
   retrySystem, runMaintenance, saveSystem, type CleanupPreview, type SystemJob, type SystemParameters,
 } from '../api/maintenance'
+import { getAdminBatches, type BatchSummary } from '../api/upload'
+import { operationHref, operationLabels } from '../api/operations'
+import { changeOwner } from '../api/review'
+import { OwnerModal } from '../components/review/ReviewModals'
 import { AdminLinks } from '../components/AdminLinks'
 import { formatBytes } from '../lib/terms'
 
 const linkClass = 'text-sm text-blue-700 underline underline-offset-4'
-const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区清理', errors: '异常任务', logs: '操作日志', search: '搜索日志', settings: '系统参数', tools: '维护工具' }
+const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区清理', batches: '批次管理', jobs: '后台任务', errors: '异常任务', logs: '操作日志', search: '搜索日志', settings: '系统参数', tools: '维护工具' }
 const kindNames: Record<string, string> = { moved: '违规移动', modified: '内容变化', unregistered: '未登记', missing: '文件丢失',
+  thumb: '批次缩略图', ai_tag_batch: '批次打标', postop: '正式资产变更', ingest: '入库', asset_recovery: '资产恢复',
   archive_broken: '档案异常', inspection: '巡检', backup: '备份', catalog_thumb: '缩略图重建',
   embed_index: '向量候选索引', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图', review_submit: '提交审核核验', remix_prompt: '二创提示词生成' }
 const time = (value: string | null, timeZone?: string) => value ?
@@ -109,6 +114,14 @@ function Inspection() {
         <td><details><summary className="cursor-pointer">{item.auto_fixed ? '已纠正实际路径' : item.resolved_at ? '已修复' : item.acknowledged_at ? '已知悉' : '查看详情'}</summary>
           <p className="break-all">{item.detail}</p>{item.acknowledged_at && <p>账号 #{item.acknowledged_by} · {time(item.acknowledged_at)}</p>}</details></td>
         <td>{item.project_id && <Link className={linkClass} to={`/projects/${item.project_id}`}>项目</Link>}
+          {!item.resolved_at && item.kind === 'archive_broken' && available('ops.archive_repair') &&
+            <Link className="ui-button ui-secondary" to="/archive/repairs">申请双审修复</Link>}
+          {!item.resolved_at && item.kind === 'modified' && item.project_id && item.file_id &&
+            available('postop.supplement') && available('postop.replace') &&
+            <div className="mt-2 text-xs text-slate-600">
+              对有效文件，可上传与巡检结果一致的同名文件并选择替换，提交两级审核。
+              <Link className="ui-button ui-secondary" to={`/upload?project=${item.project_id}`}>发起补充替换</Link>
+            </div>}
           {available('ops.findings_ack', false) && !item.acknowledged_at && !item.resolved_at && <Button primary={false} disabled={ack.isPending} onClick={() => ack.mutate(item.id)}>标记已知悉</Button>}</td>
       </tr>)}</Table>
       {findings.data?.length === 0 && <Quiet>没有符合筛选条件的发现。</Quiet>}
@@ -122,12 +135,18 @@ function Backups() {
   const available = useFeatureVisibility()
   const backups = useQuery({ queryKey: ['maintenance', 'backup'], queryFn: getBackups, refetchInterval: 5000 })
   const schedule = useQuery({ queryKey: ['maintenance', 'backup-schedule'], queryFn: getBackupSchedule, refetchInterval: 5000 })
-  return <div className="space-y-4"><Trigger kind="backup" />
+  return <div className="space-y-4">
+    {schedule.data?.write_blocked_reason
+      ? <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{schedule.data.write_blocked_reason}</p>
+      : <Trigger kind="backup" />}
     <Load loading={schedule.isPending} error={schedule.error}>
       {schedule.data && <dl className="flex flex-wrap gap-x-6 gap-y-2 text-sm">
         <div><dt className="text-slate-600">上次成功备份</dt><dd>{time(schedule.data.last_success_at, 'Asia/Shanghai')}</dd></div>
         <div><dt className="text-slate-600">下次计划备份（北京时间）</dt><dd>{time(schedule.data.next_scheduled_at, 'Asia/Shanghai')}
           {(schedule.data.paused || !available('ops.backup_schedule', false)) && '（定时备份已暂停）'}</dd></div>
+        <div><dt className="text-slate-600">定时备份开关</dt><dd>{available('ops.backup_schedule', false) ? '开启' : '关闭'}</dd></div>
+        <div><dt className="text-slate-600">实际执行状态</dt>
+          <dd>{schedule.data.paused || !available('ops.backup_schedule', false) ? '已暂停' : '可按计划执行'}</dd></div>
       </dl>}
     </Load>
     <Quiet>归档包含用于恢复的密钥。仅授权管理员可下载，请存放于受限位置。</Quiet>
@@ -266,7 +285,7 @@ function Errors() {
       <option key={key} value={key}>{label}</option>)}</select></label>
     <Load loading={errors.isPending} error={errors.error}>
     <Table columns={['异常', '原因', '相关对象', '处理入口']}>{errors.data?.items.map((row, index) => <tr key={`${row.kind}-${row.object_id}-${index}`}>
-      <td>{kindNames[row.kind] ?? row.kind}</td><td className="break-all">{row.reason}</td>
+      <td>{kindNames[row.kind] ?? row.kind}</td><td className="break-all">{row.reason}{row.kind === 'thumb' && (row.retry === 'system' ? <ThumbRetryHelp /> : <Quiet>此任务已失效，请查看批次最新状态。</Quiet>)}</td>
       <td>{row.batch_id ? <Link className={linkClass} to={`/batches/${row.batch_id}`}>批次 #{row.batch_id}</Link> : `#${row.object_id}`}</td>
       <td>{available('ops.job_retry', false) && row.retry === 'system' && row.job_id &&
         (row.retry_features ?? []).every(feature => available(feature, false)) &&
@@ -281,6 +300,7 @@ function Errors() {
         {row.kind === 'archive_broken' && <Link className="ui-button ui-secondary" to="/archive/repairs">修复申请列表</Link>}</td>
     </tr>)}</Table>{errors.data?.total === 0 && <Quiet>暂无待处理异常。</Quiet>}
     {retry.error && <p role="alert" className="text-red-800">{message(retry.error)}</p>}
+    {retry.isSuccess && <p role="status">任务已重新排队，请在后台任务中查看执行结果。</p>}
     {retryVector.error && <p role="alert" className="text-red-800">{message(retryVector.error)}</p>}
     {retryVector.isSuccess && <p role="status">已提交向量重试。</p>}
     <p className="mt-2 text-sm">共 {errors.data?.total} 条</p>
@@ -339,6 +359,8 @@ export function MaintenancePage() {
     {selected === 'inspection' && <Inspection />}
     {selected === 'backup' && <Backups />}
     {selected === 'cleanup' && <Cleanup />}
+    {selected === 'batches' && <BatchManagement />}
+    {selected === 'jobs' && <BackgroundJobs />}
     {selected === 'errors' && <Errors />}
     {selected === 'logs' && <Logs key="ops" search={false} />}
     {selected === 'search' && <Logs key="search" search />}
@@ -364,4 +386,115 @@ export function ArchiveRepairsPage() {
     {create.data?.map(row => <p className="text-sm" key={row.project_id}>{row.error ?? <Link className="ui-button ui-secondary" to={`/batches/${row.batch_id}/operation`}>打开修复草稿 #{row.batch_id}</Link>}</p>)}
     {create.error && <p role="alert" className="text-red-800">{message(create.error)}</p>}
   </div></Panel>
+}
+
+const batchStates = ['待核对', '已驳回', '待初审', '待终审', '上传中', '上传中断', '已暂存', 'AI 处理中',
+  'AI 处理失败', '入库中', '入库异常', '已入库', '已终止', '已撤回']
+
+function BatchManagement() {
+  const available = useFeatureVisibility()
+  const cache = useQueryClient()
+  const [status, setStatus] = useState('待核对')
+  const [filter, setFilter] = useState('')
+  const [page, setPage] = useState(1)
+  const [selected, setSelected] = useState<BatchSummary>()
+  const batches = useQuery({ queryKey: ['maintenance', 'batches', status], queryFn: ({ signal }) => getAdminBatches(status, signal) })
+  const change = useMutation({
+    mutationFn: (user: number) => changeOwner(selected!.id, user),
+    onSuccess: () => {
+      setSelected(undefined)
+      void cache.invalidateQueries({ queryKey: ['maintenance', 'batches'] })
+      for (const key of ['batch', 'batches', 'todos', 'operation', 'review']) void cache.invalidateQueries({ queryKey: [key] })
+    },
+  })
+  const needle = filter.trim().toLowerCase()
+  const rows = (batches.data ?? []).filter(row =>
+    [row.batch_no, row.folder_name, row.owner_name].some(field => field?.toLowerCase().includes(needle)))
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 50)))
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-end gap-3">
+      <label className="text-sm">批次状态<select className="field ml-2" value={status}
+        onChange={event => { setStatus(event.target.value); setPage(1) }}>
+        <option value="">全部状态</option>{batchStates.map(state => <option key={state}>{state}</option>)}</select></label>
+      <label className="text-sm">查找批次<input className="field ml-2" type="search" placeholder="批次号、文件夹或责任人"
+        value={filter} onChange={event => { setFilter(event.target.value); setPage(1) }} /></label>
+      <Button primary={false} disabled={batches.isFetching} onClick={() => void batches.refetch()}>刷新批次</Button>
+    </div>
+    <Load loading={batches.isPending} error={batches.error}>
+      <Table columns={['批次号与文件夹', '类型与进度', '责任人', '最近更新', '操作']}>
+        {rows.slice((current - 1) * 50, current * 50).map(row => {
+          const pending = ['待核对', '已驳回'].includes(row.status)
+          return <tr key={row.id}>
+            <td className="break-all"><Link className={linkClass} to={`/batches/${row.id}`}>{row.batch_no}</Link><p>{row.folder_name}</p></td>
+            <td>{row.kind === 'ingest' ? '首次入库' : operationLabels[row.kind]} · {row.display_status}</td>
+            <td>{row.owner_name ?? '—'}</td><td>{time(row.updated_at)}</td>
+            <td><div className="flex flex-wrap items-center gap-3">
+              {pending && <Link className={linkClass} to={operationHref(row.id, row.kind, row.status)}>查看核对</Link>}
+              {pending && row.owner_id && available('ops.owner_change', false) &&
+                <Button primary={false} onClick={() => { change.reset(); setSelected(row) }}>更换责任人</Button>}
+              {['待初审', '待终审'].includes(row.status) &&
+                <Link className={linkClass} to={`/review/${row.id}`}>查看审核与释放领取</Link>}
+            </div></td></tr>
+        })}
+      </Table>
+      <Quiet>{rows.length ? `共 ${rows.length} 个批次` : '没有符合条件的批次。'}</Quiet>
+      <Pager page={current} setPage={setPage} more={current * 50 < rows.length} />
+    </Load>
+    {selected?.owner_id && <OwnerModal ownerId={selected.owner_id} busy={change.isPending}
+      onSave={user => change.mutate(user)} error={change.error ? message(change.error) : ''}
+      onClose={() => { if (!change.isPending) setSelected(undefined) }} />}
+    {change.isSuccess && <p role="status">责任人已更换为 {change.data.owner_name}。</p>}
+  </div>
+}
+
+function ThumbRetryHelp() {
+  return <Quiet>临时读取失败可重试。原会话失效时请原操作人重新登录。若图片损坏，请上传人重新提供可解码的原图。</Quiet>
+}
+
+const jobStates: Record<string, string> = { queued: '排队中', running: '执行中', failed: '失败', done: '已完成', paused: '已暂停' }
+
+function BackgroundJobs() {
+  const available = useFeatureVisibility()
+  const cache = useQueryClient()
+  const [status, setStatus] = useState('')
+  const [kind, setKind] = useState('')
+  const [page, setPage] = useState(1)
+  const jobs = useQuery({ queryKey: ['maintenance', 'jobs'], queryFn: ({ signal }) => getJobs(signal),
+    refetchInterval: query => query.state.data?.some(job => job.status === 'running' || (job.status === 'queued' && !job.pause_reason)) ? 5000 : false })
+  const retry = useMutation({ mutationFn: retrySystem, onSuccess: () => { void cache.invalidateQueries({ queryKey: ['maintenance'] }) } })
+  const rows = (jobs.data ?? []).filter(job => (!status || (job.pause_reason ? 'paused' : job.status) === status) && (!kind || job.kind === kind))
+  const current = Math.min(page, Math.max(1, Math.ceil(rows.length / 50)))
+  return <div className="space-y-4">
+    <div className="flex flex-wrap items-center gap-3">
+      <label className="text-sm">任务类型<select className="field ml-2" value={kind}
+        onChange={event => { setKind(event.target.value); setPage(1) }}>
+        <option value="">全部类型</option>{[...new Set(jobs.data?.map(job => job.kind))].map(key =>
+          <option key={key} value={key}>{kindNames[key] ?? key}</option>)}</select></label>
+      <label className="text-sm">任务状态<select className="field ml-2" value={status}
+        onChange={event => { setStatus(event.target.value); setPage(1) }}>
+        <option value="">全部状态</option>{Object.entries(jobStates).map(([key, label]) =>
+          <option key={key} value={key}>{label}</option>)}</select></label>
+      <Button primary={false} disabled={jobs.isFetching} onClick={() => void jobs.refetch()}>刷新任务</Button>
+    </div>
+    <Load loading={jobs.isPending} error={jobs.error}>
+      <Table columns={['任务', '状态', '尝试次数', '最近更新', '原因', '处理入口']}>
+        {rows.slice((current - 1) * 50, current * 50).map(job => <tr key={job.id}>
+          <td>#{job.id} · {kindNames[job.kind] ?? job.kind}
+            {job.batch_id && <p><Link className={linkClass} to={`/batches/${job.batch_id}`}>批次 #{job.batch_id}</Link></p>}</td>
+          <td>{job.pause_reason ? '已暂停' : jobStates[job.status] ?? job.status}</td>
+          <td>{job.attempts}</td><td>{time(job.updated_at)}</td>
+          <td className="max-w-sm break-all">{job.pause_reason || job.error || '—'}
+            {job.kind === 'thumb' && job.status === 'failed' && (job.retry_features ? <ThumbRetryHelp /> : <Quiet>此任务已失效，请查看批次最新状态。</Quiet>)}</td>
+          <td>{job.status === 'failed' && job.retry_features && (available('ops.job_retry', false) &&
+            job.retry_features.every(key => available(key, false))
+            ? <Button primary={false} disabled={retry.isPending} onClick={() => retry.mutate(job.id)}>重试后台任务</Button>
+            : <Quiet>重试已暂停</Quiet>)}</td>
+        </tr>)}
+      </Table>
+      <Quiet>{rows.length ? `共 ${rows.length} 个任务` : '没有符合条件的任务。'}</Quiet>
+      <Pager page={current} setPage={setPage} more={current * 50 < rows.length} />
+    </Load>
+    {retry.error && <p role="alert" className="text-red-800">{message(retry.error)}</p>}
+    {retry.isSuccess && <p role="status">任务 #{retry.variables} 已重新排队。</p>}
+  </div>
 }

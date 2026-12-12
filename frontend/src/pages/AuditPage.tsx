@@ -102,6 +102,9 @@ export function AuditPage() {
   const storePins = (next: PinInput[]) => { setPins(next); pinQueue.current = pinQueue.current.then(() => savePins(id, data.version, next)).then(() => undefined).catch((reason: unknown) => setError(message(reason))) }
   const selectedPins = selected ? pins.map((pin, index) => ({ ...pin, index })).filter(pin => pin.batch_product_id === selected.id) : []
   const relationDraft = selected ? selected.relation_items.map(item => item.batch_product_id) : []
+  const accepted = operation?.kind === 'supplement' && selected?.kind === 'set'
+    ? operation.params.batch_set_items?.[String(selected.id)] ?? [] : []
+  const catalogMembers = operation?.before.products.filter(p => accepted.includes(p.id)) ?? []
 
   return <div className="space-y-4">
     <div className="ui-panel px-6 py-4"><div className="flex flex-wrap items-start justify-between gap-4">
@@ -124,6 +127,14 @@ export function AuditPage() {
     {['入库中', '入库异常', '已入库'].includes(batch.status) && (data.operation
       ? <OperationExecution batchId={id} projectId={data.operation.before.project.id} kind={data.operation.kind} />
       : <IngestPanel batchId={id} />)}
+    {!!data.operation?.external_replacements?.length && <section role="alert" className="space-y-2 rounded-lg bg-amber-50 p-4 text-sm text-amber-950">
+      <h2 className="font-semibold">请核对外部覆盖的文件</h2>
+      <p>以下原件已被覆盖。通过两级审核后将接纳与巡检结果一致的上传文件，保留旧版指纹和覆盖记录，旧版原件无法从覆盖件恢复。</p>
+      {data.operation.external_replacements.map(row => <div key={row.file_id} className="break-all">
+        <strong>{row.rel_path} · 巡检记录 #{row.finding_id}</strong>
+        <p>原 SHA-256 {row.original}</p><p>待接纳 SHA-256 {row.fingerprint}</p>
+      </div>)}
+    </section>}
     {data.supplement && <SupplementAuditComparison comparison={data.supplement} batchId={batch.id} version={batch.review_snapshot_hash} />}
     {data.operation && <OperationDiff operation={data.operation} />}
 
@@ -158,14 +169,18 @@ export function AuditPage() {
           {comparingSet && <div className="min-h-0 overflow-y-auto rounded-2xl bg-slate-50 p-2"><div className="grid grid-cols-2 gap-2">{items.filter(item => relationDraft.includes(item.id)).map(item =>
             <button type="button" key={item.id} className="rounded-xl bg-slate-50 p-1.5 text-left hover:bg-slate-50" onClick={() => selectProduct(item.id)}>
               <Thumb batchId={batch.id} fileId={item.batch_file_id} version={item.fingerprint ?? ''} size={1024} alt={`${item.display_name} 图片`} className="aspect-square w-full" />
-              <span className="mt-1 block truncate text-xs">{item.display_name}</span></button>)}</div></div>}
+              <span className="mt-1 block truncate text-xs">{item.display_name}</span></button>)}
+            {catalogMembers.map(item => <section key={item.product_code} className="min-w-0 rounded-xl p-1.5">
+              <AssetPreview fileId={item.file_id} name={item.display_name} verifiedOnly compact />
+              <p className="mt-1 break-words text-xs">{item.product_code} · {item.display_name}</p>
+            </section>)}</div></div>}
         </div></div> : <p className="p-6 text-sm text-slate-500">本批次没有主图。</p>}</div>}
 
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3"><div className="flex h-full flex-col">
         <div role="tablist" className="mb-2 flex gap-1 rounded-lg bg-slate-100 p-1 text-sm">{([['info', '审核信息'], ['tags', '标签（只读）']] as const).map(([value, label]) =>
           <button key={value} type="button" role="tab" aria-selected={tab === value} className={`flex-1 rounded-md py-1.5 ${tab === value ? 'bg-white font-medium' : 'text-slate-600'}`} onClick={() => setTab(value)}>{label}</button>)}</div>
         <div className="min-h-0 flex-1 overflow-y-auto pr-1">{tab === 'tags' ? selected ?
-          <TagForm key={selected.id} batchId={batch.id} product={selected} fields={fields} items={items} editable={false} busy onChange={() => undefined} onRetry={() => undefined} onRemove={() => undefined}
+          <TagForm key={selected.id} supplement={operation?.kind === 'supplement'} batchId={batch.id} product={selected} fields={fields} items={items} editable={false} busy onChange={() => undefined} onRetry={() => undefined} onRemove={() => undefined}
             relationDraft={relationDraft} onRelationDraft={() => undefined} onConfirmRelations={() => undefined} /> : <p className="text-sm text-slate-500">没有主图。</p> :
           <div data-testid="audit-info"><dl>
             {!operation && <Row label="上传名称">{path.company_name}</Row>}

@@ -13,6 +13,8 @@ from sqlalchemy.engine import Engine, URL
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.tag_values import concrete_value
+
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 
 
@@ -27,6 +29,7 @@ class Database:
 
     @staticmethod
     def _configure(connection: sqlite3.Connection, record: object) -> None:
+        connection.create_function("concrete_tag", 1, concrete_value, deterministic=True)
         cursor = connection.cursor()
         try:
             cursor.execute("PRAGMA busy_timeout=5000")

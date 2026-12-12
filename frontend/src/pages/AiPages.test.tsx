@@ -241,3 +241,13 @@ it('AI 处理时轮询详情，结束后停止轮询', async () => {
     expect(fetcher).toHaveBeenCalledTimes(2)
   } finally { vi.useRealTimers() }
 })
+
+it.each(['待核对', '待初审', '待终审'])('转交后在%s仍允许原上传人终止，接手人没有终止权', async status => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+    response(url.endsWith('/submission') ? null : { ...batch(status), owner_id: 2 })))
+  detail()
+  await until(() => !!button('终止批次'))
+  expect(button('重新识别整批主图')).toBeUndefined()
+  act(() => useAuthStore.getState().setUser({ id: 2, username: 'two', display_name: null, roles: ['uploader'], enabled: true }))
+  await until(() => !button('终止批次') && !!host.textContent?.includes('P_企业_项目'))
+})

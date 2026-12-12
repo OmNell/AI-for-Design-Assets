@@ -23,6 +23,7 @@ from app.services.nas import NasFs, NasNotFound, Region, safe_join
 from app.services.nas.factory import create_paths
 from app.services.nas.fs import NasStat
 from app.services.oplog import OplogService
+from app.services.postops import drift
 from app.services.postops.shadow import MARKER, RECEIPT_FILES, WORKSPACE, physical
 from app.services.upload.fingerprint import fingerprint
 
@@ -45,6 +46,7 @@ class ProjectScan:
     root: str = ""
     fixes: dict[int, str] = field(default_factory=dict)
     probes: dict[int, dict] = field(default_factory=dict)
+    unavailable: set[int] = field(default_factory=set)
 
 
 def walk(fs: NasFs, base: str, path: str = "") -> Iterator[tuple[str, NasStat]]:
@@ -84,7 +86,7 @@ class InspectionService:
             project = projects.get(batch.project_id)
             current = project.project.current_path if project else None
             if batch.status == "已入库":
-                for root, data in ((plan.previous_path, plan.baseline), (plan.target_path, plan.manifest)):
+                for root, data in ((plan.previous_path, drift.retained(plan)), (plan.target_path, plan.manifest)):
                     if root != current:
                         retired[root] = (data, plan.progress.get("published_at"))
             elif plan.target_path != current:
@@ -98,6 +100,8 @@ class InspectionService:
         for row in session.scalars(select(HistoryVersion).order_by(HistoryVersion.id)):
             if row.project_id in projects:
                 projects[row.project_id].historical_paths[row.file_id] = row.new_rel_path
+                if row.reason == drift.EXTERNAL and row.expected_missing:
+                    projects[row.project_id].unavailable.add(row.file_id)
         expected = {row.path: row for row in session.scalars(select(ExpectedDeletion))}
         return projects, ignored, active, expected, retired
 
@@ -161,7 +165,7 @@ class InspectionService:
             if project.asset_version and proof is None:
                 continue
             evidence = 0
-            eligible = [f for f in scan.files if f.status != "deleted"]
+            eligible = [f for f in scan.files if f.status != "deleted" and f.id not in scan.unavailable]
             for row in eligible:
                 path = safe_join(candidate, self._relative(scan, row))
                 info = files.get(path)
@@ -196,7 +200,8 @@ class InspectionService:
             return
         if root != project.current_path:
             finding("moved", root, f"原项目目录：{project.current_path}")
-        occupied = {safe_join(root, self._relative(scan, row)) for row in scan.files if row.status != "deleted"}
+        occupied = {safe_join(root, self._relative(scan, row)) for row in scan.files
+                    if row.status != "deleted" and row.id not in scan.unavailable}
         known.update(path for path in occupied if path not in expected or expected[path].completed_at is None)
         with self.auth.database.session() as session:
             data = archive.from_catalog(session, project)
@@ -221,7 +226,7 @@ class InspectionService:
         for row in scan.files:
             path = safe_join(root, self._relative(scan, row))
             original = safe_join(project.current_path, self._relative(scan, row))
-            if row.status == "deleted":
+            if row.status == "deleted" or row.id in scan.unavailable:
                 continue
             if path not in files and original in expected:
                 continue
@@ -280,6 +285,7 @@ class InspectionService:
                 report[identifier, None].auto_fixed = True
             original = {row.id: row for row in scan.files}
             if scan.fixes or scan.probes:
+                relocated = False
                 for row in session.scalars(select(CatalogFile).where(CatalogFile.project_id == identifier)):
                     previous = original.get(row.id)
                     if previous is None or (row.physical_rel_path, row.fingerprint, row.status) != (
@@ -288,15 +294,20 @@ class InspectionService:
                     if row.id in scan.fixes:
                         row.physical_rel_path = scan.fixes[row.id]
                         report[identifier, row.id].auto_fixed = True
+                        relocated = True
                     elif row.id in scan.probes:
                         row.inspection_probe = scan.probes[row.id]
+                if relocated and not any(f.project_id == identifier and f.kind == "archive_broken" for f in findings):
+                    findings.append(Finding("archive_broken", scan.root, "文件实际路径已纠正，需双审更新档案和发布凭据", identifier))
 
     def _scan_retired(self, fs: NasFs, retired: dict, files: dict[str, NasStat], dirs: set[str],
                       expected: dict[str, ExpectedDeletion], cache: dict[str, str], found: list[Finding], known: set[str]) -> None:
         for root, (data, published) in retired.items():
+            unavailable = drift.unavailable(data)
             if root not in dirs:
                 # 保留的目录整体失踪时用一条记录报告，避免误指向为当前目录。
-                if any(row["status"] != "deleted" and safe_join(root, physical(data, row)) not in expected for row in data["files"]):
+                if any(row["status"] != "deleted" and row["id"] not in unavailable
+                       and safe_join(root, physical(data, row)) not in expected for row in data["files"]):
                     found.append(Finding("missing", root, "已保留历史版本目录丢失", data["project"]["id"]))
                 continue
             known.update(safe_join(root, path) for path in
@@ -304,7 +315,7 @@ class InspectionService:
             cutoff = datetime.fromisoformat(published).timestamp() if published else float("inf")
             for row in data["files"]:
                 path = safe_join(root, physical(data, row))
-                if row["status"] == "deleted":
+                if row["status"] == "deleted" or row["id"] in unavailable:
                     continue
                 if path in expected:
                     if expected[path].completed_at is None:

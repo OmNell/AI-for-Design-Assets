@@ -109,6 +109,10 @@ def test_corrupt_image_does_not_block_staging_and_admin_can_retry(client: TestCl
     rows = client.get('/api/admin/jobs').json()
     failed = next(row for row in rows if row["status"] == "failed")
     assert len(rows) == 2 and "payload" not in failed
+    assert failed["retry_features"] == ["thumbnail.batch_generate"] and failed["batch_id"] == batch["id"]
+    errors = client.get("/api/admin/maintenance/errors/page?source=jobs&page=1&limit=50").json()
+    error = next(row for row in errors["items"] if row["job_id"] == failed["id"])
+    assert error["retry"] == "system" and error["retry_features"] == ["thumbnail.batch_generate"]
     assert client.post(f'/api/admin/jobs/{failed["id"]}/retry').status_code == 200
     assert client.app.state.jobs.wait_idle()
     assert client.post('/api/admin/jobs/999/retry').status_code == 404
@@ -116,6 +120,10 @@ def test_corrupt_image_does_not_block_staging_and_admin_can_retry(client: TestCl
     assert client.post(f'/api/admin/jobs/{good_job["id"]}/retry').status_code == 409
     with client.app.state.database.session() as session:
         assert "管理员重试任务" in list(session.scalars(select(Oplog.action)))
+        session.get(BatchFile, bad["id"]).removed = True
+    stale = next(row for row in client.get("/api/admin/jobs").json() if row["id"] == failed["id"])
+    assert stale["retry_features"] is None
+    assert client.post(f'/api/admin/jobs/{failed["id"]}/retry').json()["code"] == "thumbnail_job_stale"
 
 
 def test_pending_marker_authorization_and_cached_read_without_nas(client: TestClient) -> None:

@@ -186,6 +186,19 @@ it('保留已暂停来源的失败记录，并只显示可用来源的重试入�
   expect([...container.querySelectorAll('button')].filter(node => node.textContent === '重试后台任务')).toHaveLength(1)
 })
 
+it('恢复只读时告知暂停原因，不提供无法执行的手动备份', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => response(url.endsWith('/schedule') ? {
+    last_success_at: null, next_scheduled_at: '2026-12-01T03:00:00+08:00', paused: true,
+    write_blocked_reason: '当前实例为恢复只读模式，已停止写入 NAS 备份区。',
+  } : [])))
+  mount('/admin/maintenance?tab=backup')
+  await until(() => container.textContent?.includes('恢复只读模式') === true)
+  expect(container.textContent).toContain('定时备份已暂停')
+  expect(button('立即备份')).toBeFalsy()
+  expect(container.textContent).toContain('定时备份开关开启')
+  expect(container.textContent).toContain('实际执行状态已暂停')
+})
+
 it('定时备份暂停时仍显示最近成功和下次计划时间', async () => {
   vi.stubGlobal('fetch', vi.fn(async (url: string) => response(url.endsWith('/schedule') ? {
     last_success_at: '2026-11-30T03:00:00+08:00', next_scheduled_at: '2026-12-01T03:00:00+08:00', paused: true,
@@ -219,4 +232,50 @@ it('日志直接显示送审单号和失败原因，点击单号只追踪该送�
   await until(() => container.querySelectorAll('tbody tr').length === 1)
   expect(urls.some(url => url.includes('submission_id=41'))).toBe(true)
   expect(container.querySelector('a[href*="/oplog/export"]')?.getAttribute('href')).toContain('submission_id=41')
+})
+
+it('批次管理按状态查询他人批次，提供核对、交接和释放领取入口', async () => {
+  const calls: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    calls.push(url)
+    const status = url.includes(encodeURIComponent('待初审')) ? '待初审' : '待核对'
+    return response([{ id: 18, batch_no: 'B18', folder_name: 'P001_企业_礼盒', kind: 'ingest',
+      owner_id: 2, owner_name: '同事甲', status, display_status: status, updated_at: '2026-01-01T10:00:00Z' }])
+  }))
+  mount('/admin/maintenance?tab=batches')
+  await until(() => !!button('更换责任人'))
+  expect(calls[0]).toBe('/api/batches/summary?role=admin&status=' + encodeURIComponent('待核对'))
+  expect(container.textContent).toContain('同事甲')
+  expect(container.querySelector('a[href="/batches/18/review"]')).toBeTruthy()
+  const state = container.querySelector('select')!
+  act(() => { state.value = '待初审'; state.dispatchEvent(new Event('change', { bubbles: true })) })
+  await until(() => !!container.querySelector('a[href="/review/18"]'))
+  expect(button('更换责任人')).toBeUndefined()
+})
+
+it.each(['jobs', 'errors'])('在 %s 显示失败缩略图的原因、修复建议并重试', async tab => {
+  const row = { id: 3, job_id: 3, object_id: 3, batch_id: 23, attempts: 1, status: 'failed',
+    kind: 'thumb', error: '图片损坏或无法解码', reason: '图片损坏或无法解码', retry: 'system',
+    retry_features: ['thumbnail.batch_generate'], updated_at: '2026-01-01T10:00:00Z' }
+  const retries: string[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') { retries.push(url); return response({}) }
+    return response(url === '/api/admin/jobs' ? [row] : { total: 1, items: [row] })
+  }))
+  mount('/admin/maintenance?tab=' + tab)
+  await until(() => !!button('重试后台任务'))
+  expect(container.textContent).toContain('图片损坏或无法解码')
+  expect(container.textContent).toContain('重新提供可解码的原图')
+  act(() => button('重试后台任务')!.click())
+  await until(() => retries.length === 1)
+  expect(retries).toEqual(['/api/admin/jobs/3/retry'])
+})
+
+it('缩略图生成功能暂停时仍能查看任务原因并禁止重试', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => response([{ id: 1, kind: 'thumb', status: 'failed', error: '临时读取失败',
+    retry_features: ['thumbnail.batch_generate'], updated_at: '2026-01-01T10:00:00Z' }])))
+  mount('/admin/maintenance?tab=jobs', false, { 'thumbnail.batch_generate': 'thumbnail.batch_generate' })
+  await until(() => !!container.textContent?.includes('临时读取失败'))
+  expect(button('重试后台任务')).toBeUndefined()
+  expect(container.textContent).toContain('重试已暂停')
 })

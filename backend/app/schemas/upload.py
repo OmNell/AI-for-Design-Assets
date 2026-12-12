@@ -88,6 +88,8 @@ class UploadFileResponse(BaseModel):
 
 class BatchSummary(BaseModel):
     id: int
+    owner_id: int
+    owner_name: str | None
     batch_no: str
     folder_name: str
     kind: str

@@ -121,7 +121,7 @@ function RetagForm({ batchId, manifest, fields, plan, initialProduct, change }: 
   </div>
 }
 
-function ScopeForm({ data, plan, change }: { data: OperationData; plan: OperationInput; change: (value: OperationInput) => void }) {
+export function ScopeForm({ data, plan, change }: { data: OperationData; plan: OperationInput; change: (value: OperationInput) => void }) {
   const user = useAuthStore(state => state.user)
   const { before, kind } = data
   const available = useFeatureVisibility()
@@ -131,6 +131,15 @@ function ScopeForm({ data, plan, change }: { data: OperationData; plan: Operatio
   const wholeRequired = before.project.status === 'voided' && kind !== 'void'
   const mainIds = new Set(before.products.filter(row => row.status !== 'deleted').map(row => row.file_id))
   const products = before.products.filter(row => row.status === expected)
+  const selectedIds = new Set(plan.product_ids)
+  const separate = new Set<number>()
+  if (kind === 'void' && !plan.project) {
+    for (const relation of before.relations ?? []) {
+      if (relation.status !== 'active') continue
+      if (selectedIds.has(relation.set_product_id)) separate.add(relation.item_product_id)
+      if (selectedIds.has(relation.item_product_id)) separate.add(relation.set_product_id)
+    }
+  }
   const files = before.files.filter(row => (row.status === expected || (kind === 'void' && row.status === 'replaced')) && !mainIds.has(row.id))
   return <div className="space-y-4">
     {projectAllowed && <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={wholeRequired} checked={!!plan.project}
@@ -138,7 +147,8 @@ function ScopeForm({ data, plan, change }: { data: OperationData; plan: Operatio
     {plan.project && !projectAllowed && kind === 'void' && <Button primary={false} onClick={() => change({ project: false })}>移除整项目作废</Button>}
     {!plan.project && (kind !== 'void' || available('postop.void_item')) && <div className="grid grid-cols-2 gap-4">
       <fieldset className="space-y-2 rounded-xl bg-slate-50 p-3"><legend className="font-medium">商品</legend>
-        {products.map(row => <label key={row.id} className="flex gap-2 text-sm"><input type="checkbox" checked={plan.product_ids?.includes(row.id) ?? false}
+        {products.map(row => <label key={row.id} className="flex gap-2 text-sm"><input type="checkbox" checked={selectedIds.has(row.id)}
+          disabled={separate.has(row.id) && !selectedIds.has(row.id)}
           onChange={event => change({ product_ids: event.target.checked ? [...(plan.product_ids ?? []), row.id] : plan.product_ids?.filter(id => id !== row.id) })} />{row.product_code} {row.display_name}</label>)}
         {!products.length && <p className="text-sm text-slate-500">暂无可选商品。</p>}</fieldset>
       <fieldset className="space-y-2 rounded-xl bg-slate-50 p-3"><legend className="font-medium">资料及历史文件</legend>
@@ -156,7 +166,7 @@ function ScopeForm({ data, plan, change }: { data: OperationData; plan: Operatio
         onChange={() => change({ immediate_delete: true })} />申请作废并立即物理删除</label>
       <p className="ml-5 text-xs text-red-800">初审和终审通过后，将直接删除清单内的 NAS 文件，包含列出的历史副本。</p>
     </fieldset>}
-    {kind === 'void' && <p className="text-sm text-slate-600">作废套装只影响该套装及有效关联，其单品仍保持有效。</p>}
+    {kind === 'void' && !plan.project && <p className="text-sm text-slate-600">作废套装只影响该套装及有效关联，其单品仍保持有效。套装和关联单品须分批作废。</p>}
     {kind === 'restore' && plan.project && <p className="text-sm text-slate-600">默认恢复原位置。原位置无法使用时由终审选择新目录。</p>}
   </div>
 }
@@ -169,7 +179,7 @@ export function OperationPage() {
   if (!valid) return <Panel><p role="alert">批次编号不正确</p></Panel>
   if (data.isPending) return <Panel><p role="status">正在读取操作草稿…</p></Panel>
   if (data.isError) return <Panel><p role="alert">{data.error.message}</p></Panel>
-  if (data.data.kind === 'supplement') return <SupplementWorkspace key={id} data={data.data} />
+  if (data.data.kind === 'supplement') return <SupplementWorkspace key={data.data.revision ?? id} data={data.data} />
   return <LightDraft key={`${userId}:${id}:${data.data.status}`} data={data.data} />
 }
 

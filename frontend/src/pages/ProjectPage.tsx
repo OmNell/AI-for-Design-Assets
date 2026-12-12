@@ -209,9 +209,10 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
             {mode === 'history' && (data.history.length ? <Table label="历史版本">
               <thead><tr><th>历史文件</th><th>变更原因</th><th>时间</th><th>操作</th></tr></thead><tbody>
                 {data.history.map(row => <tr key={row.id} className={pick?.kind === 'history' && pick.row.id === row.id ? 'bg-blue-50' : ''}>
-                  <td className="break-all"><button type="button" className="text-left font-medium" onClick={() => setPick({ kind: 'history', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.file_id}`) : undefined}>{row.old_rel_path}</button></td>
-                  <td className="break-words">{row.reason}</td><td className="whitespace-nowrap">{new Date(row.created_at).toLocaleDateString('zh-CN')}</td>
-                  <td>{canDownload && <Link to={`/files/${row.file_id}`} className="ui-link whitespace-nowrap">打开</Link>}
+                  <td className="break-all">{row.reason === 'external_replacement' ? row.old_rel_path :
+                    <button type="button" className="text-left font-medium" onClick={() => setPick({ kind: 'history', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.file_id}`) : undefined}>{row.old_rel_path}</button>}</td>
+                  <td className="break-words">{row.reason === 'external_replacement' ? '外部覆盖已通过双审，原件不可用' : row.reason}</td><td className="whitespace-nowrap">{new Date(row.created_at).toLocaleDateString('zh-CN')}</td>
+                  <td>{canDownload && row.reason !== 'external_replacement' && <Link to={`/files/${row.file_id}`} className="ui-link whitespace-nowrap">打开</Link>}
                     {operations && <Link to={`/projects/${id}/operations?file=${row.file_id}`} className="ui-button ui-secondary mt-1">版本操作</Link>}</td>
                 </tr>)}
               </tbody></Table> : <EmptyState title="暂无历史版本" />)}

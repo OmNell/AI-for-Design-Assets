@@ -43,6 +43,7 @@ class ReviewProduct(BaseModel):
     pre_description_state: Literal["missing", "ready", "reconfirm"] = "missing"
     flags: list[str]
     relation_items: list[RelationView]
+    recommended_existing_item_ids: list[int] = Field(default_factory=list)
     relation_confirmed: bool
     relation_confirm_kind: Literal["pending", "confirmed_members", "confirmed_empty"]
 
@@ -175,6 +176,7 @@ class RelationsRequest(BaseModel):
 
 class SubmitRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     note: str = ""
 
 

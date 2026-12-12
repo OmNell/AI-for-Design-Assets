@@ -21,7 +21,7 @@ from app.services.ai.orchestrator import PROCESSING
 from app.services.auth.service import AuthService, LoginContext
 from app.services.backup.format import measure
 from app.services.catalog.media import MediaService
-from app.services.features.jobs import job_features
+from app.services.features.jobs import admin_retryable, job_features
 from app.services.jobs import JobContext, JobFailure, JobQueue
 from app.services.maintenance.settings import CST
 from app.services.nas import NasNotFound, NasPermissionDenied, Region
@@ -256,11 +256,11 @@ class AdminService:
 
             for job in window("jobs", select(Job).where(Job.status == "failed").order_by(Job.id.desc())):
                 payload = job.payload if isinstance(job.payload, dict) else {}
-                system_retry = job.kind in ("inspection", "backup")
+                system_retry = admin_retryable(session, job)
                 errors.append(ErrorItem(kind=job.kind, reason=job.error or "任务失败", object_id=job.id, job_id=job.id,
                     batch_id=payload.get("batch_id"), generation=payload.get("generation"),
                     retry_features=list(job_features(session, job)) if system_retry else [],
-                    retry="system" if system_retry else
+                    retry="system" if system_retry else None if job.kind == "thumb" else
                     "candidate" if job.kind == "embed_index" else "actor"))
             minutes = self.indexes.ai.settings._effective(session).stall_alert_min
             last_progress = func.coalesce(Batch.payload["ai_last_progress"].as_string(), Batch.updated_at)

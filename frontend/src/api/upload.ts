@@ -20,9 +20,12 @@ export const createBatch = (body: CreateBatchBody, intentKey?: string): Promise<
 })
 export const getBatches = (): Promise<Batch[]> => request('/api/batches')
 export interface BatchSummary {
+  owner_id?: number; owner_name?: string | null
   id: number; kind: OperationKind | 'ingest'; batch_no: string; folder_name: string; updated_at: string
   status: string; display_status: string; asset_status: string | null; queued: boolean
 }
+export const getAdminBatches = (status: string, signal?: AbortSignal): Promise<BatchSummary[]> =>
+  request('/api/batches/summary?role=admin' + (status ? '&status=' + encodeURIComponent(status) : ''), { signal })
 export const getBatchSummaries = (signal?: AbortSignal): Promise<BatchSummary[]> => request('/api/batches/summary', { signal })
 export const getBatch = (id: number): Promise<Batch> => request(`/api/batches/${id}`)
 export const getUploadState = (id: number, token?: string | null): Promise<Batch> => request(`/api/batches/${id}/upload-state`, { headers: headers(token) })

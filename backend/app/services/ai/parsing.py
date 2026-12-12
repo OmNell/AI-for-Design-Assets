@@ -5,6 +5,8 @@ import json
 import re
 from typing import TypedDict
 
+from app.tag_values import concrete_value, split_terms
+
 
 class FieldDefinition(TypedDict):
     key: str
@@ -36,10 +38,6 @@ class AiResponseError(ValueError):
     """模型输出格式不完整，调用方可以按任务重试策略重试。"""
 
 
-def split_terms(value: str) -> list[str]:
-    return list(dict.fromkeys(term for term in re.split(r"[、，,；;/\s]+", value.strip()) if term))
-
-
 def parse_result(raw: str, fields: list[FieldDefinition], kind: str = "item",
                  valid_relations: dict[int, int] | None = None) -> ParsedResult:
     content = raw.strip().lstrip("\ufeff")
@@ -62,8 +60,8 @@ def parse_result(raw: str, fields: list[FieldDefinition], kind: str = "item",
     for field in fields:
         raw_value = source.get(field["key"])
         ai_value = raw_value if isinstance(raw_value, str) else ""
-        uncertain = not isinstance(raw_value, str) or ai_value.strip() in {"无法判断", "无法确定"}
-        value = "" if uncertain else ai_value
+        value = concrete_value(ai_value)
+        uncertain = not isinstance(raw_value, str) or bool(ai_value.strip() and not value.strip())
         if field["key"] == "festival" and value.strip() == "通用":
             value = ""
         tags[field["key"]] = {"value": value, "terms": split_terms(value), "source": "ai",

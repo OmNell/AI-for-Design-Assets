@@ -1,6 +1,7 @@
 """从冻结的操作快照生成完整资产版本，并在发布事务中保留稳定身份。"""
 from __future__ import annotations
 
+from collections.abc import Iterable
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib
@@ -21,9 +22,10 @@ from app.errors import AppError
 from app.services import archive
 from app.services.admin.company_map import company_path, folder_company
 from app.services.ai.field_catalog import FIXED_FIELDS
-from app.services.ai.parsing import split_terms
+from app.tag_values import catalog_tag, split_terms
 from app.services.ai.vision import matches_frozen_description
 from app.services.nas import NasPermissionDenied, safe_join
+from app.services.postops import drift
 from app.services.preflight import file_category
 
 
@@ -81,6 +83,11 @@ def _sha(file: Row) -> None:
         raise _error("operation_fingerprint_required", "文件缺少完整 SHA-256，无法核对其身份", {"file_id": file["id"]})
 
 
+def check_void_products(product_ids: set[int], active_pairs: Iterable[tuple[int, int]]) -> None:
+    if any(parent in product_ids and member in product_ids for parent, member in active_pairs):
+        raise _error("void_related_products", "套装和关联单品须分批作废，请取消其中一项并另行申请")
+
+
 def _target_scope(data: archive.Manifest, params: Row, status: str, *, historic_void: bool = False) -> tuple[list[Row], list[Row]]:
     products = _by_id(data["products"])
     files = _by_id(data["files"])
@@ -94,6 +101,9 @@ def _target_scope(data: archive.Manifest, params: Row, status: str, *, historic_
     if whole_project:
         return ([row for row in products.values() if row["status"] != "deleted"],
                 [row for row in files.values() if row["status"] != "deleted"])
+    if historic_void:
+        check_void_products(product_ids, ((row["set_product_id"], row["item_product_id"])
+                                          for row in data["relations"] if row["status"] == "active"))
     file_ids.update(products[key]["file_id"] for key in product_ids)
     if any(row["file_id"] in file_ids and key not in product_ids and row["status"] != "deleted"
            for key, row in products.items()):
@@ -296,6 +306,10 @@ class _ManifestChange:
     def retire(self, file: Row, product: int | None = None) -> None:
         file["status"] = "replaced"
         self.history(file, "replaced", product)
+        external = self.snapshot.content["operation"].get("external_replacements", [])
+        if any(proof["file_id"] == file["id"] for proof in external):
+            # 只保留原件的身份、指纹和路径，绝不将覆盖后的字节登记为原件。
+            self.data["history"][-1].update(reason=drift.EXTERNAL, expected_missing=True)
 
     def product(self, identifier: int, kind: str | None = None) -> Row:
         product = self.products.get(identifier)
@@ -392,9 +406,10 @@ class _ManifestChange:
         file_ids = {row["id"] for row in selected_files}
         owners = {row["file_id"]: row["id"] for row in selected_products}
         if kind == "void":
+            unavailable = drift.unavailable(self.data)
             for file in selected_files:
                 file["void_prior_status"] = file["status"]
-                if not whole_project and not immediate:
+                if not whole_project and not immediate and file["id"] not in unavailable:
                     self.history(file, "voided", owners.get(file["id"]))
             for row in [*selected_products, *selected_files, *([self.project] if whole_project else [])]:
                 row.update(status="voided", voided_at=self.stamp, void_reason=reason, void_batch_id=self.batch.id)
@@ -433,7 +448,8 @@ class _ManifestChange:
         active_files = {row["rel_path"].casefold(): row for row in self.files.values() if row["status"] == "active"}
         original_product = {row["file_id"]: row for row in self.products.values() if row["status"] == "active"}
         answers = {row["id"]: row["choice"] for row in params.get("files", [])}
-        assignments = {row["id"]: row["existing_product_id"] for row in params.get("products", [])}
+        # 旧版冻结的新增商品省略了值为 null 的替换目标。
+        assignments = {row["id"]: row.get("existing_product_id") for row in params.get("products", [])}
         suffixes = [row["product_code"].rsplit("-", 1)[-1] for row in self.products.values()]
         if any(not suffix.isascii() or not suffix.isdigit() for suffix in suffixes):
             raise _error("operation_product_code_conflict", "部分旧商品编号无法识别，停止分配新编号")
@@ -542,6 +558,7 @@ class _ManifestChange:
                     tag = {"product_id": target["id"], "field_key": key}
                     self.tags[target["id"], key] = tag
                     self.data["tags"].append(tag)
+                value = catalog_tag(value)
                 tag.update({field: value[field] for field in archive.TAG_FIELDS if field not in ("product_id", "field_key")})
 
         relation_reviews = {int(key): value for key, value in params.get("relation_reviews", {}).items()}
@@ -584,9 +601,10 @@ class _ManifestChange:
         occupied: set[str] = set()
         logical_paths: set[str] = set()
         paths = physical_paths(self.data)
+        unavailable = drift.unavailable(self.data)
         for identifier, relative in sorted(paths.items()):
             row = self.files[identifier]
-            if row["status"] == "deleted":
+            if row["status"] == "deleted" or identifier in unavailable:
                 continue
             if row["status"] == "active":
                 logical = row["rel_path"].casefold()
@@ -624,26 +642,32 @@ def _confirmation(value: Row) -> None:
 def _historic_purge(session: Session, project_id: int, preview: Row) -> Row:
     """删除清单覆盖已发布副本，既不扫描目录，也不推定同名文件属于本项目。"""
     selected = {entry["file_id"]: entry for entry in preview["files"]}
-    listed = {entry["path"].casefold(): entry for entry in preview["files"]}
+    # 覆盖前的原件不在当前版本中，仍须纳入更早的已发布版本中确实存在的副本。
+    unavailable = drift.unavailable(preview)
+    listed = {entry["path"].casefold(): entry for entry in preview["files"] if entry["file_id"] not in unavailable}
     plans = session.scalars(select(PostopPlan).join(Batch, Batch.id == PostopPlan.batch_id).where(
         Batch.project_id == project_id, Batch.status == "已入库").order_by(PostopPlan.batch_id))
+    versions = {}
     for plan in plans:
-        for root, data in ((plan.previous_path, plan.baseline), (plan.target_path, plan.manifest)):
-            paths = physical_paths(data)
-            for row in data["files"]:
-                approved = selected.get(row["id"])
-                if not approved or row["status"] == "deleted":
-                    continue
-                identifier = row["id"]
-                _sha(row)
-                if any(row[field] != approved[field] for field in ("fingerprint", "size")):
-                    raise _error("purge_identity_conflict", "历史副本的文件身份与当前记录不一致", {"file_id": identifier})
-                path = safe_join(root, paths[identifier])
-                known = listed.get(path.casefold())
-                if known and any(known[field] != value for field, value in (("path", path), ("file_id", identifier))):
-                    raise _error("purge_path_conflict", "历史副本与审批清单的实际路径发生冲突", {"path": path})
-                if not known:
-                    listed[path.casefold()] = {**approved, "path": path, "rel_path": paths[identifier], "historical": True}
+        versions[plan.previous_path] = drift.retained(plan)
+        versions[plan.target_path] = plan.manifest
+    for root, data in versions.items():
+        paths = physical_paths(data)
+        unavailable = drift.unavailable(data)
+        for row in data["files"]:
+            approved = selected.get(row["id"])
+            if not approved or row["status"] == "deleted" or row["id"] in unavailable:
+                continue
+            identifier = row["id"]
+            _sha(row)
+            if any(row[field] != approved[field] for field in ("fingerprint", "size")):
+                raise _error("purge_identity_conflict", "历史副本的文件身份与当前记录不一致", {"file_id": identifier})
+            path = safe_join(root, paths[identifier])
+            known = listed.get(path.casefold())
+            if known and any(known[field] != value for field, value in (("path", path), ("file_id", identifier))):
+                raise _error("purge_path_conflict", "历史副本与审批清单的实际路径发生冲突", {"path": path})
+            if not known:
+                listed[path.casefold()] = {**approved, "path": path, "rel_path": paths[identifier], "historical": True}
     files = sorted(listed.values(), key=lambda row: (row["historical"], row["file_id"], row["path"]))
     return {**preview, "files": files, "file_count": len(files), "total_size": sum(row["size"] for row in files)}
 

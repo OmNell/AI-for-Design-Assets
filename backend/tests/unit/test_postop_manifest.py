@@ -185,6 +185,27 @@ def test_replacement_retains_original_product_identity_and_old_image_link(initia
         assert session.get(CatalogFile, 101).physical_rel_path == historic_path
 
 
+def test_new_product_accepts_legacy_omitted_target_and_preserves_explicit_null(initial):
+    from app.services.postops.drafts import DraftService
+
+    params = {"products": [{"id": 401}], "relation_reviews": {"111": [110]}}
+    assert DraftService._parse("supplement", params)["products"] == [{"id": 401, "existing_product_id": None}]
+    tags = {key: {"confirmation_status": "confirmed_unknown", "value": "", "terms": [], "source": "manual",
+                  "ai_value": "", "flag": None} for key in FIXED_FIELDS}
+    proof = {"ai_fingerprint": NEW_SHA, "ai_model": "假模型", "ai_success_at": STAMP.isoformat(),
+             "tags_confirmation": {key: {"status": "confirmed_unknown", "fingerprint": NEW_SHA, "value": ""} for key in FIXED_FIELDS}}
+    payload = {
+        "files": [{"id": 301, "rel_path": "单品/新商品.jpg", "size": 7, "mtime": 1,
+                   "fingerprint": NEW_SHA, "fingerprint_kind": "full"}],
+        "evidence": {"401": proof},
+        "review": {"products": [{"id": 401, "batch_file_id": 301, "kind": "item",
+                                 "display_name": "新商品", "free_text": "新说明", "tags": tags}]},
+    }
+    with initial.session() as session:
+        change(session, "supplement", params, STAMP, payload=payload)
+        assert session.scalar(select(Product).where(Product.display_name == "新商品")).product_code == "P-001-003"
+
+
 def test_document_supplement_skips_duplicate_and_preserves_conflicting_original(initial):
     files = [
         {"id": 301, "rel_path": "资料/资料.txt", "size": 7, "mtime": 1, "fingerprint": NEW_SHA, "fingerprint_kind": "full"},

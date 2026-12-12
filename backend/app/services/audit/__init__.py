@@ -249,11 +249,19 @@ class AuditService:
         names = {p.id: p.display_name for p in products}
         tags = [tag for p in products for tag in p.tags.values()]
         relations = []
+        operation = snapshot.content.get("operation") or {}
+        existing = operation.get("params", {}).get("batch_set_items", {})
+        catalog = {row["id"]: row for row in operation.get("before", {}).get("products", [])}
         for p in products:
             if p.kind == "set":
+                accepted = existing.get(str(p.id), [])
+                member_names = [names[r.batch_product_id] for r in p.relation_items]
+                member_names.extend(f'{catalog[i]["display_name"]}（{catalog[i]["product_code"]}）' for i in accepted)
+                ai_count = sum(r.source == "ai" for r in p.relation_items)
+                ai_count += len(set(accepted).intersection(p.recommended_existing_item_ids))
                 relations.append(RelationSummary(set_id=p.id, set_name=p.display_name,
-                    items=[names[r.batch_product_id] for r in p.relation_items], confirmed=p.relation_confirmed,
-                    ai_count=sum(r.source == "ai" for r in p.relation_items), manual_count=sum(r.source != "ai" for r in p.relation_items)))
+                    items=member_names, confirmed=p.relation_confirmed,
+                    ai_count=ai_count, manual_count=len(member_names) - ai_count))
         roots = {path.split("/")[0] for path in snapshot.content["directories"]}
         roots.update(f["rel_path"].split("/")[0] for f in snapshot.content["files"] if "/" in f["rel_path"])
         missing = [name for name in standard_folders(roots) if name not in roots]
@@ -531,6 +539,7 @@ class AuditService:
                                                 "company_id": params.get("company_id") if batch.kind == "move"
                                                 else (matched.id if matched else None)}}
                 if batch.kind == "ingest":
+                    self.ingest.check_destination(session, fs, batch, path)
                     # 旧的已通过记录可按原命名规则恢复，新入库保留上传文件夹中的分部或子项目名。
                     row.path_change = {**row.path_change, "after": {**row.path_change["after"], "preserve_source_name": True}}
                 batch.status, batch.final_path, batch.final_reviewer_id = INGESTING, path, user.id

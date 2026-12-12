@@ -58,7 +58,10 @@ class CatalogService:
                 raise
             with self.auth.database.session() as session:
                 file_id = session.scalar(select(CatalogFile.id).where(CatalogFile.project_id == project.id,
-                    CatalogFile.status.in_(("active", "voided", "replaced"))).order_by(CatalogFile.id).limit(1))
+                    CatalogFile.status.in_(("active", "voided", "replaced")),
+                    CatalogFile.id.not_in(select(HistoryVersion.file_id).where(
+                        HistoryVersion.project_id == project.id, HistoryVersion.expected_missing.is_(True)))
+                ).order_by(CatalogFile.id).limit(1))
             if file_id is None:
                 raise AppError("project_not_found", "项目位置不存在", 404) from None
             with self.media.open(file_id, login, host):

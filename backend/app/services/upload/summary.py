@@ -6,7 +6,7 @@ from datetime import timezone
 from sqlalchemy import ColumnElement, Select, case, func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import Batch, CatalogFile, Product, Project
+from app.db.models import Batch, CatalogFile, Product, Project, User
 from app.schemas.upload import BatchSummary
 
 
@@ -59,15 +59,18 @@ def batch_summaries(session: Session, scope: ColumnElement[bool]) -> list[BatchS
     flags = select(inactive.c.project_id, func.max(inactive.c.status == "voided").label("has_voided"),
                    func.max(inactive.c.status == "deleted").label("has_deleted")).group_by(inactive.c.project_id).subquery()
     # 在一个 SQLite 读快照中读取已发布状态；无需载入批次文件、主图、AI 标签或历史版本。
-    query = (select(Batch.id, Batch.batch_no, Batch.kind, Batch.status, Batch.updated_at,
+    query = (select(Batch.id, Batch.batch_no, Batch.kind, Batch.status, Batch.updated_at, Batch.owner_id,
+                    func.coalesce(User.display_name, User.username).label("owner_name"),
                     Batch.payload["folder_name"].as_string().label("folder_name"),
                     Batch.payload["queued"].as_boolean().label("queued"),
                     case((Batch.kind.in_(tuple(LIFECYCLE_OPERATIONS)), Batch.payload["operation"])).label("operation"),
                     Project.status.label("project_status"), Project.voided_at.is_not(None).label("previously_voided"),
                     flags.c.has_voided, flags.c.has_deleted)
+             .outerjoin(User, User.id == Batch.owner_id)
              .outerjoin(Project, Batch.project_id == Project.id).outerjoin(flags, flags.c.project_id == Batch.project_id)
              .where(scope).order_by(Batch.id.desc()))
     return [BatchSummary(id=row.id, batch_no=row.batch_no, folder_name=row.folder_name or row.batch_no,
+                         owner_id=row.owner_id, owner_name=row.owner_name,
                          kind=row.kind, status=row.status, display_status=_display_status(row.kind, row.status, row.operation or {}),
                          asset_status=_asset_status(row.project_status, row.previously_voided, row.has_voided, row.has_deleted),
                          queued=bool(row.queued), updated_at=row.updated_at.replace(tzinfo=timezone.utc))

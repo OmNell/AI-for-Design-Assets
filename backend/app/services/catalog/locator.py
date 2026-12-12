@@ -14,6 +14,7 @@ from app.services.auth.service import AuthService, LoginContext
 from app.services.nas import NasFs, NasNotFound, NasPaths, Region, safe_join
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
+from app.services.postops.drift import EXTERNAL
 from app.services.upload.service import UploadService
 
 CHUNK_SIZE = 1024 * 1024
@@ -64,6 +65,8 @@ def reference(session: Session, file_id: int, *, for_relocation: bool = True) ->
     for row in session.scalars(versions.order_by(HistoryVersion.id)):
         history[row.file_id] = row
     if file_id in history and history[file_id].expected_missing:
+        if history[file_id].reason == EXTERNAL:
+            raise AppError("file_overwritten", "原件已被外部覆盖，仅保留旧版指纹及审核记录", 409)
         raise AppError("file_deleted", "该文件已物理删除", 410)
 
     def physical(row: CatalogFile) -> str:

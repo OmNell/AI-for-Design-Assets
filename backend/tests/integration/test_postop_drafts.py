@@ -281,6 +281,78 @@ def test_replacement_requires_visual_and_explicit_relation_review(formal, monkey
         assert relation.status == "active" and relation.confirmed_by == flow.users["one"]
 
 
+def test_switching_replacement_target_invalidates_previously_saved_members(settings, tmp_path):
+    with TestClient(app_for(settings, tmp_path)) as client:
+        flow = Flow(client, ["单品/杯.jpg", "套装/礼盒甲.jpg", "套装/礼盒乙.jpg"])
+        start(flow)
+        assert client.app.state.jobs.wait_idle(8)
+        with client.app.state.database.session() as session:
+            project = session.scalar(select(Project))
+            item = session.scalar(select(Product).where(Product.kind == "item"))
+            first, second = session.scalars(select(Product).where(Product.kind == "set").order_by(Product.id))
+        base = upload(flow, project.id, {"套装/新礼盒.jpg": image_bytes("red")})
+        describe_all(client, base)
+        assert flow.call("one", "POST", base + "/confirm").status_code == 200
+        assert client.app.state.jobs.wait_idle(8)
+        card = flow.call("one", "GET", base + "/products").json()["products"][0]
+        key = str(card["id"])
+
+        def save(params):
+            response = flow.call("one", "PUT", base + "/operation", {"params": params})
+            assert response.status_code == 200, response.text
+            return response.json()["params"]
+
+        draft = save({"products": [{"id": card["id"], "existing_product_id": first.id}]})
+        draft = save({**draft, "batch_set_items": {key: []}})
+        assert draft["batch_set_items"] == {key: []}
+        revision = flow.call("one", "GET", base + "/operation").json()["revision"]
+        # 旧客户端切换目标后仍整份提交原草稿，包括原套装的“无关联”。
+        draft["products"][0]["existing_product_id"] = second.id
+        assert save(draft)["batch_set_items"] == {}
+        stale = flow.call("one", "PUT", base + "/operation",
+                          {"params": {"batch_set_items": {key: []}}, "expected_revision": revision})
+        assert stale.status_code == 409 and stale.json()["code"] == "supplement_changed"
+        detail = flow.call("one", "GET", base + "/products").json()["products"][0]
+        confirm_fields(client, base, detail)
+        assert flow.call("one", "PUT", base + f"/products/{key}/relations",
+                         {"item_ids": [], "confirm_kind": "confirmed_empty"}).status_code == 200
+        rejected = flow.call("one", "POST", base + "/submit", {})
+        assert rejected.status_code == 409 and rejected.json()["code"] == "relation_recheck_required"
+        save({"batch_set_items": {key: [item.id]}})
+        for endpoint in ("/submit", "/submission"):
+            stale = flow.call("one", "POST", base + endpoint, {"expected_revision": revision})
+            assert stale.status_code == 409 and stale.json()["code"] == "supplement_changed"
+        latest = flow.call("one", "GET", base + "/operation").json()["revision"]
+        assert flow.call("one", "POST", base + "/submit", {"expected_revision": latest}).status_code == 200
+        flow.base = "/api/review/" + base.rsplit("/", 1)[-1]
+        for reviewer in ("first", "final"):
+            assert flow.audit(reviewer, "claim").status_code == 200
+            assert flow.audit(reviewer, "pass", ALL).status_code == 200
+        assert client.app.state.jobs.wait_idle(8)
+        with client.app.state.database.session() as session:
+            assert session.get(Product, second.id).file_id != second.file_id
+            assert session.get(Product, first.id).file_id == first.file_id
+            assert {row.set_product_id for row in session.scalars(select(ProductRelation).where(
+                ProductRelation.item_product_id == item.id, ProductRelation.status == "active"))} == {first.id, second.id}
+
+
+@pytest.mark.parametrize("immediate", [False, True])
+def test_voiding_related_set_and_member_requires_separate_approvals(formal, immediate):
+    flow, project_id = formal
+    with flow.client.app.state.database.session() as session:
+        parent, member = session.execute(select(ProductRelation.set_product_id, ProductRelation.item_product_id)).one()
+    uri = f"/api/projects/{project_id}/ops/void"
+    mixed = {"product_ids": [parent, member], "reason": "下架", "immediate_delete": immediate}
+    result = flow.call("one", "POST", uri, {"params": mixed})
+    assert result.status_code == 409 and result.json()["code"] == "void_related_products"
+    single = flow.call("one", "POST", uri, {"params": {**mixed, "product_ids": [parent]}})
+    assert single.status_code == 200, single.text
+    draft = f"/api/batches/{single.json()['batch_id']}/operation"
+    for method, target in (("PUT", draft), ("POST", draft + "/submit")):
+        result = flow.call("one", method, target, {"params": mixed})
+        assert result.status_code == 409 and result.json()["code"] == "void_related_products"
+
+
 def test_rename_preview_mutex_and_frozen_owner(formal):
     flow, project_id = formal
     project_base = f"/api/projects/{project_id}/ops"

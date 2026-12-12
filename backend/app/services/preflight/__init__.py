@@ -9,7 +9,17 @@ FINAL_FOLDER = "01大货打样稿定稿"
 LEGACY_FINAL_FOLDER = "01定稿文件"
 REQUIRED = [FINAL_FOLDER, "02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页"]
 IMAGE_NAME = re.compile(r"[^/]+\.(?:jpe?g|png)$", re.IGNORECASE)
-RESERVED = {"套装档案", "单品档案", "_历史版本", "_项目档案.txt"}
+INGEST_MARKER = "_工作台入库校验"
+RESERVED = {"套装档案", "单品档案", "_历史版本", "_项目档案.txt", INGEST_MARKER, INGEST_MARKER + ".tmp", "_工作台版本标记"}
+RESERVED_KEYS = {name.casefold() for name in RESERVED}
+
+
+def system_path_problem(path: str, *, is_dir: bool) -> str | None:
+    if any(part.casefold() in RESERVED_KEYS for part in path.split("/")):
+        return "出现系统保留名称"
+    if not is_dir and path in (*REQUIRED, LEGACY_FINAL_FOLDER):
+        return "标准资料夹被同名文件占用"
+    return None
 
 
 def standard_folders(roots: Iterable[str]) -> list[str]:
@@ -54,8 +64,8 @@ def check(folder: str, files: list[ManifestEntry], exists: bool = False, prefix_
             add("P03", "block", path, "名称含非法字符或不安全的路径")
         if prefix_length + len(folder if entry is None else folder + "/" + path) > 200:
             add("P04", "block", path, "项目内完整路径超过 200 字符")
-        if any(part.casefold() in {value.casefold() for value in RESERVED} for part in path.split("/")):
-            add("P05", "block", path, "出现系统保留名称")
+        if reason := system_path_problem(path, is_dir=entry is None or entry.is_dir):
+            add("P05", "block", path, reason)
         if entry is not None:
             key = path.casefold()
             if key in seen:

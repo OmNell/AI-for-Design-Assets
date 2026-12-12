@@ -306,3 +306,26 @@ def test_nas_moves_rollback_on_database_failure(client: TestClient, monkeypatch:
         client.post(url, data={"kind":"item"},files={"file":("乙.jpg",original,"image/jpeg")})
     assert not (image.parent / "乙.jpg").exists()
     assert [p["display_name"] for p in client.get(url).json()["products"]] == ["甲"]
+
+
+def test_admin_summary_finds_another_owners_batch_without_upload_secrets(client):
+    base = ready(client, ["单品/水杯.jpg"])
+    url = "/api/batches/summary?role=admin&status=待核对"
+    assert client.get(url).status_code == 403
+    login(client, "two")
+    assert client.get("/api/batches/summary").json() == []
+    login(client, "admin")
+    row, = client.get(url).json()
+    assert row["id"] == int(base.split("/")[-1]) and row["owner_name"] == "one"
+    assert not {"files", "products", "upload_token", "payload"} & row.keys()
+    assert client.get("/api/batches/summary?role=admin&status=已驳回").json() == []
+
+
+def test_manual_mixed_tag_keeps_concrete_values_on_confirmation(client):
+    base = ready(client, ["单品/水杯.jpg"])
+    product, = client.get(base + "/products").json()["products"]
+    response = client.patch(f"{base}/products/{product['id']}", json={
+        "tags": {"material": "陶瓷、无法确定、竹"}, "confirmations": {"material": "confirmed_value"}})
+    assert response.status_code == 200, response.text
+    tag = response.json()["product"]["tags"]["material"]
+    assert tag["value"] == "陶瓷、竹" and tag["terms"] == ["陶瓷", "竹"]

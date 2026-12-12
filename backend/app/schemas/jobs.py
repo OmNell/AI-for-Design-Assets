@@ -12,6 +12,8 @@ class JobResponse(BaseModel):
     run_as_user_id: int | None
     error: str | None
     pause_reason: str | None = None
+    batch_id: int | None = None
+    retry_features: list[str] | None = None
     scheduled_at: datetime | None
     started_at: datetime | None
     finished_at: datetime | None

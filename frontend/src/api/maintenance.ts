@@ -28,7 +28,7 @@ export interface Backup {
   created_at: string; local_retained: boolean; error: string | null
 }
 export interface BackupSchedule {
-  last_success_at: string | null; next_scheduled_at: string; paused: boolean
+  last_success_at: string | null; next_scheduled_at: string; paused: boolean; write_blocked_reason?: string | null
 }
 export interface CleanupTarget {
   key: string; label: string; kind: string; batch_id: number | null; project_code: string | null; owner: string | null
@@ -75,6 +75,11 @@ export const getSearchLogs = (query: string): Promise<LogPage<SearchLog>> => req
 export const exportLogs = (search: boolean, query: string) => `${api}/${search ? 'search-logs' : 'oplog'}/export?${query}`
 export const getErrors = (source: string, page: number): Promise<{ items: ErrorItem[]; total: number }> =>
   request(`${api}/maintenance/errors/page?source=${source}&page=${page}&limit=50`)
+export interface BackgroundJob {
+  id: number; kind: string; status: string; attempts: number; updated_at: string
+  error: string | null; pause_reason: string | null; batch_id: number | null; retry_features: string[] | null
+}
+export const getJobs = (signal?: AbortSignal): Promise<BackgroundJob[]> => request(api + '/jobs', { signal })
 export const retrySystem = (job: number): Promise<unknown> => post(`${api}/jobs/${job}/retry`)
 export const getThumbnailStatus = (): Promise<ThumbnailStatus> => request(`${api}/thumbnails/status`)
 export const rebuildThumbs = (product_ids: number[], missing_only = false, all_missing = false): Promise<{ id: number }[]> =>

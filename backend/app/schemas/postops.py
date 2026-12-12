@@ -1,7 +1,9 @@
 """入库后操作请求和审核前预览。"""
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
+
+from app.tag_values import concrete_value
 
 LightKind = Literal["rename", "retag", "void", "restore", "move", "purge", "archive_repair"]
 OperationKind = Literal["supplement", "rename", "retag", "void", "restore", "move", "purge", "archive_repair"]
@@ -25,6 +27,11 @@ class RenameParams(OperationModel):
 class TagChange(OperationModel):
     value: str = Field(max_length=500)
     confirmation_status: Literal["confirmed_value", "confirmed_unknown"]
+
+    @field_validator("value")
+    @classmethod
+    def clean_confirmed_tag(cls, value: str) -> str:
+        return concrete_value(value)
 
 
 class RetagProduct(OperationModel):
@@ -77,6 +84,7 @@ class SupplementParams(OperationModel):
 
 class OperationBody(OperationModel):
     params: dict[str, object]
+    expected_revision: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
     note: str = Field(default="", max_length=2000)
 
 
@@ -89,6 +97,7 @@ class OperationFile(BaseModel):
     conflict: Literal["new", "duplicate", "conflict"] | None
     choice: Literal["replace", "keep_both"] | None
     file_id: int | None
+    external_change: bool = False
 
 
 class ProjectOperations(BaseModel):
@@ -102,6 +111,7 @@ class ProjectOperations(BaseModel):
 
 
 class OperationResponse(BaseModel):
+    revision: str | None = None
     id: int
     batch_id: int
     project_id: int

@@ -52,7 +52,11 @@ def invalidate_review(batch: Batch, file_id: int, product_id: int, kind: str) ->
     else:
         operation["batch_set_items"] = {key: members for key, members in operation.get("batch_set_items", {}).items()
                                           if key != str(product_id)}
-    batch.payload = {**batch.payload, "operation": operation}
+    recommendations = dict(batch.payload.get("ai_existing_items", {}))
+    if kind == "set":
+        # 同路径重新追加会复用批次商品 ID，旧主图的候选不能沿用。
+        recommendations.pop(str(product_id), None)
+    batch.payload = {**batch.payload, "operation": operation, "ai_existing_items": recommendations}
 
 
 

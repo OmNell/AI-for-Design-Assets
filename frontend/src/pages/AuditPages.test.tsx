@@ -104,6 +104,21 @@ it('纯资料补充显示冻结的文件数量，按需并排预览新旧图片'
   expect(calls).toEqual([])
 })
 
+it('审核外部覆盖时明确显示原件缺失、巡检记录和新旧完整指纹', async () => {
+  serve(() => auditData({ operation: {
+    kind: 'supplement', params: {},
+    before: { project: { id: 1, project_code: 'P01', project_name: '杯', company_name: '企业', won: true,
+      status: 'active' }, files: [], products: [] },
+    external_replacements: [{ file_id: 11, finding_id: 55, rel_path: '01定稿文件/样稿.ai',
+      original: 'a'.repeat(64), fingerprint: 'b'.repeat(64) }],
+  } }))
+  audit()
+  await until(() => host.textContent!.includes('巡检记录 #55'))
+  expect(host.textContent).toContain('原件已被覆盖')
+  expect(host.textContent).toContain('a'.repeat(64))
+  expect(host.textContent).toContain('b'.repeat(64))
+})
+
 it('审核替换主图时按冻结的商品关联并排展示原图和新图', async () => {
   let previewRequested = false
   const operation: AuditData['operation'] = {
@@ -716,4 +731,38 @@ it('立即删除中断时显示原清单，终审人重新核对编号后可继�
   act(() => button('确认执行物理删除').click())
   await until(() => calls.some(call => call.url === '/api/operations/1/execute'))
   expect(calls.at(-1)?.body).toEqual({ confirm_code: 'P123' })
+})
+
+it('并排审核补充套装时只加载已确认的已入库单品，确认空关系只针对本批次', async () => {
+  const previews: string[] = []
+  const operation: AuditData['operation'] = {
+    kind: 'supplement', params: { batch_set_items: { '1': [8] } },
+    before: {
+      project: { id: 3, project_code: 'P01', project_name: '礼盒', company_name: '企业', won: true, status: 'active' },
+      files: [], products: [
+        { id: 8, file_id: 42, product_code: 'P01-001', display_name: '旧茶杯', kind: 'item', status: 'active' },
+        { id: 9, file_id: 43, product_code: 'P01-002', display_name: '旧茶壶', kind: 'item', status: 'active' },
+      ],
+    },
+  }
+  serve(url => {
+    if (url.includes('/preview?')) {
+      previews.push(url)
+      return response({ code: 'content_changed', message: 'NAS 文件已变化' }, 409)
+    }
+    return auditData({ operation, review: reviewData('待初审', { products: [
+      product(1, '新礼盒', 'set', { relation_confirm_kind: 'confirmed_empty', recommended_existing_item_ids: [8, 9] }),
+    ] }) })
+  })
+  audit()
+  await until(() => host.textContent!.includes('并排显示包含的单品'))
+  const compare = [...host.querySelectorAll('label')].find(label => label.textContent === '并排显示包含的单品')!.querySelector('input')!
+  if (!compare.checked) act(() => compare.click())
+  await until(() => previews.length > 0)
+  expect(previews[0]).toContain('/api/files/42/preview?')
+  expect(previews[0]).toContain('allow_changed=false')
+  expect(previews.some(url => url.includes('/files/43/'))).toBe(false)
+  expect(host.textContent).toContain('P01-001 · 旧茶杯')
+  act(() => button('标签（只读）').click())
+  expect(host.textContent).toContain('已确认无本批次关联单品')
 })

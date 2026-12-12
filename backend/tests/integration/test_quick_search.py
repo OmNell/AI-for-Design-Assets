@@ -110,6 +110,22 @@ def test_quick_indexes_and_actual_match_fields(assets):
             assert any(f"ix_{table}_search_code" in row[-1] for row in plan)
 
 
+def test_quick_product_code_and_keywords_share_coverage(assets):
+    flow, (_, code, second, *_) = assets
+    query = f"{code.lower()} 陶瓷红杯"
+    hits = quick(flow, query)["products"]
+    assert [row["product_code"] for row in hits[:2]] == [code, second]
+    assert "编号匹配" in hits[0]["reason"] and "名称匹配" in hits[0]["reason"]
+    assert "部分关键词" not in hits[0]["reason"] and "（1/2）" in hits[1]["reason"]
+    partial = quick(flow, f"{code} 食物")["products"]
+    assert [row["product_code"] for row in partial] == [code]
+    assert "（1/2）" in partial[0]["reason"]
+    assert not quick(flow, query, won=False)["products"]
+    assert len(quick(flow, query, remove=[f"keyword:{code.lower()}"])["products"]) >= 2
+    assert quick(flow, query, remove=["keyword:陶瓷红杯"])["exact"]
+    assert {code, second} <= {row["product_code"] for row in quick(flow, code[:-1])["products"]}
+
+
 def test_coverage_filters_and_stable_sort(assets):
     flow, (project_code, code, second, _, industry, company, _) = assets
     args = {"won": True, "industry": industry, "company": company}

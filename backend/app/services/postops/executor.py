@@ -28,7 +28,7 @@ from app.services.review import ReviewService
 from app.services.search.indexes import IndexService
 from app.services.upload.service import UploadService
 
-from . import embeddings, manifest
+from . import drift, embeddings, manifest
 from .shadow import VERSIONS, WORKSPACE, ShadowTree, destination_fits, verify_file
 
 RUNNING, ERROR, DONE = "入库中", "入库异常", "已入库"
@@ -205,6 +205,7 @@ class PostopExecutor:
         """在终审事务里校验最终路径，失败时批次仍可驳回或重新选址。"""
         if batch.kind == "archive_repair":
             return
+        drift.verify(fs, self.paths.root(Region.FORMAL), snapshot.content["operation"].get("external_replacements", []))
         project = session.get(Project, batch.project_id)
         if project is None:
             return
@@ -242,9 +243,19 @@ class PostopExecutor:
             record = PostopPlan(batch_id=batch.id, previous_path=project.current_path,
                 target_path=target, baseline=result["baseline"], manifest=result["manifest"], sources=result["sources"],
                 purge=result["purge"], progress={"nonce": secrets.token_hex(32), "upload_directories": temp_dirs,
+                                             "external_replacements": frozen.content["operation"].get("external_replacements", []),
                                              "batch_product_codes": result["batch_product_codes"],
                                              "base_hash": result["old_manifest_hash"]})
             session.add(record)
+            if batch.kind == "supplement" and result["batch_product_codes"]:
+                by_code = {row["product_code"]: row["id"] for row in record.manifest["products"]}
+                previous = {row["id"] for row in record.baseline["products"]}
+                codes = result["batch_product_codes"]
+                self._log(session, batch, "补充商品编号映射", None, {
+                    "round": batch.round, "snapshot_id": frozen.id, "project_id": batch.project_id,
+                    "products": [{"batch_product_id": row["id"], "batch_file_id": row["batch_file_id"],
+                                  "product_code": code, "product_id": by_code[code], "reused": by_code[code] in previous}
+                                 for row in frozen.content["review"]["products"] if (code := codes.get(str(row["id"])))]})
             self._checkpoint(session, batch, 1)
             return record
 
@@ -369,6 +380,8 @@ class PostopExecutor:
 
     def _publish(self, context: JobContext, tree: ShadowTree, plan: PostopPlan) -> None:
         tree.verify(tree.target)
+        external = plan.progress.get("external_replacements", [])
+        drift.verify(tree.fs, self.paths.root(Region.FORMAL), external)
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             batch, _ = self._for_job(session, context)
@@ -382,6 +395,14 @@ class PostopExecutor:
                       "project_status": plan.manifest["project"]["status"],
                       "batch_product_codes": plan.progress["batch_product_codes"]}
             manifest.publish(session, batch, result)
+            for proof in external:
+                for finding in session.scalars(select(InspectionFinding).where(
+                        InspectionFinding.project_id == batch.project_id, InspectionFinding.file_id == proof["file_id"],
+                        InspectionFinding.kind == "modified", InspectionFinding.path == proof["path"],
+                        InspectionFinding.resolved_at.is_(None))):
+                    finding.resolved_at = utcnow()
+                self._log(session, batch, "双审确认外部覆盖文件", {"file_id": proof["file_id"],
+                    "fingerprint": proof["original"]}, proof)
             session.flush()
             project = session.get(Project, batch.project_id)
             embeddings.publish(self.ai, session, plan.manifest, batch.id, plan.progress["vectors"])

@@ -185,6 +185,39 @@ def test_concrete_product_query_constrains_both_lanes_and_explicit_relaxation(se
         assert search(flow, "绿色的毛巾")["products"] == []
 
 
+def test_paper_size_survives_redaction_and_constrains_both_lanes(settings, tmp_path, monkeypatch):
+    from app.services.ai.client import FakeAiClient
+    generate = FakeAiClient.generate
+    original = FakeAiClient.search_chat
+
+    def tag(self, image, fields, items=None, filename="", **kwargs):
+        data = json.loads(generate(self, image, fields, items, filename, **kwargs))
+        data["tags"].update(category="文件夹", size=filename[:2])
+        return json.dumps(data, ensure_ascii=False)
+
+    def parse(self, task, data):
+        if task == "query":
+            return json.dumps({"fields": {"category": ["文件夹"], "size": ["A4", "ZZ99", "P001"]},
+                               "required_fields": ["category", "size"]})
+        return original(self, task, data)
+
+    monkeypatch.setattr(FakeAiClient, "generate", tag)
+    monkeypatch.setattr(FakeAiClient, "search_chat", parse)
+    monkeypatch.setattr(FakeAiClient, "embed", lambda *_: [1., 0., 0.])
+    with TestClient(app_for(settings, tmp_path)) as client:
+        flow = Flow(client, ["单品/A4文件夹.jpg", "单品/A5文件夹.jpg"])
+        start(flow)
+        assert client.app.state.jobs.wait_idle(8)
+        for query in ("文件夹，明确要求 A4", "文件夹，明确要求 A4", "只要尺寸是 A4 的文件夹"):
+            result = search(flow, query, include_candidates=True)
+            assert set(result["conditions"]["required_fields"]) == {"category", "size"}
+            assert result["conditions"]["fields"]["size"] == ["A4"]
+            assert [p["name"] for p in result["products"]] == ["A4文件夹"]
+            assert result["vector_candidate_codes"] == result["keyword_candidate_codes"] == [result["products"][0]["product_code"]]
+        assert search(flow, "P001-001")["usage"] == []
+        assert search(flow, "ZZ99")["usage"] == []
+
+
 def test_ranker_can_return_fewer_or_no_products(published_search, monkeypatch):
     flow = published_search
     model = flow.client.app.state.ai.client()
@@ -385,3 +418,19 @@ def test_retry_formal_index_keeps_valid_vectors_and_recovers_single_product(publ
         assert {row.product_id: (row.embedding, row.text_hash, row.attempts) for row in current} == saved
         assert len(list(session.scalars(select(Job).where(Job.kind == "embed_index")))) == 2
     assert search(flow, "陶瓷")["index_generation"] == 1
+
+
+def test_required_size_filtered_as_identifier_warns_on_every_request(published_search, monkeypatch):
+    flow = published_search
+    model = flow.client.app.state.ai.client()
+    original = model.search_chat
+
+    def parse(task, data):
+        if task == "query":
+            return json.dumps({"fields": {"size": ["ZZ99"]}, "required_fields": ["size"]})
+        return original(task, data)
+
+    monkeypatch.setattr(model, "search_chat", parse)
+    for _ in range(2):
+        result = search(flow, "精确尺寸的文件夹")
+        assert result["degraded"] and any("必选条件「尺寸」" in note for note in result["warnings"])

@@ -19,7 +19,7 @@ from app.db.models import Job, User, UserSession, utcnow
 from app.errors import AppError
 from app.services.auth.service import is_expired
 from app.services.features import FeatureFlags, FeaturePaused
-from app.services.features.jobs import job_features, runnable
+from app.services.features.jobs import admin_retryable, job_features, runnable
 from app.services.features.registry import FEATURES
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, SessionPool
 from app.services.oplog import OplogService
@@ -366,6 +366,9 @@ class JobQueue:
                 self.features.require(session, "ops.job_retry", *origin, *job_features(session, job))
             if job.status != "failed":
                 raise AppError("job_not_failed", "只有失败任务可以重试", 409)
+            if (job.kind == "thumb" and isinstance(job.payload, dict) and job.payload.get("batch_id")
+                    and not admin_retryable(session, job)):
+                raise AppError("thumbnail_job_stale", "批次或主图已变化，请刷新并核对最新缩略图任务", 409)
             if job.kind == "remix_prompt":
                 raise AppError("remix_retry_by_owner", "请由方案本人在二创页面重试生成", 409)
             if job.kind == "review_submit":

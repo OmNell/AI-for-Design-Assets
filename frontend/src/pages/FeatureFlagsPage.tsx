@@ -174,6 +174,8 @@ export function FeatureFlagsPage() {
           <p className="font-medium">{row.label} · {row.key in draft
             ? `${status(previous[row.key].enabled)} → ${status(row.enabled)}`
             : (row.blocked_by ? '依赖暂停' : '依赖恢复')}</p>
+          {row.blocked_by && row.blocked_by !== row.key &&
+            <p className="mt-1 text-amber-900">受「{labels[row.blocked_by]}」暂停影响，当前不可用。</p>}
           <p className="mt-1 text-slate-600">{row.impact}</p>
           <p className="mt-1 text-slate-600">排队或暂停任务 {row.waiting} · 执行中 {row.running} · 当前阶段批次 {row.batches}</p>
           <ExecutionScope {...row} enabled={row.enabled && !row.blocked_by} />

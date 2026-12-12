@@ -5,6 +5,7 @@ export interface ManifestEntry { rel_path: string; size: number; mtime: number; 
 export interface Context { folder: string; entries: ManifestEntry[]; exists?: boolean; prefix_length?: number }
 interface Rule { code: string; level: Level | null; message: string; detect: (context: Context) => string[] }
 export const requiredDirectories = ['01大货打样稿定稿', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页']
+const reservedNames = new Set(['套装档案', '单品档案', '_历史版本', '_项目档案.txt', '_工作台入库校验', '_工作台入库校验.tmp', '_工作台版本标记'])
 export function isIgnored(entry: { rel_path: string; is_dir: boolean }): boolean {
   const name = entry.rel_path.split('/').at(-1)!
   return !entry.is_dir && (/^(thumbs\.db|\.ds_store|desktop\.ini)$/i.test(name) || name.startsWith('~$'))
@@ -16,7 +17,10 @@ export const rules: Rule[] = [
   { code: 'P02', level: 'block', message: '该项目已入库，补充功能尚未开放', detect: c => c.exists ? [c.folder] : [] },
   { code: 'P03', level: 'block', message: '名称含非法字符或不安全的路径', detect: c => [c.folder, ...active(c).map(e => e.rel_path)].filter((p, i) => unsafe(p) || (i === 0 && p.includes('/'))) },
   { code: 'P04', level: 'block', message: '项目内完整路径超过 200 字符', detect: c => [...(c.folder.length + (c.prefix_length ?? 0) > 200 ? [c.folder] : []), ...active(c).filter(e => `${c.folder}/${e.rel_path}`.length + (c.prefix_length ?? 0) > 200).map(e => e.rel_path)] },
-  { code: 'P05', level: 'block', message: '出现系统保留名称', detect: c => [c.folder, ...active(c).map(e => e.rel_path)].filter(p => p.split('/').some(name => ['套装档案', '单品档案', '_历史版本', '_项目档案.txt'].includes(name.toLowerCase()))) },
+  { code: 'P05', level: 'block', message: '出现系统保留名称或标准资料夹被同名文件占用', detect: c => [
+    ...[c.folder, ...active(c).map(e => e.rel_path)].filter(p => p.split('/').some(name => reservedNames.has(name.toLowerCase()))),
+    ...active(c).filter(e => !e.is_dir && [...requiredDirectories, '01定稿文件'].includes(e.rel_path)).map(e => e.rel_path),
+  ] },
   { code: 'P06', level: 'block', message: '套装/单品中只能平铺 jpg、jpeg、png 图片', detect: c => active(c).filter(e => {
     const parts = e.rel_path.split('/'); return ['套装', '单品'].includes(parts[0]) && (e.is_dir ? parts.length > 1 : parts.length !== 2 || !/\.(jpe?g|png)$/i.test(parts[1]))
   }).map(e => e.rel_path) },

@@ -52,6 +52,7 @@ export interface OperationInput {
   relation_batch_items?: Record<string, number[]>
 }
 export interface SupplementFile {
+  external_change?: boolean
   id: number; rel_path: string; size?: number; mtime?: number; fingerprint?: string | null; conflict: 'new' | 'duplicate' | 'conflict' | null
   file_id?: number | null; choice?: 'replace' | 'keep_both' | null
 }
@@ -74,10 +75,12 @@ export interface DraftPurgePreview {
 export type SnapshotValue = string | number | boolean | null | Record<string, string | number | boolean | null>
 export type OperationChanges = Partial<Record<'project' | 'files' | 'products' | 'tags' | 'relations', Record<string, { before: SnapshotValue; after: SnapshotValue }>>>
 export interface FrozenOperation {
+  external_replacements?: { file_id: number; rel_path: string; finding_id: number; original: string; fingerprint: string }[]
   kind: OperationKind; before: OperationManifest; after?: OperationChanges | null
   params: OperationInput; purge?: DraftPurgePreview | null
 }
 export interface OperationData extends FrozenOperation {
+  revision?: string | null
   batch_id: number; project_id: number; status: string; editable: boolean; round?: number; history?: ReviewData['history']
   conflicts: SupplementFile[]; blockers?: string[]; fields?: ReviewField[]; required_relation_reviews?: number[]
 }
@@ -97,7 +100,8 @@ export const checkSupplement = (project: number, content: SelectionBody): Promis
 export const createSupplement = (project: number, content: SelectionBody & { won: boolean; acks: string[] }): Promise<Batch> =>
   request(`/api/projects/${project}/ops/supplement`, json('POST', content))
 export const getOperation = (id: number): Promise<OperationData> => request(base(id))
-export const updateOperation = (id: number, content: OperationInput): Promise<OperationData> => request(base(id), json('PUT', { params: content }))
+export const updateOperation = (id: number, content: OperationInput, revision?: string | null): Promise<OperationData> =>
+  request(base(id), json('PUT', { params: content, expected_revision: revision ?? undefined }))
 export const previewOperation = (id: number): Promise<OperationData> => request(`${base(id)}/preview`)
 export const getExecution = (id: number): Promise<OperationExecution> => request(`/api/operations/${id}/execution`)
 export const executeOperation = (id: number, confirm_code?: string): Promise<OperationExecution> =>

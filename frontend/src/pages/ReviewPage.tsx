@@ -172,10 +172,13 @@ function ReviewWorkspace({ id }: { id: number }) {
     !supplementData ? '等待载入补充核对' : '',
     supplementDirty ? '保存补充核对' : '',
     !available('postop.replace') && (supplementData?.params.files?.some(row => row.choice === 'replace') ||
-      assignments.some(row => row.existing_product_id !== null)) ? '替换已暂停，请调整补充方案' : '',
+      assignments.some(row => row.existing_product_id != null)) ? '替换已暂停，请调整补充方案' : '',
     supplementData?.conflicts.some(file => file.conflict === 'conflict' &&
       !supplementData.params.files?.some(choice => choice.id === file.id)) ? '选择同名文件处理方式' : '',
     supplementData && products.some(product => !assignments.some(item => item.id === product.id)) ? '为每张补充主图选择商品身份' : '',
+    supplementData && products.some(p => p.kind === 'set' && (p.recommended_existing_item_ids?.length ||
+      assignments.some(a => a.id === p.id && a.existing_product_id != null)) &&
+      supplementData.params.batch_set_items?.[String(p.id)] === undefined) ? '确认套装与已入库单品的关系' : '',
     supplementData?.required_relation_reviews?.some(id => supplementData.params.relation_reviews?.[String(id)] === undefined) ? '原套装关系待复核' : '',
   ].filter(Boolean)
   const todo = [...pendingText(pending), ...supplementaryTodo, ...(unsavedRelations ? ['请保存已调整的套装关系'] : [])]
@@ -201,6 +204,10 @@ function ReviewWorkspace({ id }: { id: number }) {
       const result = await action()
       writes.current++
       client.setQueryData(key, result)
+      if (isSupplement && (products.length !== result.products.length ||
+        products.some((product, index) => result.products[index]?.id !== product.id))) {
+        await client.invalidateQueries({ queryKey: ['operation', id] })
+      }
       done?.(result)
     } catch (reason: unknown) { setError(message(reason)) } finally { setBusy(false) }
   }
@@ -216,7 +223,7 @@ function ReviewWorkspace({ id }: { id: number }) {
   }
   const saveSupplement = async (input: OperationInput) => {
     if (!(await saver.flush())) throw new Error('还有修改没有保存成功，请先重试保存')
-    const operation = await updateOperation(id, input)
+    const operation = await updateOperation(id, input, supplementData?.revision)
     await client.cancelQueries({ queryKey: key })
     client.setQueryData(['operation', id, user?.id], operation)
     writes.current++
@@ -224,6 +231,10 @@ function ReviewWorkspace({ id }: { id: number }) {
     setDrafts({})
   }
   const original = selected ? supplementData?.before.products.find(product => product.id === assignments.find(item => item.id === selected.id)?.existing_product_id) : undefined
+  const openImageChange = (mode: 'append' | 'remove') => {
+    if (supplementDirty) { setError('请先保存补充核对，再调整主图。'); return }
+    setError(''); setModal(mode)
+  }
   const close = () => { setModal(null); setError('') }
   const draft = selected ? drafts[selected.id] ?? selected.relation_items.map(item => item.batch_product_id) : []
   const toggle = (productId: number, on: boolean) => setChecked(value => { const next = new Set(value); if (on) next.add(productId); else next.delete(productId); return next })
@@ -282,9 +293,10 @@ function ReviewWorkspace({ id }: { id: number }) {
     setError('')
     try {
       if (!(await saver.flush())) throw new Error('还有修改没有保存成功，请先重试保存')
-      await submission.submit({ note })
+      await submission.submit({ note, expected_revision: isSupplement ? supplementData?.revision ?? undefined : undefined })
     } catch (reason) {
       setError(message(reason))
+      if (isSupplement) await supplement.refetch()
       await review.refetch()
     }
   }
@@ -324,7 +336,7 @@ function ReviewWorkspace({ id }: { id: number }) {
     </div>
 
     {isSupplement && supplement.isError && <Panel><p role="alert" className="text-red-800">{supplement.error.message}</p></Panel>}
-    {supplementData && <SupplementReviewPanel data={supplementData} products={products} editable={editable && available('postop.supplement')} busy={busy}
+    {supplementData && <SupplementReviewPanel key={supplementData.revision ?? id} data={supplementData} products={products} editable={editable && available('postop.supplement')} busy={busy}
       preferredProduct={preferredProduct} version={editable ? null : batch.review_snapshot_hash} save={saveSupplement} onDirty={setSupplementDirty} />}
 
     <div className="editor-layout review-layout">
@@ -337,7 +349,7 @@ function ReviewWorkspace({ id }: { id: number }) {
             <span className="inline-flex flex-wrap gap-2"><button type="button" className="ui-button ui-secondary" onClick={() => setChecked(new Set(items.map(item => item.id)))}>全选单品</button>
               <button type="button" className="ui-button ui-secondary" onClick={() => setChecked(new Set())}>取消勾选</button></span></div>}
           <div className="flex flex-wrap gap-2">{bulkEnabled && <Button primary={false} disabled={busy || !selection.length} onClick={() => setModal('bulk')}>批量修改</Button>}
-            {appendEnabled && <Button primary={false} disabled={busy} onClick={() => setModal('append')}>追加主图</Button>}</div></div>}
+            {appendEnabled && <Button primary={false} disabled={busy} onClick={() => openImageChange('append')}>追加主图</Button>}</div></div>}
       </div></div>
 
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3">{selected ? <div className="flex h-full flex-col">
@@ -357,11 +369,11 @@ function ReviewWorkspace({ id }: { id: number }) {
         </div></div> : <p className="p-6 text-sm text-slate-500">本批次没有主图。可以在左侧追加。</p>}</div>
 
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3"><div data-testid="tag-form" className="h-full overflow-y-auto pr-1">{selected ?
-        <TagForm key={selected.id} batchId={batch.id} product={selected} fields={fields} items={items} editable={editable} busy={busy} onChange={change(selected.id)}
+        <TagForm key={selected.id} supplement={isSupplement} batchId={batch.id} product={selected} fields={fields} items={items} editable={editable} busy={busy} onChange={change(selected.id)}
           savingConfirmations={saver.pending(selected.id)?.confirmations}
           onBulkConfirm={bulk_confirmation => void runProduct(() => patchProduct(id, selected.id, { bulk_confirmation }))}
           descriptionHref={'/batches/' + id + '/pre-descriptions?product=' + selected.id + (preferredProduct ? '&replace=' + preferredProduct : '')}
-          onRetry={() => void runProduct(() => retryProductAi(id, selected.id), () => void client.invalidateQueries({ queryKey: key }))} onRemove={() => setModal('remove')}
+          onRetry={() => void runProduct(() => retryProductAi(id, selected.id), () => void client.invalidateQueries({ queryKey: key }))} onRemove={() => openImageChange('remove')}
           relationDraft={draft} onRelationDraft={ids => setDrafts(value => ({ ...value, [selected.id]: ids }))}
           onConfirmRelations={() => void runProduct(() => setRelations(id, selected.id, draft), () => setDrafts(value => { const next = { ...value }; delete next[selected.id]; return next }))} /> :
         <p className="p-3 text-sm text-slate-500">选择左侧主图后在这里核对标签。</p>}</div></div>

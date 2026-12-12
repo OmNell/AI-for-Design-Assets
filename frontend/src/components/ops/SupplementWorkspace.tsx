@@ -38,6 +38,9 @@ function ConflictFiles({ data, choices, onChoice, replacedMains = new Set<number
       const mainImage = /^(套装|单品)\/[^/]+\.(jpe?g|png)$/i.test(row.rel_path)
       return <section key={row.id} className="rounded-xl bg-slate-50 p-3">
         <h3 className="break-all text-sm font-medium">{row.rel_path} · {row.conflict ? conflictNames[row.conflict] : '尚未核对'}</h3>
+        {row.external_change && <p role="alert" className="mt-2 rounded-lg bg-amber-50 p-2 text-sm text-amber-900">
+          巡检发现此文件被外部覆盖。如需接纳当前 NAS 文件，请上传相同内容并选择替换。双审通过后保留原指纹和覆盖记录，无法从覆盖件还原原件。
+        </p>}
         {row.conflict === 'conflict' && <div className="mt-3 grid grid-cols-2 gap-3 text-xs text-slate-600">
           <div className="min-w-0"><p>当前文件 {old ? formatBytes(old.size) : '—'}{old?.mtime && ` · ${new Date(old.mtime).toLocaleString('zh-CN')}`}</p>
             <p className="mt-1 break-all">SHA-256 {old?.fingerprint || '—'}</p>
@@ -73,13 +76,15 @@ export function SupplementWorkspace({ data }: { data: OperationData }) {
   const [choices, setChoices] = useState<Record<number, ConflictChoice>>(() => Object.fromEntries(data.conflicts.flatMap(row => row.choice ? [[row.id, row.choice]] : [])))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [revision, setRevision] = useState(data.revision)
   const ready = (available('postop.replace') || !Object.values(choices).includes('replace')) && !!data.conflicts.length && data.conflicts.every(row => row.conflict && (row.conflict !== 'conflict' || choices[row.id]))
   const replace = Number(params.get('replace'))
   const action = async () => {
     if (busy || !ready) return
     setBusy(true); setError('')
     try {
-      await updateOperation(id, { ...data.params, files: Object.entries(choices).map(([id, choice]) => ({ id: Number(id), choice })) })
+      const saved = await updateOperation(id, { ...data.params, files: Object.entries(choices).map(([id, choice]) => ({ id: Number(id), choice })) }, revision)
+      setRevision(saved.revision)
       const descriptions = await getPreDescriptions(id)
       if (descriptions.products.length) {
         cache.setQueryData(['pre-descriptions', id], descriptions)
@@ -122,15 +127,20 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
   const available = useFeatureVisibility()
   const canReplace = available('postop.replace')
   const [choices, setChoices] = useState<OperationInput>(data.params)
+  const [pendingMembers, setPendingMembers] = useState<Record<number, number[]>>({})
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
   const assignments = (choices.products ?? []) as { id: number; existing_product_id: number | null }[]
+  const saved = (data.params.products ?? []) as typeof assignments
+  const identityChanged = saved.length !== assignments.length || assignments.some(row =>
+    !saved.some(previous => previous.id === row.id && (previous.existing_product_id ?? null) === (row.existing_product_id ?? null)))
   const fileChoices = Object.fromEntries((choices.files ?? []).map(row => [row.id, row.choice]))
   const replacedMains = new Set(products.filter(product => assignments.some(row => row.id === product.id && row.existing_product_id))
     .map(product => product.batch_file_id))
   const replacementBlocked = !canReplace && (Object.values(fileChoices).includes('replace') || replacedMains.size > 0)
   const oldProducts = data.before.products
   const oldItems = oldProducts.filter(row => row.kind === 'item' && row.status === 'active')
+  const selectableItems = oldItems.filter(row => !assignments.some(choice => choice.existing_product_id === row.id))
   const newItems = products.filter(row => row.kind === 'item' && !assignments.some(a => a.id === row.id && a.existing_product_id))
   const sets = products.filter(row => row.kind === 'set')
   const required = data.required_relation_reviews ?? []
@@ -161,7 +171,9 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
           return <label key={product.id} className="block text-sm">{product.display_name} 的商品身份
             <select className="field mt-1" value={assignment ? assignment.existing_product_id ?? 'new' : ''} onChange={event => {
               const value = event.target.value
-              choose({ products: [...assignments.filter(row => row.id !== product.id), ...(value ? [{ id: product.id, existing_product_id: value === 'new' ? null : Number(value) }] : [])] })
+              setPendingMembers({})
+              choose({ products: [...assignments.filter(row => row.id !== product.id), ...(value ? [{ id: product.id, existing_product_id: value === 'new' ? null : Number(value) }] : [])],
+                batch_set_items: {}, relation_reviews: {}, relation_batch_items: {} })
             }}>
               <option value="">请选择</option><option value="new">作为新增商品</option>
               {oldProducts.filter(row => row.status === 'active' && row.kind === product.kind && (canReplace || row.id === assignment?.existing_product_id)).map(row =>
@@ -169,20 +181,37 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
             </select>
           </label>
         })}
+        {identityChanged && (sets.length > 0 || required.length > 0) && <p role="status" className="text-sm text-amber-900">
+          商品身份已更改，请先保存补充核对，再按新身份重新确认关联关系。
+        </p>}
         {sets.map(set => {
-          const previousId = assignments.find(row => row.id === set.id)?.existing_product_id
-          const proposed = newSetOldItems(set.id) ?? (previousId ? oldSetItems(previousId).filter(id => !assignments.some(row => row.existing_product_id === id)) : [])
-          return <div key={set.id} className="rounded-xl bg-slate-50 p-3">
-            <h3 className="font-medium">{set.display_name} · 已入库单品关系</h3>
+          const assignment = assignments.find(row => row.id === set.id)
+          const previousId = assignment?.existing_product_id
+          const previous = previousId && oldProducts.find(row => row.id === previousId)
+          const recommended = new Set(set.recommended_existing_item_ids ?? [])
+          const defaults = previousId ? new Set(oldSetItems(previousId)) : assignment ? recommended : new Set<number>()
+          const proposed = pendingMembers[set.id] ?? newSetOldItems(set.id) ?? selectableItems.filter(row => defaults.has(row.id)).map(row => row.id)
+          const confirmed = !pendingMembers[set.id] && !!newSetOldItems(set.id)
+          return <fieldset key={set.id} disabled={identityChanged || !assignment} className="rounded-xl bg-slate-50 p-3">
+            <h3 className="font-medium">{set.display_name} · 已入库单品关系{previous && ` · 替换 ${previous.product_code} ${previous.display_name}`}</h3>
             <p className="text-sm text-slate-600">本批次单品可在右侧关系编辑区选择。</p>
-            {oldItems.filter(row => !assignments.some(choice => choice.existing_product_id === row.id)).map(row =>
+            {selectableItems.map(row =>
               <label key={row.id} className="mt-1 flex items-center gap-2 text-sm"><input type="checkbox" checked={proposed.includes(row.id)}
-                onChange={event => choose({ batch_set_items: { ...choices.batch_set_items, [set.id]: toggle(proposed, row.id, event.target.checked) } })} />{row.product_code} {row.display_name}</label>)}
-            <button type="button" className="ui-button ui-secondary mt-2" onClick={() => choose({ batch_set_items: { ...choices.batch_set_items, [set.id]: proposed } })}>
-              {newSetOldItems(set.id) ? '已选，重新确认关系' : proposed.length ? '确认已入库单品关系' : '确认无已入库单品关系'}</button>
-          </div>
+                onChange={event => {
+                  setPendingMembers({ ...pendingMembers, [set.id]: toggle(proposed, row.id, event.target.checked) })
+                  onDirty(true); setMessage('')
+                }} />{row.product_code} {row.display_name}
+                {previousId && defaults.has(row.id) && <span className="text-xs text-slate-600">原有关联</span>}
+                {recommended.has(row.id) && <span className="text-xs text-blue-700">AI 推荐</span>}</label>)}
+            <button type="button" className="ui-button ui-secondary mt-2" onClick={() => {
+              const pending = { ...pendingMembers }
+              delete pending[set.id]
+              setPendingMembers(pending)
+              choose({ batch_set_items: { ...choices.batch_set_items, [set.id]: proposed } })
+            }}>{confirmed ? '已选，重新确认关系' : proposed.length ? '确认已入库单品关系' : '确认无已入库单品关系'}</button>
+          </fieldset>
         })}
-        {required.map(id => {
+        {!identityChanged && required.map(id => {
           const row = oldProducts.find(row => row.id === id)
           if (!row) return null
           const proposed = confirmedRelations(id) ?? oldSetItems(id)
@@ -198,7 +227,8 @@ export function SupplementReviewPanel({ data, products, editable, busy, preferre
           </div>
         })}
         {editable && replacementBlocked && <UnderConstruction>替换已暂停，请改为另存或新增商品。</UnderConstruction>}
-        {editable && <Button primary={false} disabled={busy || saving || replacementBlocked} onClick={() => void apply()}>保存补充核对</Button>}
+        {!!Object.keys(pendingMembers).length && <p role="status" className="text-sm text-amber-900">请先确认修改过的已入库单品关系。</p>}
+        {editable && <Button primary={false} disabled={busy || saving || replacementBlocked || !!Object.keys(pendingMembers).length} onClick={() => void apply()}>保存补充核对</Button>}
       </fieldset>
       {message && <p role="status" className="text-sm">{message}</p>}
     </div></details></Panel>

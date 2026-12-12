@@ -49,14 +49,17 @@ def _totals(hits: Subquery) -> Subquery:
 def ranked_products(scope: Select[tuple[Product]], query: str, terms: list[str]) -> Select[tuple[Product, int, str]]:
     words = _words(terms)
     token = words.c.term
-    source = scope.with_only_columns(Product.id.label("id"), Product.display_name.label("name"),
+    source = scope.with_only_columns(Product.id.label("id"), Product.product_code, Product.display_name.label("name"),
                                      Product.kind, Product.free_text).order_by(None).cte("searchable_products")
     name = func.lower(source.c.name)
+    code = func.lower(source.c.product_code)
     kind = case((source.c.kind == "item", "单品"), (source.c.kind == "set", "套装"))
     primary = case(
+        (code == token, _signal(1, "code")),
         (name == token, _signal(2, "name")),
         (func.instr(name, token) == 1, _signal(3, "name")),
         (func.instr(name, token) > 0, _signal(4, "name")),
+        (func.instr(code, token) > 0, _signal(4, "code")),
         ((kind == token) | (source.c.kind == token), _signal(6, "kind")),
         (func.instr(func.lower(source.c.free_text), token) > 0, _signal(7, "description")),
         else_=None,
@@ -64,13 +67,17 @@ def ranked_products(scope: Select[tuple[Product]], query: str, terms: list[str])
     direct = select(source.c.id, token, primary.label("signal")).select_from(source.join(words, true()))
     tag = ProductTag
     pieces = func.json_each(tag.terms).table_valued("value")
-    term_hit = select(1).select_from(pieces).where(func.lower(pieces.c.value) == token).correlate_except(pieces).exists()
+    term_hit = (select(1).select_from(pieces).where(
+        func.lower(pieces.c.value) == token, pieces.c.value.not_in(("无法判断", "无法确定")))
+        .correlate_except(pieces).exists())
+    # 只对可能混有历史未知词的行调用 Python 清理函数，正常标签留在 SQLite 内比较。
+    value = case((func.instr(tag.value, "无法") > 0, func.concrete_tag(tag.value)), else_=tag.value)
     tag_rank = case((tag.field_key.in_(PRIMARY_FIELDS), "05:"), else_="06:") + tag.field_key
     tags = (select(source.c.id, token, tag_rank.label("signal"))
             .select_from(source.join(tag, tag.product_id == source.c.id).join(words, true()))
             .where(tag.confirmation_status == "confirmed_value", tag.field_key.in_(FIXED_FIELDS),
-                   func.trim(tag.value).not_in(("", "无法确定", "无法判断")),
-                   (func.instr(func.lower(tag.value), token) > 0) | term_hit))
+                   func.trim(value) != "",
+                   (func.instr(func.lower(value), token) > 0) | term_hit))
     ranked = _totals(union_all(direct, tags).subquery())
     full_name = case((func.lower(Product.display_name) == query, 0), else_=1)
     return (select(Product, ranked.c.coverage, ranked.c.evidence).join(ranked, ranked.c.id == Product.id)

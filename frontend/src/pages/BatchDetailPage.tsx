@@ -25,7 +25,7 @@ function Product({ product, batch }: { product: BatchProduct; batch: Batch }) {
     {product.flags.includes('empty_relation') && <p className="mt-4 rounded-xl bg-amber-100/65 p-3 text-sm text-amber-900">套装推荐清单为空</p>}
     {!!Object.keys(product.tags).length && <dl className="mt-5 grid grid-cols-2 gap-3">{Object.entries(product.tags).map(([key, tag]) => <div key={key} className={`rounded-xl p-3 ${tag.flag === 'uncertain' ? 'bg-amber-100/65 text-amber-900' : 'bg-slate-50'}`}><dt className="mb-1 text-xs text-slate-500">{batch.tag_labels?.[key] ?? initialLabels[key] ?? key}{tag.flag === 'uncertain' ? ' · 无法判断' : ''}</dt><dd className="break-words text-sm">{tag.value || '—'}</dd></div>)}</dl>}
     {product.free_text && <p className="mt-5 whitespace-pre-wrap text-sm text-slate-600">{product.free_text}</p>}
-    {product.kind === 'set' && product.ai_status === 'done' && <div className="mt-5 border-t border-slate-400/15 pt-4"><p className="mb-2 text-xs text-slate-500">推荐包含的单品（待人工核对）</p><p className="text-sm">{product.relation_items.map(item => names.get(item.batch_product_id)).filter(Boolean).join('、') || '暂无推荐'}</p></div>}
+    {product.kind === 'set' && product.ai_status === 'done' && <div className="mt-5 border-t border-slate-400/15 pt-4"><p className="mb-2 text-xs text-slate-500">{batch.kind === 'supplement' ? '本批次单品 · 已入库单品请在补充核对区查看' : '推荐包含的单品（待人工核对）'}</p><p className="text-sm">{product.relation_items.map(item => names.get(item.batch_product_id)).filter(Boolean).join('、') || (batch.kind === 'supplement' ? '本批次暂无关联单品' : '暂无推荐')}</p></div>}
   </Card>
 }
 
@@ -69,7 +69,9 @@ export function BatchDetailPage() {
   const reviewPath = pending ? operationHref(id, value.kind, value.status) : `/batches/${id}/${light ? 'operation' : 'review'}`
   const suffix = replace && kind === 'supplement' ? `?replace=${replace}` : ''
   const progress = value.ai_progress ?? { items_total: 0, items_done: 0, sets_total: 0, sets_done: 0, failed: 0 }
-  const canOperate = !!user && (value.owner_id === undefined || value.owner_id === user.id) && user.roles.some(role => ['uploader', 'first_reviewer', 'final_reviewer'].includes(role))
+  const canUpload = !!user && user.roles.some(role => ['uploader', 'first_reviewer', 'final_reviewer'].includes(role))
+  const canOperate = canUpload && (value.owner_id === undefined || value.owner_id === user.id)
+  const canTerminate = value.uploader_id === undefined ? canOperate : canUpload && value.uploader_id === user.id
   const canRetry = canOperate || !!user?.roles.includes('admin')
   const products = value.products ?? []
   return <div className="space-y-6"><Panel><div className="mb-6 flex items-start justify-between gap-6"><div><p className="text-xs text-slate-500">{value.batch_no}</p><h1 className="mt-3 break-all text-2xl font-semibold">{value.folder_name}</h1></div><Link className="shrink-0 text-sm text-blue-700 underline underline-offset-4" to="/">返回首页</Link></div>
@@ -98,7 +100,7 @@ export function BatchDetailPage() {
         if (value.status !== 'AI 处理失败') setRestart({ batchId: id, run: value.ai_run ?? null })
         else void act(() => retryAi(id, value.ai_run ?? null))
       }}>{busy ? '正在请求重新识别…' : value.status === 'AI 处理中' ? '重新开始整批识别' : value.status === '待核对' ? '重新识别整批主图' : '重试整批 AI'}</Button>}
-      {['上传中', '上传中断', '已暂存', 'AI 处理中', 'AI 处理失败', '待核对', '已驳回', '待初审', '待终审'].includes(value.status) && canOperate && (value.uploader_id === undefined || value.uploader_id === user?.id) && <TerminateBatchButton id={id} disabled={busy || submission.processing} onTerminated={result => {
+      {['上传中', '上传中断', '已暂存', 'AI 处理中', 'AI 处理失败', '待核对', '已驳回', '待初审', '待终审'].includes(value.status) && canTerminate && <TerminateBatchButton id={id} disabled={busy || submission.processing} onTerminated={result => {
         query.setQueryData(['batch', id], result)
         void query.invalidateQueries({ queryKey: ['batches'] })
       }} />}

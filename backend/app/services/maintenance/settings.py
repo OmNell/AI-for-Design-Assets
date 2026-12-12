@@ -53,18 +53,23 @@ def daily_time(value: str) -> str:
 
 
 def backup_allowed(session: Session, config: Settings) -> bool:
+    return backup_blocked_reason(session, config) is None
+
+
+def backup_blocked_reason(session: Session, config: Settings) -> str | None:
     if config.recovery.read_only:
-        return False
+        return "当前实例为恢复只读模式，已停止写入 NAS 备份区。"
     if config.mode == "dev":
-        return True
+        return None
     published = session.scalar(select(func.count(Project.id)).where(
         Project.ingested_at.is_not(None), Project.status.in_(PUBLISHED_STATES)))
     if not published:
-        return False
+        return "本地没有已发布资产，暂不能创建生产备份。"
     confirmation = session.scalar(select(Setting).where(Setting.key == ASSET_RECOVERY_CONFIRMED))
-    if confirmation is not None:
-        return confirmation.value is True
-    return _has_local_archive(session, config, published)
+    verified = confirmation.value is True if confirmation is not None else _has_local_archive(session, config, published)
+    if verified:
+        return None
+    return "正式资产尚未核验一致，请在资产恢复与索引管理中处理差异并重新扫描。"
 
 
 def _has_local_archive(session: Session, config: Settings, published: int) -> bool:
@@ -189,8 +194,10 @@ class SystemService:
         with self.auth.lock, self.auth.database.session() as session:
             last_verified = session.scalar(select(func.max(BackupRecord.verified_at)).join(Job)
                                            .where(Job.status == "done"))
+            reason = backup_blocked_reason(session, self.auth.config)
             return BackupSchedule(last_success_at=last_verified, next_scheduled_at=self.next_backup_at(),
-                paused="ops.backup_schedule" in self.auth.features.unavailable(session))
+                paused=bool(reason) or "ops.backup_schedule" in self.auth.features.unavailable(session),
+                write_blocked_reason=reason)
 
     def schedule_after_publication(self, session: Session) -> None:
         if (not self.auth.config.recovery.backup_on_publication or not self.backup_allowed(session)

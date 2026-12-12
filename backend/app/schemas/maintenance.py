@@ -48,6 +48,7 @@ class BackupSchedule(BaseModel):
     last_success_at: datetime | None
     next_scheduled_at: datetime
     paused: bool
+    write_blocked_reason: str | None = None
 
 
 class CleanupTarget(BaseModel):

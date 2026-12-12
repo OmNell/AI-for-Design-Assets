@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.db.models import CompanyIndustryMap, Product, ProductRelation, ProductTag, Project, QueryCache, SearchClick, SearchLog, User
 from app.errors import AppError
+from app.tag_values import concrete_value, split_terms
 from app.schemas.catalog import ProjectFilters
 from app.schemas.search import ClickRequest, Conditions, SearchConditions, SearchHit, SearchProjectHit, SearchRequest, SearchResult
 from app.services.ai.client import AiCallError, collect_search_usage
@@ -30,7 +31,7 @@ from app.services.oplog import OplogService
 from app.services.usage import record_search
 from . import quick
 from .indexes import active_products, inputs_for
-from .intent import interpret
+from .intent import PAPER_SIZE, interpret
 from .scoring import Candidate, fuse, lexical
 from .store import VectorStore
 
@@ -82,11 +83,23 @@ class SearchService:
         return Redactor(words)
 
     @staticmethod
-    def _scrub_conditions(conditions: Conditions, redactor: Redactor) -> Conditions:
-        def scrub(values: list[str]) -> list[str]:
-            return list(dict.fromkeys(clean for value in values
-                if (clean := redactor.clean(value).strip()) and len(clean) <= 50 and "[已省略]" not in clean and not CODE.fullmatch(clean)))
-        fields = {key: terms for key, values in conditions.fields.items() if (terms := scrub(values))}
+    def _scrub_conditions(conditions: Conditions, redactor: Redactor, warnings: list[str] | None = None) -> Conditions:
+        def scrub(values: list[str], field: str = "") -> list[str]:
+            result = []
+            for value in values:
+                clean = redactor.clean(value).strip()
+                if not clean or len(clean) > 50 or "[已省略]" in clean:
+                    continue
+                # A4 等纸张规格外形与编号相同。只允许它们作为已脱敏的尺寸字段值。
+                if CODE.fullmatch(clean) and not (field == "size" and PAPER_SIZE.fullmatch(clean)):
+                    continue
+                if clean not in result:
+                    result.append(clean)
+            return result
+        fields = {key: terms for key, values in conditions.fields.items() if (terms := scrub(values, key))}
+        lost = [FIXED_FIELDS[key] for key in conditions.required_fields if key not in fields]
+        if lost and warnings is not None:
+            warnings.append("未能可靠解析必选条件「" + "、".join(lost) + "」，本次未按该条件过滤，请核对结果或改写查询")
         return Conditions(fields=fields, required_fields=[key for key in conditions.required_fields if key in fields],
                           keywords=scrub(conditions.keywords), exclude=scrub(conditions.exclude))
 
@@ -95,14 +108,14 @@ class SearchService:
             config = self.ai.settings._effective(session)
             fields = [{"key": row.key, "label": row.label, "hint": redactor.clean(row.hint), "version": row.version}
                       for row in fixed_fields(session)]
-            # 旧缓存没有必选条件，不能把它当成新版的检索意图。
-            signature = ["field-constraints-v1", self.auth.config.ai_mode, query, config.model_text,
+            # 旧缓存可能已丢失纸张尺寸等必选条件。
+            signature = ["field-constraints-v2", self.auth.config.ai_mode, query, config.model_text,
                          config.base_url, config.model_text_version, fields]
             key = vectors.text_hash(json.dumps(signature, ensure_ascii=False, sort_keys=True))
             cached = session.get(QueryCache, key)
             cached_conditions = cached.conditions if cached else None
         if cached_conditions is not None:
-            return self._scrub_conditions(Conditions.model_validate(cached_conditions), redactor)
+            return self._scrub_conditions(Conditions.model_validate(cached_conditions), redactor, warnings)
         try:
             client = self.ai.client()
             if (client.config.model_text, client.config.model_text_version, client.config.base_url) != (
@@ -110,10 +123,12 @@ class SearchService:
             ):
                 raise AiCallError("查询模型配置已变化")
             conditions = Conditions.model_validate_json(client.search_chat("query", {"query": query, "fields": fields}))
-            conditions = self._scrub_conditions(interpret(query, conditions), redactor)
+            conditions = self._scrub_conditions(interpret(query, conditions), redactor, warnings)
+            if warnings:
+                return conditions  # 避免只缓存删减后的条件，导致下次查询丢失提示。
         except (AiCallError, ValidationError):
             warnings.append("AI 查询解释失败，已使用本地查询解析")
-            return self._scrub_conditions(interpret(query, None), redactor)
+            return self._scrub_conditions(interpret(query, None), redactor, warnings)
         with self.auth.database.session() as session:
             session.execute(insert(QueryCache).values(key=key, conditions=conditions.model_dump()).on_conflict_do_nothing())
         return conditions
@@ -144,9 +159,9 @@ class SearchService:
         for offset in range(0, len(ids), 400):
             for tag in session.scalars(select(ProductTag).where(ProductTag.product_id.in_(ids[offset:offset + 400]),
                     ProductTag.confirmation_status == "confirmed_value")):
-                if tag.field_key in FIXED_FIELDS and tag.value.strip() and tag.value.strip() not in ("无法判断", "无法确定"):
-                    candidates[tag.product_id].tags[tag.field_key] = tag.value
-                    candidates[tag.product_id].terms[tag.field_key] = tag.terms
+                if tag.field_key in FIXED_FIELDS and (value := concrete_value(tag.value).strip()):
+                    candidates[tag.product_id].tags[tag.field_key] = value
+                    candidates[tag.product_id].terms[tag.field_key] = split_terms(value)
         return candidates
 
     def _semantic_snapshot(self, body: SearchRequest, login: LoginContext):

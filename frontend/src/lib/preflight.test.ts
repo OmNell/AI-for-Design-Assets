@@ -39,3 +39,11 @@ it('01 资料夹接受新旧目录名，缺少时提示现名，同名散文件�
     expect(missing([file(folder)])).toContain('01大货打样稿定稿')
   }
 })
+
+it('阻止系统标记与根目录资料夹同名文件，允许正常目录和资料夹内同名文件', () => {
+  const paths = ['_工作台入库校验', '_工作台入库校验.TMP', '_工作台版本标记', '04授权文件', '01定稿文件']
+  const entries = [...paths.map(file), dir('02设计方案'), file('02设计方案/04授权文件')]
+  const blocked = preflight({ ...valid, entries }).filter(issue => issue.rule_code === 'P05')
+  expect(blocked.map(issue => issue.path)).toEqual(paths)
+  expect(blocked.every(issue => issue.level === 'block')).toBe(true)
+})

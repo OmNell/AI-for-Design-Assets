@@ -7,7 +7,7 @@ from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.db.models import Batch, BatchFile, CatalogFile, Product, Project, ReviewSnapshot, User, utcnow
+from app.db.models import Batch, BatchFile, CatalogFile, Product, ProductRelation, Project, ReviewSnapshot, User, utcnow
 from app.errors import AppError
 from app.schemas.postops import (LightKind, MoveParams, OperationBody, OperationFile, OperationKind, OperationResponse,
                                  ProjectOperations, RenameParams, RetagParams, SupplementParams, TargetParams, VoidParams, OperationModel)
@@ -24,7 +24,8 @@ from app.services.nas import NasNotFound, NasPermissionDenied, Region, safe_join
 from app.services.review import REJECTED, SUBMITTED, UPLOAD_ROLES, ReviewService
 from app.services.thumbs import is_main_image
 from app.services.upload.service import STAGED, UploadService
-from .manifest import digest, prevalidate, purge_preview
+from .manifest import check_void_products, digest, prevalidate, purge_preview
+from . import drift
 from .supplement import active_batch_id, catalog_files, project_for_supplement
 
 DRAFT = "待核对"
@@ -101,7 +102,8 @@ class DraftService:
         except ValidationError as exc:
             raise AppError("invalid_operation", "操作参数不符合要求", 422,
                            exc.errors(include_context=False, include_input=False, include_url=False)) from exc
-        return model.model_dump(mode="json", exclude_none=True)
+        # 补充时“已选择新增”以 existing_product_id=null 表示，和未选商品身份区分。
+        return model.model_dump(mode="json", exclude_none=kind != "supplement")
 
     def _review_permission(self, project: Project, batch: Batch, user: User, params: dict) -> None:
         if batch.kind not in self._kinds(project, user):
@@ -127,6 +129,11 @@ class DraftService:
             return
         members = {row.id: row for row in session.scalars(
             select(Product).where(Product.project_id == project.id, Product.status == "active"))}
+        if batch.kind == "void" and not params["project"] and len(params["product_ids"]) > 1:
+            selected = set(params["product_ids"]) & members.keys()
+            pairs = session.execute(select(ProductRelation.set_product_id, ProductRelation.item_product_id).where(
+                ProductRelation.set_product_id.in_(selected), ProductRelation.status == "active")).tuples()
+            check_void_products(selected, pairs)
         if batch.kind in {"rename", "retag"}:
             product_ids = [row["id"] for row in params["products"]]
             if set(product_ids) - members.keys() or len(product_ids) != len(set(product_ids)):
@@ -209,6 +216,14 @@ class DraftService:
                             for key in sorted(before.keys() | after.keys()) if before.get(key) != after.get(key)}
         return result
 
+    def supplement_revision(self, session: Session, batch: Batch, project: Project) -> str:
+        # 同一批次的多窗口可能同时编辑。只绑定文件、商品身份和关系草稿，避免标签自动保存造成误冲突。
+        images = session.execute(select(BatchFile.id, BatchFile.fingerprint).where(
+            BatchFile.batch_id == batch.id, BatchFile.removed.is_not(True)).order_by(BatchFile.id))
+        return self.review._digest({"batch": batch.id, "version": project.asset_version, "round": batch.round,
+            "images": [tuple(row) for row in images], "params": self._changes(batch),
+            "revision": batch.payload.get("supplement_revision", 0)})
+
     def _response(self, session: Session, batch: Batch, project: Project, user: User, *, preview: bool = False) -> OperationResponse:
         params = self._changes(batch)
         operation = self._freeze(session, project, params)
@@ -219,11 +234,14 @@ class DraftService:
         required = []
         if batch.kind == "supplement":
             current = {f["rel_path"].casefold(): f for f in operation["before"]["files"] if f["status"] == "active"}
+            observed = (drift.observations(session, project.id) if batch.status in (*REVIEWING, STAGED) else
+                        {proof["file_id"]: proof for proof in operation.get("external_replacements", [])})
             for f in session.scalars(select(BatchFile).where(
                     BatchFile.batch_id == batch.id, BatchFile.removed.is_not(True)).order_by(BatchFile.rel_path)):
                 candidate = current.get(f.rel_path.casefold())
                 conflicts.append(OperationFile(id=f.id, rel_path=f.rel_path, size=f.size, mtime=f.mtime, fingerprint=f.fingerprint,
-                    conflict=f.conflict, choice=f.conflict_choice, file_id=candidate["id"] if candidate else None))
+                    conflict=f.conflict, choice=f.conflict_choice, file_id=candidate["id"] if candidate else None,
+                    external_change=bool(candidate and candidate["id"] in observed)))
             required = self._required_relations(session, batch, operation["before"])
         purge = operation.get("purge")
         after = operation.get("after", {})
@@ -237,6 +255,7 @@ class DraftService:
             status=batch.status, editable=user.id == batch.owner_id and (
                 batch.status in REVIEWING or batch.kind == "supplement" and batch.status == STAGED),
             params=params, before=operation["before"], after=after, conflicts=conflicts,
+            revision=self.supplement_revision(session, batch, project) if batch.kind == "supplement" else None,
             purge=purge, required_relation_reviews=required)
 
     def read(self, batch_id: int, login: LoginContext, *, preview: bool = False) -> OperationResponse:
@@ -287,14 +306,18 @@ class DraftService:
             self._locked(batch, user, staged=batch.kind == "supplement")
             before = self._changes(batch)
             if batch.kind == "supplement":
+                if body.expected_revision and body.expected_revision != self.supplement_revision(session, batch, project):
+                    raise AppError("supplement_changed", "补充文件、商品身份或关系已更改，请刷新页面重新核对", 409)
                 params = self._parse(batch.kind, {**before, **body.params})
-                if params["products"] != before.get("products", []):
-                    # 更换主图映射后，已有关系确认只在本请求重新显式提交时保留。
+                previous_targets = {row["id"]: row.get("existing_product_id") for row in before.get("products", [])}
+                targets = {row["id"]: row.get("existing_product_id") for row in params["products"]}
+                if targets != previous_targets:
+                    # 切换身份时整份草稿可能仍带着上一商品的关系。先保存映射，再单独核对关系。
                     for key in ("relation_reviews", "relation_batch_items", "batch_set_items"):
-                        if key not in body.params:
-                            params[key] = {}
+                        params[key] = {}
                 self.auth.features.require(session, *operation_keys("supplement", params), business=True)
                 self._apply_supplement(session, batch, project, user, params, host)
+                batch.payload = {**batch.payload, "supplement_revision": batch.payload.get("supplement_revision", 0) + 1}
             else:
                 params = self._parse(batch.kind, body.params)
                 self._validate_light(session, batch, project, user, params)
@@ -414,10 +437,15 @@ class DraftService:
         targets = [key for key in assignments.values() if key is not None]
         if len(assignments) != len(params["products"]) or assignments.keys() - products.keys() or len(targets) != len(set(targets)):
             raise AppError("invalid_replacement", "替换商品不得重复或来自其他批次", 422)
+        changed_items = {p.id for p in products.values() if p.kind == "item" and assignments.get(p.id) != p.existing_product_id}
         for p in products.values():
             target = assignments.get(p.id)
             if target is not None and (target not in formal or formal[target]["kind"] != p.kind):
                 raise AppError("invalid_replacement", "替换目标须为同项目、同类型的有效商品", 422)
+            if p.kind == "set" and (target != p.existing_product_id or any(
+                    item["batch_product_id"] in changed_items for item in p.relation_items)):
+                p.relation_confirmed, p.relation_confirm_kind = False, "pending"
+                p.flags = list(dict.fromkeys([*p.flags, "relation_recheck"]))
             if target == p.existing_product_id:
                 continue
             previous = p.existing_product_id
@@ -425,9 +453,6 @@ class DraftService:
             p.existing_product_id = target
             p.tags_confirmation = {key: {"status": "pending", "previous_value": original_tags.get(key, "") if target else None}
                                    for key in FIXED_FIELDS}
-            if p.kind == "set":
-                p.relation_confirmed, p.relation_confirm_kind = False, "pending"
-                p.flags = list(dict.fromkeys([*p.flags, "relation_recheck"]))
             before = {"existing_product_id": previous}
             self.review._log(session, user, "明确选择主图替换对象", "batch_product", p.id, before,
                 {"existing_product_id": target, "reset_tag_confirmations": True}, host)
@@ -474,11 +499,13 @@ class DraftService:
         if incomplete:
             raise AppError("relation_recheck_required", "请逐项复核受影响的原套装关系", 409,
                            {"product_ids": sorted(incomplete)})
-        replacement_sets = [p.id for p in products.values() if p.kind == "set" and p.existing_product_id is not None
+        recommendations = batch.payload.get("ai_existing_items", {})
+        unconfirmed_sets = [p.id for p in products.values() if p.kind == "set"
+                            and (p.existing_product_id is not None or recommendations.get(str(p.id)))
                             and str(p.id) not in params["batch_set_items"]]
-        if replacement_sets:
-            raise AppError("relation_recheck_required", "替换套装主图需要明确复核原有单品关系", 409,
-                           {"batch_product_ids": replacement_sets})
+        if unconfirmed_sets:
+            raise AppError("relation_recheck_required", "请明确确认套装与已入库单品的关系", 409,
+                           {"batch_product_ids": unconfirmed_sets})
         for product in products.values():
             file = files[product.batch_file_id]
             if file.conflict == "conflict" and file.conflict_choice == "replace":

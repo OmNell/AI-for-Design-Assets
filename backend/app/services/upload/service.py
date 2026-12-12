@@ -581,9 +581,12 @@ class UploadService:
             Role.ADMIN: true(),
         }[selected]
 
-    def summaries(self, actor: User) -> list[BatchSummary]:
+    def summaries(self, actor: User, role: Role | None = None, status: str | None = None) -> list[BatchSummary]:
         with self.lock, self.database.session() as session:
-            return batch_summaries(session, self._list_scope(session, actor))
+            scope = self._list_scope(session, actor, role)
+            if status:
+                scope = scope & (Batch.status == status)
+            return batch_summaries(session, scope)
 
     def list(self, actor: User, role: Role | None = None, status: str | None = None) -> list[BatchResponse]:
         with self.lock, self.database.session() as session:

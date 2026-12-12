@@ -1,4 +1,4 @@
-"""主图三档本地缓存；来源始终使用上传人 NAS 会话。"""
+"""主图三档本地缓存，生成和补建均只读取当前操作人本人的 NAS 会话。"""
 from __future__ import annotations
 
 import hashlib
@@ -7,18 +7,19 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import threading
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Batch, BatchFile, Job, User, UserSession
 from app.errors import AppError
-from app.services.auth.service import AuthService, is_expired
+from app.services.auth.service import AuthService, LoginContext, is_expired
 from app.services.jobs import JobContext, JobFailure, JobQueue
-from app.services.nas import NasPermissionDenied, NasSessionExpired, Region
+from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, Region
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
-from .images import ImageDecodeError, render_variants
+from .images import VARIANT_SIZES, ImageDecodeError, cached_variant, render_variants
 
 
 def is_main_image(file: BatchFile) -> bool:
@@ -35,6 +36,8 @@ class ThumbService:
         self.queue = queue
         self.root = auth.config.paths.data_dir / "thumbs" / "batch"
         self.paths = create_paths(auth.config)
+        # 仅缺失时进入补建，限制大图同时解码数，同一文件的多档请求共用一次补建。
+        self._rebuild_locks = (threading.Lock(), threading.Lock())
 
     def _directory(self, batch_id: int, file_id: int) -> Path:
         return self.root / str(batch_id) / str(file_id)
@@ -62,7 +65,10 @@ class ThumbService:
         existing_id = references.get(str(file.id))
         job = session.get(Job, existing_id) if isinstance(existing_id, int) else None
         if job is not None and isinstance(job.payload, dict) and job.payload.get("source_version") == version:
-            cached = (self._directory(batch.id, file.id) / "1024.jpg").is_file()
+            directory = self._directory(batch.id, file.id)
+            cached = all((directory / f"{size}.jpg").is_file() for size in VARIANT_SIZES)
+            if cached and retry and job.status == "done":
+                cached = cached_variant(directory, 1024) is not None
             if (job.status in ("queued", "running") or job.status == "failed" and not retry
                     or job.status == "done" and cached and file.thumb_fingerprint == file.fingerprint):
                 return
@@ -78,6 +84,28 @@ class ThumbService:
         _, file = source
         file.thumb_status = "pending" if job.status == "queued" else job.status
         file.thumb_error = job.error if job.status == "failed" else None
+
+    @staticmethod
+    def _render(fs: NasFs, path: str, expected_fingerprint: str, stage: Path) -> None:
+        try:
+            with fs.open_read(path) as stream:
+                render_variants(stream, stage)
+                stream.seek(0)
+                digest = hashlib.sha256()
+                while data := stream.read(1024 * 1024):
+                    digest.update(data)
+                if digest.hexdigest() != expected_fingerprint:
+                    raise JobFailure("主图内容与完整指纹不一致，请核对主图", retryable=False)
+        except ImageDecodeError as error:
+            raise JobFailure(str(error), retryable=False) from None
+        except NasPermissionDenied:
+            raise JobFailure("NAS 无权限，无法读取主图", retryable=False) from None
+
+    @staticmethod
+    def _publish(stage: Path, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        for size in VARIANT_SIZES:
+            os.replace(stage / f"{size}.jpg", directory / f"{size}.jpg")
 
     def handle(self, context: JobContext) -> None:
         with self.auth.lock, self.auth.database.session() as session:
@@ -95,53 +123,82 @@ class ThumbService:
         self.root.parent.mkdir(parents=True, exist_ok=True)
         # 只在本地暂存派生 JPEG；NAS 原件始终通过本人流读取，不复制第二份原件。
         with tempfile.TemporaryDirectory(prefix="thumb-", dir=self.root.parent) as stage:
-            try:
-                with context.fs.open_read(path) as stream:
-                    render_variants(stream, Path(stage))
-                    stream.seek(0)
-                    digest = hashlib.sha256()
-                    while data := stream.read(1024 * 1024):
-                        digest.update(data)
-                    if digest.hexdigest() != expected_fingerprint:
-                        raise JobFailure("主图内容与完整指纹不一致，请核对主图", retryable=False)
-            except ImageDecodeError as error:
-                raise JobFailure(str(error), retryable=False) from None
-            except NasPermissionDenied:
-                raise JobFailure("NAS 无权限，无法读取主图", retryable=False) from None
+            self._render(context.fs, path, expected_fingerprint, Path(stage))
             with self.auth.lock, self.auth.database.session() as session:
                 current = self._source(session, context.job)
                 if current is None:
                     raise JobFailure("图片已变更或批次已终止", retryable=False)
                 current[1].thumb_fingerprint = expected_fingerprint
-                directory = self._directory(batch_id, file_id)
-                directory.mkdir(parents=True, exist_ok=True)
-                for size in (300, 1600, 1024):
-                    os.replace(Path(stage) / f"{size}.jpg", directory / f"{size}.jpg")
+                self._publish(Path(stage), self._directory(batch_id, file_id))
 
-    def image(self, batch_id: int, file_id: int, size: int, actor: User) -> bytes:
+    @staticmethod
+    def _view_source(session: Session, batch_id: int, file_id: int, size: int, login: LoginContext) -> tuple[Batch, BatchFile]:
+        token = session.get(UserSession, login.session_id)
+        if not token or token.user_id != login.user.id or token.revoked_at is not None or is_expired(token.expires_at):
+            raise AppError("session_expired", "登录已过期，请重新登录", 401)
+        current = session.get(User, login.user.id)
+        batch = session.get(Batch, batch_id)
+        if batch is None:
+            raise AppError("batch_not_found", "批次不存在", 404)
+        if current is None or not current.enabled or not (
+            "admin" in current.roles or current.id == batch.owner_id
+            or current.id == batch.first_reviewer_id and "first_reviewer" in current.roles
+            or current.id == batch.final_reviewer_id and "final_reviewer" in current.roles
+            or batch.status == "待初审" and "first_reviewer" in current.roles
+            or batch.status == "待终审" and "final_reviewer" in current.roles):
+            raise AppError("forbidden", "无权查看该批次缩略图", 403)
+        file = session.get(BatchFile, file_id)
+        if batch.status in ("已撤回", "已终止") or file is None or file.batch_id != batch.id or file.removed or not is_main_image(file):
+            raise AppError("thumbnail_not_found", "缩略图不存在", 404, {"retryable": False})
+        if size not in VARIANT_SIZES:
+            raise AppError("invalid_thumbnail_size", "图片尺寸不支持", 422)
+        if file.thumb_status == "failed":
+            raise AppError("thumbnail_failed", "缩略图生成失败", 404, {"retryable": False, "reason": file.thumb_error})
+        if file.upload_status != "done" or file.thumb_status != "done":
+            raise AppError("thumbnail_pending", "缩略图尚未生成，请稍后重试", 404, {"retryable": True})
+        return batch, file
+
+    def image(self, batch_id: int, file_id: int, size: int, login: LoginContext) -> bytes:
+        directory = self._directory(batch_id, file_id)
         with self.auth.lock, self.auth.database.session() as session:
-            current = session.get(User, actor.id)
-            batch = session.get(Batch, batch_id)
-            if batch is None:
-                raise AppError("batch_not_found", "批次不存在", 404)
-            if current is None or not current.enabled or not (
-                "admin" in current.roles or current.id == batch.owner_id
-                or current.id == batch.first_reviewer_id and "first_reviewer" in current.roles
-                or current.id == batch.final_reviewer_id and "final_reviewer" in current.roles
-                or batch.status == "待初审" and "first_reviewer" in current.roles
-                or batch.status == "待终审" and "final_reviewer" in current.roles):
-                raise AppError("forbidden", "无权查看该批次缩略图", 403)
-            file = session.get(BatchFile, file_id)
-            if batch.status in ("已撤回", "已终止") or file is None or file.batch_id != batch.id or file.removed or not is_main_image(file):
-                raise AppError("thumbnail_not_found", "缩略图不存在", 404, {"retryable": False})
-            if size not in (300, 1600, 1024):
-                raise AppError("invalid_thumbnail_size", "图片尺寸不支持", 422)
-            if file.thumb_status == "failed":
-                raise AppError("thumbnail_failed", "缩略图生成失败", 404, {"retryable": False, "reason": file.thumb_error})
-            target = self._directory(batch_id, file_id) / f"{size}.jpg"
-            if file.upload_status != "done" or file.thumb_status != "done" or not target.is_file():
-                raise AppError("thumbnail_pending", "缩略图尚未生成，请稍后重试", 404, {"retryable": True})
-            return target.read_bytes()
+            self._view_source(session, batch_id, file_id, size, login)
+            cached = cached_variant(directory, size)
+            if cached is not None:
+                return cached
+        try:
+            with self._rebuild_locks[file_id % len(self._rebuild_locks)]:
+                return self._rebuild(batch_id, file_id, size, login, directory)
+        except (JobFailure, NasNotFound, NasUnavailable, OSError) as error:
+            reason = error.message if isinstance(error, JobFailure) else "无法读取主图或保存缩略图，请检查后刷新"
+            raise AppError("thumbnail_failed", "缩略图补建失败", 404, {"retryable": False, "reason": reason}) from None
+
+    def _rebuild(self, batch_id: int, file_id: int, size: int, login: LoginContext, directory: Path) -> bytes:
+        with self.auth.lock, self.auth.database.session() as session:
+            batch, file = self._view_source(session, batch_id, file_id, size, login)
+            cached = cached_variant(directory, size)
+            if cached is not None:
+                return cached
+            self.auth.features.require(session, "thumbnail.batch_generate", business=True)
+            if batch.status in ("入库中", "入库异常", "已入库"):
+                raise JobFailure("批次已开始入库，请从正式项目查看主图", retryable=False)
+            if file.fingerprint_kind != "full" or not file.fingerprint or file.thumb_fingerprint != file.fingerprint:
+                raise JobFailure("主图缺少已核验的完整指纹，请先核对文件", retryable=False)
+            path = self.paths.join(Region.TEMP, batch.batch_no, str(batch.payload["folder_name"]), file.rel_path)
+            fs = self.auth.pool.get(login.session_id)
+            version, fingerprint, status = source_version(file), file.fingerprint, batch.status
+        self.root.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="thumb-", dir=self.root.parent) as stage:
+            self._render(fs, path, fingerprint, Path(stage))
+            with self.auth.lock, self.auth.database.session() as session:
+                batch, file = self._view_source(session, batch_id, file_id, size, login)
+                self.auth.features.require(session, "thumbnail.batch_generate", business=True)
+                if (batch.status != status or source_version(file) != version or file.thumb_fingerprint != fingerprint
+                        or file.fingerprint_kind != "full" or self.auth.pool.get(login.session_id) is not fs):
+                    raise JobFailure("主图或审核状态已变化，请刷新后重试", retryable=False)
+                self._publish(Path(stage), directory)
+                OplogService(session).write(login.user.id, ",".join(login.user.roles), "补建批次缩略图", "batch_file",
+                    str(file_id), None, {"batch_id": batch_id, "fingerprint": fingerprint}, "成功", "查看批次缩略图")
+                return (directory / f"{size}.jpg").read_bytes()
 
     def invalidate(self, batch_id: int, file_id: int | None = None) -> None:
         directory = self.root / str(batch_id) if file_id is None else self._directory(batch_id, file_id)

@@ -3,7 +3,25 @@ from sqlalchemy import and_, func, not_, or_, select, true
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
-from app.db.models import Batch, Job
+from app.db.models import Batch, BatchFile, Job
+
+
+def admin_retryable(session: Session, job: Job) -> bool:
+    """旧缩略图任务不能覆盖新版本或已补建的缓存。"""
+    if job.status != "failed":
+        return False
+    if job.kind != "thumb":
+        return job.kind in ("inspection", "backup")
+    payload = job.payload if isinstance(job.payload, dict) else {}
+    if not payload.get("batch_id") or not payload.get("batch_file_id"):
+        return False
+    batch = session.get(Batch, payload["batch_id"])
+    file = session.get(BatchFile, payload["batch_file_id"])
+    return bool(batch and file and file.batch_id == batch.id and not file.removed
+                and file.upload_status == "done" and file.thumb_status == "failed"
+                and batch.status not in ("已终止", "已撤回", "入库中", "入库异常", "已入库")
+                and batch.payload.get("thumb_jobs", {}).get(str(file.id)) == job.id)
+
 
 SIMPLE = {
     "remix_prompt": "catalog.remix",

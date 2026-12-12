@@ -127,7 +127,7 @@ def preview(body: ProposedChanges, request: Request, login: Login) -> list[Previ
         _, before, after = auth.features.proposed(session, body.revision, body.changes)
         result = []
         for row in _rows(session, auth, after):
-            if row.enabled == before.get(row.key, True) and row.blocked_by == auth.features.blocker(before, row.key):
+            if row.enabled == before.get(row.key, True) and row.blocked_by == auth.features.availability_blocker(before, row.key):
                 continue
             item = PreviewRow(**row.model_dump())
             if row.key in DELETION_FEATURES:

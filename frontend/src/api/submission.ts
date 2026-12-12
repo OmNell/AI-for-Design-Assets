@@ -14,6 +14,7 @@ export interface SubmissionReceipt {
 }
 
 export interface SubmissionInput {
+  expected_revision?: string
   note: string
   params?: OperationInput
 }

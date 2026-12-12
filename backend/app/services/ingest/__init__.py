@@ -15,6 +15,7 @@ from sqlalchemy.orm import Session
 from app.db.models import (Batch, BatchProduct, CatalogFile, CompanyIndustryMap, Industry, IngestPlan, Job, Product, ProductEmbedding,
                            Project, ReviewRound, ReviewSnapshot, Setting, User, UserSession, utcnow)
 from app.errors import AppError
+from app.tag_values import catalog_tag
 from app.schemas.audit import CHECKLIST
 from app.schemas.ingest import IngestProgress
 from app.services import archive
@@ -30,7 +31,8 @@ from app.services.nas import NasFs, NasPermissionDenied, Region, safe_join
 from app.services.nas.factory import create_paths
 from app.services.notify import NotifyService
 from app.services.oplog import OplogService
-from app.services.preflight import REQUIRED, LEGACY_FINAL_FOLDER, file_category, standard_folders
+from app.services.preflight import INGEST_MARKER as MARKER
+from app.services.preflight import REQUIRED, LEGACY_FINAL_FOLDER, file_category, standard_folders, system_path_problem
 from app.services.review import ReviewService
 from app.services.upload.fingerprint import fingerprint
 from app.services.upload.service import UploadService
@@ -39,7 +41,6 @@ from . import vectors
 INGESTING, ERROR, DONE = "入库中", "入库异常", "已入库"
 STEPS = ("校验审核版本、指纹和目标", "建立正式目录层级", "移动项目并补齐资料夹", "预分配编号和永久身份",
          "写入商品档案", "写入项目档案", "登记卡片柜", "校验永久链接与档案", "生成向量并发布")
-MARKER = "_工作台入库校验"
 SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
@@ -216,7 +217,13 @@ class IngestService:
         scanned = dict(self._files(fs, root, skip))
         files = {path for path, is_dir in scanned.items() if not is_dir}
         actual_dirs = {path for path, is_dir in scanned.items() if is_dir}
-        if files != set(expected) or not dirs.issubset(actual_dirs) or actual_dirs - dirs - ({*REQUIRED, LEGACY_FINAL_FOLDER} if after_rename else set()):
+        extra = actual_dirs - dirs - ({*REQUIRED, LEGACY_FINAL_FOLDER} if after_rename else set())
+        if extra:
+            # 升级前冻结的快照可能漏记移除后保留的主图空目录。只兼容有移除记录的目录，
+            # 不修改旧快照，任何未登记文件或下级目录仍由清单校验拦截。
+            with self.auth.database.session() as session:
+                extra -= ReviewService.removed_image_dirs(session, execution.batch.id)
+        if files != set(expected) or not dirs.issubset(actual_dirs) or extra:
             raise JobFailure("NAS 项目清单与本轮冻结清单不一致", retryable=False)
         for rel, row in expected.items():
             if row["fingerprint_kind"] != "full" or not SHA256.fullmatch(row["fingerprint"] or ""):
@@ -232,6 +239,51 @@ class IngestService:
             return False
         with fs.open_read(path) as stream:
             return stream.read(65) == token.encode("ascii")
+
+    def _check_paths(self, target: str, code: str, content: dict) -> None:
+        """按实际最终目录检查原件、空目录及归档原子写入时的最长路径。"""
+        if len(content["review"]["products"]) not in range(1, 1000):
+            raise AppError("ingest_product_count", "首次入库须包含 1 至 999 件商品，请驳回批次修改", 422)
+        prefix = len(self.auth.config.nas.host) + len(self.auth.config.nas.share) + 4
+        roots = set()
+        for directory, entries in ((True, content["directories"]), (False, (f["rel_path"] for f in content["files"]))):
+            for path in entries:
+                if reason := system_path_problem(path, is_dir=directory):
+                    raise AppError("ingest_reserved_path", reason + "，请驳回批次修改", 422, {"rel_path": path})
+                if prefix + len(safe_join(target, path)) > 200:
+                    raise AppError("operation_path_too_long", f"「{path}」的正式目标路径超过 200 字符，请调整目录或驳回批次修改",
+                                   422, {"rel_path": path})
+                if directory or "/" in path:
+                    roots.add(path.split("/")[0])
+        generated = [*standard_folders(roots), f"{archive.HISTORY_DIR}/{archive.PROJECT_FILE}.tmp",
+                     publication.RECEIPT + ".tmp", MARKER + ".tmp",
+                     *(f"{directory}/{code}-999.json.tmp" for directory in archive.PRODUCT_DIR.values())]
+        for path in generated:
+            if prefix + len(safe_join(target, path)) > 200:
+                raise AppError("operation_path_too_long", f"系统生成的「{path}」路径超过 200 字符，请调整目录或驳回批次修改",
+                               422, {"rel_path": path})
+
+    def check_destination(self, session: Session, fs: NasFs, batch: Batch, path: str) -> None:
+        """在终审决议提交前拦截无法通过重试恢复的目标问题，不在此处写 NAS。"""
+        content = ReviewService.submitted_snapshot(session, batch).content
+        folder = content["review"]["batch"]["folder_name"]
+        target = self.paths.join(Region.FORMAL, path, folder)
+        self._check_paths(target, batch.project_code, content)
+        if session.scalar(select(Project.id).where(Project.project_code == batch.project_code)) is not None:
+            raise AppError("ingest_project_exists", "立项编号已被其他项目占用，请驳回批次核对", 409)
+        current = self.paths.formal
+        try:
+            for segment in path.split("/"):
+                current = safe_join(current, segment)
+                if not fs.exists(current):
+                    return
+                if not fs.stat(current).is_dir:
+                    raise AppError("ingest_destination_conflict", "正式目录被同名文件占用，请调整目录", 409)
+            if any(name.partition("_")[0].casefold() == batch.project_code.casefold() for name in fs.list(current)):
+                raise AppError("ingest_destination_conflict", "终审目录下已有同编号项目，请核对存放位置", 409)
+        except NasPermissionDenied:
+            # 可恢复的 NAS 权限问题沿用步骤 1 的权限检查、告警和本人重试流程。
+            return
 
     def _check(self, fs: NasFs, execution: Execution) -> None:
         batch, source, target = execution.batch, execution.source, execution.target
@@ -249,10 +301,11 @@ class IngestService:
             if any(name != execution.folder and name.split("_")[0].casefold() == batch.project_code.casefold()
                    for name in fs.list(parent)):
                 raise JobFailure("终审目录下已有同编号项目", retryable=False)
-        # SMB 完整目标路径与归档生成路径都需满足命名规范。
-        prefix = len(self.auth.config.nas.host) + len(self.auth.config.nas.share) + 4
+        try:
+            self._check_paths(target, batch.project_code, execution.snapshot.content)
+        except AppError as error:
+            raise JobFailure(error.message, retryable=False) from None
         products = execution.snapshot.content["review"]["products"]
-        product_count = len(products)
         frozen_files = {row["id"]: row for row in execution.snapshot.content["files"]}
         for item in products:
             evidence = execution.snapshot.content["evidence"].get(str(item["id"]), {})
@@ -263,18 +316,6 @@ class IngestService:
                     or any(tag["confirmation_status"] == "pending" for tag in item["tags"].values())
                     or (item["kind"] == "set" and not item["relation_confirmed"])):
                 raise JobFailure("审核快照的主图证据、标签或关系确认不完整", retryable=False)
-        content = execution.snapshot.content
-        roots = {path.split("/")[0] for path in content["directories"]}
-        roots.update(row["rel_path"].split("/")[0] for row in content["files"] if "/" in row["rel_path"])
-        required = standard_folders(roots)
-        generated = [*required, archive.HISTORY_DIR, archive.PROJECT_FILE, f"{archive.HISTORY_DIR}/{archive.PROJECT_FILE}.tmp", MARKER + ".tmp",
-                     *(f"{directory}/{batch.project_code}-999.json.tmp" for directory in archive.PRODUCT_DIR.values())]
-        original_paths = [*content["directories"], *(r["rel_path"] for r in content["files"])]
-        if (product_count not in range(1, 1000) or any(path.split("/")[0].casefold() in {MARKER.casefold(), (MARKER + ".tmp").casefold()}
-                for path in original_paths) or any(prefix + len(safe_join(target, path)) > 200 for path in [*original_paths, *generated])):
-            raise JobFailure("正式目标路径过长、商品数量异常或使用入库保留名", retryable=False)
-        if set(required) & {row["rel_path"] for row in content["files"]}:
-            raise JobFailure("标准资料夹被同名文件占用", retryable=False)
         self._verify_files(fs, execution, target if target_exists else source, after_rename=target_exists)
         probe = target if target_exists else parent
         while not fs.exists(probe):
@@ -366,6 +407,7 @@ class IngestService:
                 "file_id": image["id"], "archive_rel_path": f"{archive.PRODUCT_DIR[row['kind']]}/{code}.json", "status": "active",
                 "free_text": row["free_text"], "vision_model": evidence["ai_model"], "ingested_at": stamp})
             for key, value in row["tags"].items():
+                value = catalog_tag(value)
                 tags.append({"product_id": product_id, "field_key": key,
                              **{field: value[field] for field in archive.TAG_FIELDS if field not in ("product_id", "field_key")}})
         for row in ordered:
@@ -380,6 +422,11 @@ class IngestService:
                     "tags": tags, "relations": relations, "history": [], "links": links}
         archive.validate(manifest)
         session.add(IngestPlan(batch_id=batch.id, manifest=manifest))
+        self._log(session, batch, "分配商品编号", None, {
+            "round": batch.round, "snapshot_id": snapshot.id, "project_id": project_id,
+            "products": [{"batch_product_id": row["id"], "product_id": product["id"],
+                          "product_code": product["product_code"], "batch_file_id": row["batch_file_id"]}
+                         for row, product in zip(ordered, products, strict=True)]})
 
     def _checkpoint(self, session: Session, batch: Batch, step: int) -> None:
         if batch.ingest_step < step:

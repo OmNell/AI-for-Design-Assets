@@ -49,7 +49,7 @@ def submission_login(request: Request, login: LoginContext = Depends(require_log
 @router.post("/batches/{id}/submit", response_model=ReviewResponse)
 def submit(id: int, body: SubmitRequest, request: Request, login: LoginContext = Depends(submission_login),
            idempotency_key: str | None = Header(None, max_length=128)) -> ReviewResponse:
-    return request.app.state.review.submit(id, body.note, login, client_host(request), idempotency_key)
+    return request.app.state.review.submit(id, body.note, login, client_host(request), idempotency_key, body.expected_revision)
 
 
 @router.post("/batches/{id}/submission", response_model=SubmissionReceipt, status_code=202)
@@ -57,7 +57,7 @@ def request_submission(id: int, body: SubmissionRequest, request: Request, respo
                        login: LoginContext = Depends(submission_login),
                        idempotency_key: str | None = Header(None, max_length=128)) -> SubmissionReceipt:
     receipt = request.app.state.review.submissions.accept(
-        id, body.note, login, client_host(request), body.params, idempotency_key)
+        id, body.note, login, client_host(request), body.params, idempotency_key, body.expected_revision)
     response.headers["Cache-Control"] = "no-store"
     if receipt.status not in ("queued", "running"):
         response.status_code = 200

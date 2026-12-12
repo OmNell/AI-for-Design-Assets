@@ -4,6 +4,7 @@ import { formatBytes, lastSegment, removeTerm, replaceLastSegment, splitTerms } 
 it('按后端相同的分隔符拆分并去重', () => {
   expect(splitTerms(' 陶瓷、胡桃木，竹,钢；铁;铜/银  金 陶瓷 ')).toEqual(['陶瓷', '胡桃木', '竹', '钢', '铁', '铜', '银', '金'])
   expect(splitTerms('  ')).toEqual([])
+  expect(splitTerms('无法确定、陶瓷、无法判断 / 无法确定年代')).toEqual(['陶瓷', '无法确定年代'])
 })
 it('删除一个小标签后其余值用顿号连接', () => {
   expect(removeTerm('陶瓷，胡桃木 / 竹', '胡桃木')).toBe('陶瓷、竹')

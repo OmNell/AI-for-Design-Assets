@@ -10,7 +10,7 @@
 固定字段（key、名称、填写说明）：
 $fields
 
-本批次单品候选（index 是本次调用的临时序号；name 与 tags 仅供比对）：
+本批次及同项目已有单品候选（index 是本次调用的临时序号；name 与 tags 仅供比对）：
 $items
 
 只输出一个 JSON 对象：

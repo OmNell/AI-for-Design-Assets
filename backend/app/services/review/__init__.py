@@ -29,12 +29,13 @@ from app.services.jobs import JobQueue
 from app.services.ai.field_catalog import fixed_fields, FIXED_FIELDS
 from app.services.ai import pre_descriptions as descriptions
 from app.services.ai.vision import has_visual_evidence
-from app.services.ai.parsing import split_terms
+from app.tag_values import concrete_value, split_terms
 from app.services.auth.service import AuthService, LoginContext
 from app.services.catalog import CatalogService
 from app.services.nas import NasAlreadyExists, NasNotFound, NasUnavailable, NasPermissionDenied, Region, safe_join
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
+from app.services.postops import drift
 from app.services.postops.supplement import catalog_files, classify_file, invalidate_review
 from app.services.preflight import RESERVED, standard_folders
 from app.services.thumbs import ThumbService, is_main_image
@@ -171,6 +172,7 @@ class ReviewService:
                              source=str(tag.get("source", "ai")), ai_value=str(tag.get("ai_value", "")),
                              flag=tag.get("flag") if isinstance(tag.get("flag"), str) else None)
                 for key in keys if (tag := _tag(product.tags.get(key, {}))) is not None}
+        batch = session.get(Batch, product.batch_id) if product.kind == "set" else None
         return ReviewProduct(id=product.id, batch_file_id=file.id, kind=product.kind, display_name=product.display_name,
             file_name=file.rel_path.rsplit("/", 1)[-1], fingerprint=file.fingerprint, thumb_status=file.thumb_status,
             thumb_error=file.thumb_error, ai_status=product.ai_status, ai_error=product.ai_error,
@@ -180,6 +182,7 @@ class ReviewService:
             pre_description_state=descriptions.state(product, file),
             relation_items=[RelationView(batch_product_id=item["batch_product_id"], source=str(item.get("source", "ai")))
                             for item in product.relation_items if isinstance(item, dict) and isinstance(item.get("batch_product_id"), int)],
+            recommended_existing_item_ids=batch.payload.get("ai_existing_items", {}).get(str(product.id), []) if batch else [],
             relation_confirmed=product.relation_confirmed, relation_confirm_kind=product.relation_confirm_kind)
 
     def _update(self, session: Session, batch: Batch, product: BatchProduct) -> ProductUpdate:
@@ -312,8 +315,8 @@ class ReviewService:
                     new = {**tag, "source": "ai"} if tag["source"] == "ai_confirmed" else tag
                     record = {"status": "pending", "previous_value": old.get("previous_value")}
                 else:
-                    value = tag["value"].strip() if status == "confirmed_value" else ""
-                    if status == "confirmed_value" and (not value or value in ("无法判断", "无法确定")):
+                    value = concrete_value(tag["value"].strip()) if status == "confirmed_value" else ""
+                    if status == "confirmed_value" and not value:
                         raise AppError("empty_confirmation", "请填写具体值，或选择确认无法判断", 422, {"field": key})
                     source = "manual" if tag["source"] == "manual" or tag["value"] != value else "ai_confirmed"
                     new = {**tag, "value": value, "terms": split_terms(value), "source": source, "flag": None}
@@ -367,7 +370,7 @@ class ReviewService:
         def matches(terms: object) -> set[str]:
             if not isinstance(terms, list):
                 return set()
-            return {term for term in terms if isinstance(term, str) and term.strip() and needle in term.casefold()}
+            return {word for term in terms if isinstance(term, str) for word in split_terms(term) if needle in word.casefold()}
 
         query = (select(Project, ProductTag.terms).select_from(ProductTag)
                  .join(Product, Product.id == ProductTag.product_id)
@@ -509,6 +512,7 @@ class ReviewService:
             parent = path.rsplit("/", 1)[0]
             if not fs.exists(parent):
                 fs.mkdir(parent, recursive=True)
+                rollback.callback(fs.rmdir, parent)
             stage_dir = self.paths.join(Region.TEMP, batch.batch_no, RECYCLE, "追加暂存")
             if not fs.exists(stage_dir):
                 fs.mkdir(stage_dir, recursive=True)
@@ -616,6 +620,12 @@ class ReviewService:
         encoded = json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
+    @staticmethod
+    def removed_image_dirs(session: Session, batch_id: int) -> set[str]:
+        # 回收区只接收主图，原目录仍会随项目移动。旧批次也可从移除记录还原。
+        return {file.rel_path.split("/", 1)[0] for file in session.scalars(select(BatchFile).where(
+            BatchFile.batch_id == batch_id, BatchFile.removed.is_(True))) if is_main_image(file)}
+
     def _submission(self, session: Session, batch: Batch, user: User, note: str) -> dict[str, object]:
         view = self._response(session, batch, user)
         if not view.pending.can_submit:
@@ -637,9 +647,11 @@ class ReviewService:
         view.batch.status, view.batch.editable = SUBMITTED, False
         view.batch.note_to_reviewer, view.batch.review_snapshot_hash = note or None, None
         view.pending.can_submit = False
+        directories = batch.payload.get("directories", [])
+        retained = self.removed_image_dirs(session, batch.id) - set(directories)
         content = {"schema": 1, "submitted_by": user.id, "kind": batch.kind, "project_id": batch.project_id,
                 "review": view.model_dump(mode="json"), "evidence": evidence, "confirmation_oplog_ids": actions,
-                "directories": batch.payload.get("directories", []),
+                "directories": [*directories, *sorted(retained)],
                 "preflight_acks": list(session.scalars(select(PreflightAck.rule_code).where(
                     PreflightAck.batch_id == batch.id).order_by(PreflightAck.rule_code))),
                 "files": [{"id": f.id, "rel_path": f.rel_path, "size": f.size, "mtime": f.mtime,
@@ -652,8 +664,8 @@ class ReviewService:
         return content
 
     def submit(self, batch_id: int, note: str, login: LoginContext, host: str,
-               key: str | None = None) -> ReviewResponse:
-        return self.submissions.submit_sync(batch_id, note, login, host, key=key)
+               key: str | None = None, expected_revision: str | None = None) -> ReviewResponse:
+        return self.submissions.submit_sync(batch_id, note, login, host, key=key, expected_revision=expected_revision)
 
     def execute_submission(self, batch_id: int, note: str, login: LoginContext, host: str,
                            job_id: int, expected_version: str) -> None:
@@ -664,8 +676,10 @@ class ReviewService:
             if self._digest(content) != expected_version:
                 raise AppError("review_changed", "核对内容已发生变化，请刷新后重新提交", 409)
             root = self.paths.join(Region.TEMP, batch.batch_no, self._folder(batch))
+            observed = drift.observations(session, batch.project_id) if batch.kind == "supplement" else {}
         # 大文件重读放在写事务外，期间其他设备可以工作。入库执行时还需再次校验冻结指纹。
         fs = self.auth.pool.get(login.session_id)
+        external = drift.freeze(fs, self.paths.root(Region.FORMAL), content, observed) if batch.kind == "supplement" else []
         last_progress = time.monotonic()
         for checked, file in enumerate(content["files"], start=1):
             path = safe_join(root, file["rel_path"])
@@ -690,12 +704,6 @@ class ReviewService:
             if not fs.exists(path) or not fs.stat(path).is_dir:
                 raise AppError("review_file_changed", "上传清单中的目录缺失", 409, {"directory": relative})
             actual = set(fs.list(path))
-            if relative == "":
-                # 核对时移除最后一张图会保留其空目录。
-                for name in (actual - children[relative]) & {"套装", "单品"}:
-                    folder = safe_join(root, name)
-                    if fs.stat(folder).is_dir and not fs.list(folder):
-                        actual.remove(name)
             if actual != children[relative]:
                 raise AppError("review_file_changed", "临时区目录内容与提交清单不一致", 409,
                                {"directory": relative, "extra": sorted(actual - children[relative]),
@@ -707,6 +715,10 @@ class ReviewService:
             self.auth.features.require(session, "review.submit", business=True)
             if self._digest(self._submission(session, batch, user, note)) != expected_version:
                 raise AppError("review_changed", "核对内容已发生变化，请刷新后重新提交", 409)
+            if external:
+                # 送审请求的版本用于防并发修改，供两级审核的最终摘要另含已复核的外部覆盖证据。
+                content["operation"]["external_replacements"] = external
+                expected_version = self._digest(content)
             before = {"status": batch.status, "round": batch.round}
             view = ReviewResponse.model_validate(content["review"])
             batch.round, batch.note_to_reviewer = view.batch.round, view.batch.note_to_reviewer

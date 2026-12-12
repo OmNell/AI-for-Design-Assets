@@ -14,14 +14,14 @@ from app.services.auth.service import COOKIE_NAME, UPLOAD_DEVICE_COOKIE, LoginCo
 router = APIRouter(prefix="/api/batches", route_class=ActionRoute)
 
 
-def cached_user(request: Request) -> User:
-    return request.app.state.auth.current(request.cookies.get(COOKIE_NAME), client_host(request), require_nas=False)
+def cached_login(request: Request) -> LoginContext:
+    return request.app.state.auth.context(request.cookies.get(COOKIE_NAME), client_host(request), require_nas=False)
 
 
 @router.get("/{id}/thumbs/{batch_file_id}/{size}")
 def thumbnail(id: int, batch_file_id: int, size: int, request: Request,
-              user: User = Depends(cached_user)) -> Response:
-    data = request.app.state.thumbs.image(id, batch_file_id, size, user)
+              login: LoginContext = Depends(cached_login)) -> Response:
+    data = request.app.state.thumbs.image(id, batch_file_id, size, login)
     return Response(data, media_type="image/jpeg", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
 
 
@@ -57,8 +57,10 @@ def list_batches(request: Request, role: Role | None = None, status: str | None 
 
 
 @router.get("/summary", response_model=list[BatchSummary])
-def batch_summaries(request: Request, user: User = Depends(require_login)) -> list[BatchSummary]:
-    return request.app.state.upload.summaries(user)
+def batch_summaries(request: Request, role: Role | None = None,
+                    status: str | None = Query(default=None, min_length=1, max_length=30),
+                    user: User = Depends(require_login)) -> list[BatchSummary]:
+    return request.app.state.upload.summaries(user, role, status)
 
 
 @router.get("/{id}", response_model=BatchResponse)

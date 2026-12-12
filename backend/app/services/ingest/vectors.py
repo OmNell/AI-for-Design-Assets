@@ -12,6 +12,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import AiConfig
+from app.tag_values import concrete_value
 from app.db.models import CompanyIndustryMap, ProductEmbedding, ReviewSnapshot, Setting
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.services.ai.orchestrator import AiService
@@ -98,9 +99,7 @@ def _inputs(data: Manifest, sensitive: Iterable[str]) -> dict[int, str]:
     for row in data["tags"]:
         if row["confirmation_status"] != "confirmed_value":
             continue
-        value = row["value"].strip()
-        if "无法判断" in value:
-            value = "、".join(part.strip() for part in re.split(r"[、，,；;/]", value) if part.strip() not in ("", "无法判断"))
+        value = concrete_value(row["value"].strip())
         if value:
             tags.setdefault(row["product_id"], {})[row["field_key"]] = value
     tokens = sorted(set(filter(None, sensitive)), key=len, reverse=True)

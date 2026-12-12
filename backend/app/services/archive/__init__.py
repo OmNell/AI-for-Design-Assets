@@ -52,6 +52,16 @@ def _optional(record: object, names: tuple[str, ...]) -> dict:
     return {key: value for key, value in _row(record, names).items() if value is not None}
 
 
+def _file_record(record: CatalogFile, version: int) -> dict:
+    data = _row(record, FILE_FIELDS)
+    if version:
+        data.update(_optional(record, (*LIFECYCLE_FIELDS, "physical_rel_path", "void_prior_status")))
+    elif record.physical_rel_path and record.physical_rel_path != record.rel_path:
+        # 首次入库仍使用原档案格式。仅在实际位置变动后纳入双审修复和发布凭据。
+        data["physical_rel_path"] = record.physical_rel_path
+    return data
+
+
 def from_catalog(session: Session, project: Project) -> Manifest:
     products = list(session.scalars(select(Product).where(Product.project_id == project.id)))
     files = list(session.scalars(select(CatalogFile).where(CatalogFile.project_id == project.id)))
@@ -71,10 +81,8 @@ def from_catalog(session: Session, project: Project) -> Manifest:
         metadata["company_id"] = project.archived_company_id
     if project.asset_version:
         metadata.update(_optional(project, (*LIFECYCLE_FIELDS, "asset_version", "status", "canonical_path", "restore_path")))
-    # 保持旧档案的序列化格式，发布新版本时才记录独立物理位置及生命周期。
     return {"version": 2, "project": metadata,
-            "files": [{**_row(r, FILE_FIELDS), **(_optional(r, (*LIFECYCLE_FIELDS, "physical_rel_path", "void_prior_status"))
-                       if project.asset_version else {})} for r in files],
+            "files": [_file_record(r, project.asset_version) for r in files],
             "products": [{**_row(r, PRODUCT_FIELDS), **_optional(r, LIFECYCLE_FIELDS)} for r in products],
             "tags": [_row(r, TAG_FIELDS) for r in tags],
             "relations": relations, "history": [_row(r, HISTORY_FIELDS) for r in history],

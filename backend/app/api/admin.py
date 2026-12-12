@@ -6,6 +6,7 @@ from app.api.dependencies import client_host, require_role
 from app.db.models import User
 from app.schemas.auth import Role, RoleUpdate, UserResponse
 from app.schemas.jobs import JobResponse
+from app.services.features.jobs import admin_retryable, job_features
 
 router = APIRouter(prefix="/api/admin", route_class=ActionRoute)
 
@@ -15,8 +16,17 @@ def list_jobs(request: Request, actor: User = Depends(require_role(Role.ADMIN)))
     queue = request.app.state.jobs
     jobs = queue.list_jobs(actor)
     reasons = queue.pause_reasons(jobs)
-    return [JobResponse.model_validate(job).model_copy(update={"pause_reason": reasons.get(job.id)})
-            for job in jobs]
+    rows = []
+    with queue.database.session() as session:
+        for job in jobs:
+            row = JobResponse.model_validate(job)
+            row.pause_reason = reasons.get(job.id)
+            if isinstance(job.payload, dict) and type(job.payload.get("batch_id")) is int:
+                row.batch_id = job.payload["batch_id"]
+            if admin_retryable(session, job):
+                row.retry_features = list(job_features(session, job))
+            rows.append(row)
+    return rows
 
 
 @router.post("/jobs/{id}/retry", response_model=JobResponse,

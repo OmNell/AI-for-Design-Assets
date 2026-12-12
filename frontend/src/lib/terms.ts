@@ -2,7 +2,7 @@
 const SEPARATORS = /[、，,；;/\s]+/
 
 export function splitTerms(value: string): string[] {
-  return [...new Set(value.trim().split(SEPARATORS).filter(Boolean))]
+  return [...new Set(value.trim().split(SEPARATORS).filter(term => term && term !== '无法确定' && term !== '无法判断'))]
 }
 export function removeTerm(value: string, term: string): string {
   return splitTerms(value).filter(item => item !== term).join('、')

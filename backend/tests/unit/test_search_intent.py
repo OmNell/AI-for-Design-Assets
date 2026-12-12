@@ -14,6 +14,9 @@ from app.services.search.intent import interpret
     ("查找蓝色冰桶", "冰桶", {"color": ["蓝色"]}),
     ("不锈钢的保温杯", "保温杯", {"material": ["不锈钢"]}),
     ("找一款白色的玻璃花瓶", "花瓶", {"color": ["白色"], "material": ["玻璃"]}),
+    ("只要尺寸是 A4 的文件夹", "文件夹", {"size": ["A4"]}),
+    ("找一个B5尺寸的文件夹", "文件夹", {"size": ["B5"]}),
+    ("A3白色文件夹", "文件夹", {"size": ["A3"], "color": ["白色"]}),
 ])
 def test_explicit_products_during_query_model_outage(query, category, attributes):
     conditions = interpret(query, None)
@@ -49,6 +52,17 @@ def test_open_ended_queries_preserve_model_scope_and_keyword_fallback():
 def test_color_without_a_product_can_span_categories():
     assert interpret("蓝色", None).required_fields == ["color"]
     assert interpret("最好是蓝色", None).required_fields == []
+
+
+def test_paper_sizes_are_only_allowed_in_the_size_field_after_redaction():
+    from app.services.search import Redactor, SearchService
+    parsed = Conditions(fields={"size": ["A4", "C5", "B5", "P001", "A4-111", "XYZ5"], "style": ["A4"]},
+                        keywords=["B5", "A4"], required_fields=["size", "style"])
+    safe = SearchService._scrub_conditions(parsed, Redactor(["B5"]))
+    assert safe.fields == {"size": ["A4", "C5"]}
+    assert safe.required_fields == ["size"] and not safe.keywords
+    assert interpret("文件夹，最好是A4", None).required_fields == ["category"]
+    assert "size" not in interpret("A4-111文件夹", None).fields
 
 
 def test_excluded_clause_is_not_a_required_field():

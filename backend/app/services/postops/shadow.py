@@ -13,6 +13,7 @@ from app.services.ingest import IngestService
 from app.services.jobs import JobFailure
 from app.services.nas import NasFs, Region, safe_join
 from app.services.nas.paths import NasPaths
+from app.services.postops import drift
 from app.services.upload.fingerprint import fingerprint
 
 WORKSPACE = "_工作台准备"
@@ -76,7 +77,8 @@ class ShadowTree:
     def _empty_directories(self) -> set[str]:
         """保留原目录与上传中的空目录。未审核登记的实际文件阻断版本切换。"""
         old = self.plan.baseline
-        expected = {physical(old, f) for f in old["files"] if f["status"] != "deleted"}
+        unavailable = drift.unavailable(old)
+        expected = {physical(old, f) for f in old["files"] if f["status"] != "deleted" and f["id"] not in unavailable}
         expected.update(v["path"][len(self.plan.previous_path)+1:] for v in self.plan.sources.values()
                         if v["region"] == "formal" and v["path"].startswith(self.plan.previous_path + "/"))
         expected.update(v["path"][len(self.plan.previous_path)+1:] for v in self.plan.purge

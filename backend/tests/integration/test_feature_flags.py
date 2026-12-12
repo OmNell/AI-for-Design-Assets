@@ -433,3 +433,19 @@ def test_running_ai_batch_can_finish_children_while_new_runs_wait(database, sett
         assert session.get(Job, blocked_batch.id).attempts == session.get(Job, single.id).attempts == 0
     queue.shutdown()
     pool.shutdown()
+
+
+def test_business_switch_describes_affected_actions_and_restores_individual_settings(client):
+    toggle = {"workbench.business_access": False, "search.quick": False}
+    preview = client.post(CONTROL + "/preview", json={"changes": toggle, "revision": 0})
+    changes = {row["key"]: row for row in preview.json()}
+    for key in ("nas.browse", "search.semantic", "catalog.download", "review.edit",
+                "audit.first", "upload.new_project", "ai.retry", "postop.retag", "ops.usage_dashboard"):
+        assert changes[key]["enabled"] and changes[key]["blocked_by"] == "workbench.business_access"
+    assert "ops.backup_manual" not in changes and "thumbnail.batch_generate" not in changes
+    assert save(client, toggle).status_code == 200
+    flags = {row["key"]: row for row in client.get(CONTROL).json()["flags"]}
+    assert flags["review.submit"]["blocked_by"] == "workbench.business_access"
+    assert save(client, {"workbench.business_access": True}, 1).status_code == 200
+    flags = {row["key"]: row for row in client.get(CONTROL).json()["flags"]}
+    assert flags["review.submit"]["blocked_by"] is None and flags["search.quick"]["blocked_by"] == "search.quick"

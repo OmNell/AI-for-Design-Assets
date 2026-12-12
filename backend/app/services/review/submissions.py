@@ -80,7 +80,8 @@ class ReviewSubmissions:
             raise AppError("review_changed", "操作草稿或项目已变更，请刷新后重新提交", 409)
 
     def accept(self, batch_id: int, note: str, login: LoginContext, host: str,
-               params: dict | None = None, key: str | None = None) -> SubmissionReceipt:
+               params: dict | None = None, key: str | None = None,
+               expected_revision: str | None = None) -> SubmissionReceipt:
         note = note.strip()
         key_hash = hashlib.sha256(key.encode()).hexdigest() if key else None
         try:
@@ -98,7 +99,10 @@ class ReviewSubmissions:
                     if self.operations is None:
                         raise AppError("operation_unavailable", "入库后操作送审服务暂不可用", 503)
                     params = self.operations.prepare_submission_params(batch, params)
-                input_hash = self.review._digest({"note": note, "params": params})
+                request_data = {"note": note, "params": params}
+                if expected_revision is not None:
+                    request_data["expected_revision"] = expected_revision
+                input_hash = self.review._digest(request_data)
                 if len(note) > NOTE_MAX:
                     raise AppError("value_too_long", f"备注最多 {NOTE_MAX} 字", 422)
                 job = None
@@ -123,6 +127,10 @@ class ReviewSubmissions:
                     if batch.status not in REVIEWING:
                         raise AppError("invalid_batch_state", "批次不在待核对或已驳回状态，不能提交", 409)
                     active = session.scalar(self._query(batch_id).where(Job.status.in_(ACTIVE)).order_by(Job.id.desc()).limit(1))
+                    if batch.kind == "supplement" and expected_revision:
+                        project = session.get(Project, batch.project_id)
+                        if not project or not self.operations or expected_revision != self.operations.supplement_revision(session, batch, project):
+                            raise AppError("supplement_changed", "补充文件、商品身份或关系已更改，请重新核对后再提交", 409)
                     if ingest:
                         content = self.review._submission(session, batch, user, note)
                         version = self.review._digest(content)
@@ -164,9 +172,10 @@ class ReviewSubmissions:
                 None, detail, "失败", host)
 
     def submit_sync(self, batch_id: int, note: str, login: LoginContext, host: str,
-                    params: dict | None = None, key: str | None = None) -> ReviewResponse:
+                    params: dict | None = None, key: str | None = None,
+                    expected_revision: str | None = None) -> ReviewResponse:
         """兼容旧客户端的同步响应；旧、新入口共用一份核验任务。"""
-        receipt = self.accept(batch_id, note, login, host, params, key)
+        receipt = self.accept(batch_id, note, login, host, params, key, expected_revision)
         while True:
             with self.auth.database.session() as session:
                 job = session.get(Job, receipt.id)

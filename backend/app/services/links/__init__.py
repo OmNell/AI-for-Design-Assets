@@ -10,6 +10,7 @@ from app.services.auth.service import AuthService, LoginContext
 from app.services.catalog import CatalogService
 from app.services.catalog.locator import VISIBLE_PROJECTS
 from app.services.oplog import OplogService
+from app.services.postops.drift import EXTERNAL
 
 
 class LinkService:
@@ -38,7 +39,7 @@ class LinkService:
             if file:
                 latest = session.scalar(select(HistoryVersion).where(HistoryVersion.file_id == file.id)
                                         .order_by(HistoryVersion.id.desc()).limit(1))
-                if file.status == "deleted" or (latest and latest.expected_missing):
+                if file.status == "deleted" or (latest and latest.expected_missing and latest.reason != EXTERNAL):
                     state = "deleted"
         if state != "deleted":
             if file is not None:

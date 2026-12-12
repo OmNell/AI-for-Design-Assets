@@ -10,10 +10,7 @@ import { lastSegment, removeTerm, replaceLastSegment, splitTerms } from '../../l
 const sourceLabels: Record<string, string> = { ai: 'AI', manual: '已改', ai_confirmed: '已确认' }
 const flagReasons: Record<string, string> = { uncertain: '模型无法确定，可填写具体值或确认留空。' }
 const fieldButton = '!min-h-8 !px-3 !py-1 text-xs'
-const hasConcreteValue = (value = '') => {
-  const trimmed = value.trim()
-  return Boolean(trimmed) && trimmed !== '无法判断' && trimmed !== '无法确定'
-}
+const hasConcreteValue = (value = '') => splitTerms(value).length > 0
 
 function SourceBadge({ tag }: { tag: ProductTag | undefined }) {
   if (!tag) return <span className="shrink-0 rounded-full bg-slate-50 px-2 py-0.5 text-[11px] text-slate-500">未填</span>
@@ -71,6 +68,8 @@ export function FieldEditor({ batchId, field, tag, editable, canConfirm, onChang
       <span className="min-w-0 flex-1 truncate text-xs text-slate-500" title={field.hint}>{field.hint}</span>
       <SourceBadge tag={tag} />
     </div>
+    {editable && /(?:^|[、，,；;/\s])无法(?:确定|判断)(?=$|[、，,；;/\s])/.test(text) &&
+      <p className="mt-1 text-xs text-amber-900">确认时只保留具体值。如果整项无法判断，请选择留空。</p>}
     {!!terms.length && <ul className="mt-2 flex flex-wrap gap-1.5" aria-label={`${field.label}的值`}>{terms.map(term => <li key={term} className="flex items-center gap-1 rounded-full bg-white py-0.5 pl-2.5 pr-1 text-xs">
       <span className="max-w-48 truncate">{term}</span>
       {editable && <button type="button" aria-label={`删除 ${term}`} className="h-4 w-4 rounded-full leading-none text-slate-500 hover:bg-slate-200" onClick={() => update(removeTerm(text, term))}>×</button>}</li>)}</ul>}
@@ -132,6 +131,7 @@ function FreeText({ product, editable, onChange }: { product: ReviewProduct; edi
 }
 
 export interface TagFormProps {
+  supplement?: boolean
   batchId: number; product: ReviewProduct; fields: ReviewField[]; items: ReviewProduct[]; editable: boolean; busy: boolean
   onChange: (patch: ProductPatch, immediate?: boolean) => void
   onBulkConfirm?: (confirmation: BulkTagConfirmation) => void
@@ -140,7 +140,7 @@ export interface TagFormProps {
   relationDraft: number[]; onRelationDraft: (ids: number[]) => void; onConfirmRelations: () => void
 }
 
-export function TagForm({ batchId, product, fields, items, editable, busy, onChange, onBulkConfirm, savingConfirmations,
+export function TagForm({ supplement, batchId, product, fields, items, editable, busy, onChange, onBulkConfirm, savingConfirmations,
   onRetry, onRemove, descriptionHref, relationDraft, onRelationDraft, onConfirmRelations }: TagFormProps) {
   const available = useFeatureVisibility()
   const canEdit = editable && !busy
@@ -253,10 +253,13 @@ export function TagForm({ batchId, product, fields, items, editable, busy, onCha
     </div>
     <FreeText key={product.id} product={product} editable={tagEditable} onChange={onChange} />
     {product.kind === 'set' && <fieldset data-testid="relations" className={`rounded-xl p-3 ${product.relation_confirmed && !changed ? 'bg-slate-50' : 'bg-amber-100/75 ring-1 ring-amber-500/50'}`}>
-      <legend className="float-left mb-2 text-sm font-medium">包含的单品</legend>
-      <p className="clear-both text-xs text-slate-600">{product.flags.includes('relation_recheck') ? '批次里追加了新的单品，请复核后重新确认。' :
+      <legend className="float-left mb-2 text-sm font-medium">{supplement ? '包含的本批次单品' : '包含的单品'}</legend>
+      {supplement && <p className="clear-both text-xs text-slate-600">{editable
+        ? '此处只确认本批次单品，已入库单品请在上方补充核对区单独确认。'
+        : '此处只列本批次单品，完整关系请查看审核信息。'}</p>}
+      <p className="clear-both text-xs text-slate-600">{product.flags.includes('relation_recheck') ? supplement ? '主图或商品身份已变化，请重新确认本批次关联。' : '批次里追加了新的单品，请复核后重新确认。' :
         product.flags.includes('empty_relation') ? 'AI 没有推荐任何单品，请勾选后确认；确实不包含也要点确认。' :
-        product.relation_confirmed ? changed ? '勾选有改动，尚未确认。' : product.relation_confirm_kind === 'confirmed_empty' ? '已确认无关联单品。' : '关系已确认。' : 'AI 推荐的已勾选，请核对后确认。'}</p>
+        product.relation_confirmed ? changed ? '勾选有改动，尚未确认。' : product.relation_confirm_kind === 'confirmed_empty' ? (supplement ? '已确认无本批次关联单品。' : '已确认无关联单品。') : '关系已确认。' : items.length ? 'AI 推荐的已勾选，请核对后确认。' : '请确认本批次的单品关系。'}</p>
       <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-1.5">{items.map(item => <label key={item.id} className="flex min-w-0 items-center gap-2 text-sm">
         <input type="checkbox" disabled={!relationsEditable} checked={relationDraft.includes(item.id)}
           onChange={event => onRelationDraft(event.target.checked ? [...relationDraft, item.id] : relationDraft.filter(value => value !== item.id))} />
@@ -264,7 +267,7 @@ export function TagForm({ batchId, product, fields, items, editable, busy, onCha
         {recommended.get(item.id) === 'ai' && <span className="shrink-0 text-[10px] text-slate-400">AI</span>}</label>)}
         {!items.length && <p className="col-span-2 text-xs text-slate-500">本批次没有单品主图。</p>}</div>
       {canEdit && !relationsEditable && <UnderConstruction>仍可查看套装关系</UnderConstruction>}
-      {relationsEditable && <div className="mt-3"><Button disabled={busy || !product.visual_ai_succeeded || product.ai_status !== 'done' || (product.relation_confirmed && !changed)} onClick={onConfirmRelations}>{relationDraft.length ? '确认关系' : '确认无关联单品'}</Button></div>}
+      {relationsEditable && <div className="mt-3"><Button disabled={busy || !product.visual_ai_succeeded || product.ai_status !== 'done' || (product.relation_confirmed && !changed)} onClick={onConfirmRelations}>{relationDraft.length ? '确认关系' : supplement ? '确认无本批次关联单品' : '确认无关联单品'}</Button></div>}
     </fieldset>}
   </div>
 }
