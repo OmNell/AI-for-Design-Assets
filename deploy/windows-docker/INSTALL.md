@@ -1,13 +1,56 @@
 # Windows Docker 首次部署 v1.1.27
 
-适用于尚未运行工作台、没有历史工作台数据卷的 Windows x64 主机。已有部署升级请阅读同包的《升级说明.txt》，运行 `Upgrade.ps1`。本包提供 Linux amd64 离线镜像。先在目标机启动 Docker Desktop，切换到本机 Linux containers，并确认 `docker compose version` 可用。
+仅用于首次安装。已有工作台容器或历史数据卷时，请先核实来源。使用工作台 Windows Docker 包安装的 v1.1.17 至 v1.1.26 实例请阅读同包《升级说明.txt》，运行 `Upgrade.ps1`。迁移其他部署方式时先制定备份恢复方案，勿用首次安装程序接管旧卷。
 
-1. 校验发布页提供的 ZIP SHA-256，将 ZIP 完整解压到固定目录。用 PowerShell 进入该目录，执行 `Copy-Item .\config.production.example.yaml .\config.yaml`，再用 UTF-8 编辑 `config.yaml`。
-2. 填写 `bootstrap_admin`（初始管理员本人的完整 NAS 登录名）、`nas.host`、共享名、三个区域路径、系统账号和 `server.public_base_url`（公司内可解析的工作台域名，例如 `http://workbench.example.internal:8080`）。管理员账号和后台系统账号应分开。NAS 上预先建立目录和权限。复制出来的配置中，系统密码与百炼 Key 的密文字段保持空白。
-3. 核对工作模式。模板默认启用恢复只读模式；首次启用业务写入前，先确认该 NAS 工作区只有一个写入实例，再在本次初始化用的配置中将 `recovery.read_only` 设为 `false`。Windows 防火墙按公司授权内网网段限制 TCP 8080，终端须可通过公司内网访问 NAS。工作台默认使用 HTTP。
-4. 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -ConfigPath .\config.yaml`。看到 `Workbench 1.1.27 is healthy` 后访问工作台，或运行 `Invoke-RestMethod http://127.0.0.1:8080/api/health` 核对版本和数据库状态。
-5. 使用上面指定的初始管理员 NAS 账号登录。到「NAS 存储设置」填写系统账号密码，完成连接核对并保存；如页面提示重启，在安装目录执行 `docker compose restart web`。在模型设置中配置公司自己的百炼 API Key 和模型，进行连通性测试。
+## 1. 主机与网络准备
 
-安装脚本将配置写入新建命名卷 `nas-design-workbench-state-v127-clean` 的 `/state/configuration/config.yaml`，并将数据库、加密密钥存入 `/state/data`。原始 YAML 只作为首次初始化输入。请保留安装目录供后续升级定位 Compose 文件。
+- Windows x64，Windows PowerShell 5.1 或以上，Docker Desktop 正在运行且使用本机 Linux 容器。检查 `docker context show`、`docker info --format '{{.OSType}}'` 和 `docker compose version`。安装程序只接受本机命名管道端点及 Linux 引擎。
+- 离线包提供 `nas-design-workbench:1.1.27` 镜像，平台为 `linux/amd64`。安装无需在线拉取镜像。生产登录仍需要能从容器访问内网 DNS、NAS 和 SMB TCP 445。使用 AI 时还需要通过 HTTPS 访问已配置的百炼接口。
+- Compose 发布主机 TCP 8080。请在部署前按授权内网网段设置入站访问策略并验证，Docker 安装脚本不负责配置 Windows 防火墙。内网 HTTP 会明文传输登录信息和 Cookie，避免公网、访客网络或未授权代理转发。
+- 在同一共享中准备三个不重叠的业务区。正式区和临时区应同卷，核对实际跨区移动权限。员工按授权读取正式区、写入临时区。终审须能按流程写入正式区。独立系统账号只读正式区、读写备份区，禁止访问临时区。
 
-在原目录用 `docker compose ps` 查看状态，`docker compose logs --tail 80 web` 查看启动日志，`docker compose stop web` 和 `docker compose start web` 用于停启。安装中断可用原配置重跑同一命令。遇到已有工作台容器、其他工作台数据卷或外部写入的内容，先核对已有部署和备份。安装器会保留已有数据。
+## 2. 核验安装包与配置
+
+对照发布页和 .sha256 文件核对 ZIP 摘要，完整解压到本机固定路径。命令中的磁盘和目录为示例，建议路径不含逗号。请保留安装目录，后续升级要读取原 Compose 文件。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath 'D:\Staging\nas-design-workbench-v1.1.27-windows-docker-update.zip'
+```
+
+首次在解压目录运行 `Copy-Item .\config.production.example.yaml .\config.yaml`，用 UTF-8 编辑副本。核对以下字段。
+
+| 字段 | 填写要求 |
+|---|---|
+| `mode`、`bootstrap_admin` | 保持 `prod`，填写初始管理员本人的完整 NAS 登录名，不使用开发账号。 |
+| `server.port`、`server.public_base_url` | 端口 8080，使用公司内网固定域名，如 `http://workbench.example.internal:8080`。不填 IP 或业务路径。 |
+| `nas.host`、`nas.share`、`nas.system_user` | 替换模板地址，填写真实 NAS、共享名、系统账号。初始管理员与系统账号须分开。 |
+| `nas.root_path`、`nas.temp_path`、`nas.backup_path` | 默认分别为 `/设计资产`、`/工作台临时区`、`/_工作台备份`。若配置 `nas.work_root`，上述三区须与该工作目录派生路径一致。 |
+| `nas.system_password_enc`、`ai.api_key_enc` | 首次安装保持空字符串，启动后从管理界面录入。不要在 YAML 填写明文或复制其他实例的密文。 |
+| `recovery.read_only` | 模板默认为 `true`。确认没有要恢复的旧数据、已核对备份且同一 NAS 工作区只有该实例写入后，才可在初始化前改为 `false`。若先以只读模式验收，后续须改活动卷内的运行配置并重启。 |
+
+## 3. 安装与核验
+
+在解压目录执行以下命令。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install.ps1 -ConfigPath .\config.yaml
+docker compose ps
+Invoke-RestMethod http://127.0.0.1:8080/api/health
+```
+
+看到 `Workbench 1.1.27 is healthy` 后核对健康接口版本、`mode=prod` 及 `database_available=true`。健康检查不能证明 NAS 权限和百炼模型已可用。
+
+1. 用初始管理员 NAS 账号登录「NAS 存储设置」，填写系统账号密码，核对连接与目录后保存。出现「待重启」时在首次安装目录执行 `docker compose restart web`，重新登录并确认应用成功。
+2. 进入「设置」的 AI 设置页，配置百炼密钥、视觉、文本和向量模型。按授权做连接测试，真实请求可能计费。新库先完成正式入库，再按需构建字段索引。
+3. 分配上传、初审和终审角色，确认同一轮两级审核由不同账号执行。管理功能开关时，在运行配置同时绑定已有管理员的 `feature_control.user_id` 和精确 `feature_control.username`，重启并核验。
+4. 放开业务写入前检查历史项目、账号权限、企业对照表和备份。以普通账号和管理员分别核对看板可见范围。从授权与拒绝网段各核对一次实际访问结果。
+
+## 4. 数据与日常维护
+
+首次安装使用命名卷 `nas-design-workbench-state-v127-clean`。服务通过 `NASWB_CONFIG` 读取 `/state/configuration/config.yaml`。SQLite 和密钥在 `/state/data`。解压目录下的 YAML 仅作初始化输入，修改它、重复安装或仅重启容器不会重写卷内配置。
+
+手工调整运行配置前先备份并停服，确认当前活动卷，在受保护的管理环境中只修改所需配置，保留原有密文、路径和文件权限。配置目录、数据和密钥须配套保存。操作完成后启动并重新核验健康、权限和业务状态。不要把卷内容、配置或导出备份上传到代码仓库。
+
+首次部署且未升级时在本目录使用 `docker compose logs --tail 80 web`、`docker compose stop web` 和 `docker compose start web`。升级后请改用最新升级目录的 `Upgrade.ps1` 管理实例，保留历次生效的覆盖文件。
+
+首次安装中断时，保留日志、原路径与配置，确认是本安装程序创建的同版卷后按原命令重试。若提示已有工作台、旧数据、不匹配卷或不同配置，先核对现有容器、卷和备份。不要通过删除卷、改标签或清空数据来跳过保护。
