@@ -3,17 +3,32 @@ from __future__ import annotations
 
 import re
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from app.schemas.search import Conditions, Requirement, SearchGroup, Term
 from app.services.ai.field_catalog import FIXED_FIELDS
-from .intent import _ATTRIBUTE, _REQUEST, _literal_request, interpret
+from .intent import _ATTRIBUTE, _ONLY, _REQUEST, _literal_request, interpret
 from .scoring import fallback
 
 
 class Plan(Conditions):
     groups: list[SearchGroup] = Field(default_factory=list, max_length=8)
     unresolved_spans: list[Term] = Field(default_factory=list, max_length=8)
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_repeated_query_dimensions(cls, data: object) -> object:
+        """有些模型会把适配对象等查询维度重复填进召回字段。仅去掉分组已完整表达的副本。"""
+        if not isinstance(data, dict) or not isinstance(fields := data.get("fields"), dict):
+            return data
+        extra = fields.keys() - FIXED_FIELDS.keys()
+        groups = data.get("groups")
+        if not extra or not isinstance(groups, list) or not 1 <= len(groups) <= 8:
+            return data
+        rules = [r for raw in groups for r in SearchGroup.model_validate(raw).rules]
+        repeated = {key for key in extra if isinstance(fields[key], list) and 1 <= len(fields[key]) <= 6
+                    and all(any(r.field == key and r.span == term for r in rules) for term in fields[key])}
+        return {**data, "fields": {key: values for key, values in fields.items() if key not in repeated}}
 
     def summary(self) -> Conditions:
         return Conditions.model_validate(self.model_dump(exclude={"groups", "unresolved_spans"}))
@@ -82,17 +97,43 @@ def _field(term: str) -> str:
     return match.lastgroup if match else "text"
 
 
+_RELATED = re.compile(r"的?相关的?(?:设计|产品|商品|方案|案例)$")
+
+
+def _subject(phrase: str, categories: set[str]) -> tuple[str, str] | None:
+    """只拆明确的范围表达。「某某套装」可直接是品类，不据此推断存在成员。"""
+    positive = re.split(r"不需要|不要|不含|排除", phrase, maxsplit=1)[0].strip(" ，,。.!！?？")
+    head = _REQUEST.sub("", positive).strip()
+    if match := re.fullmatch(r"(?:包含|内含|含)有?\s*(.+?)\s*的套装", head):
+        return match[1], "套装"
+    if match := _RELATED.search(head):
+        return head[:match.start()].strip(), ""
+    if head.casefold() not in categories:
+        if match := re.fullmatch(rf"(.+?)(?:的|[，,\s]*(?:{_ONLY})?)单品", head):
+            return match[1], "单品"
+        if re.search(_ONLY, positive) and (match := re.fullmatch(r"单品[，,\s]*(.+)", head)):
+            return match[1], "单品"
+    return None
+
+
 def _literal_group(phrase: str, index: int, categories: set[str]) -> SearchGroup | None:
     """只在能够还原整段条件时用于离线放行，不从分词或模型扩展推断主体。"""
-    fields, required = _literal_request(phrase)
+    phrase = phrase.strip(" ，,。.!！?？")
+    scope = _subject(phrase, categories)
+    head, kind = scope or (_REQUEST.sub("", phrase).strip(" ，,。.!！?？"), "")
+    if scope and re.search(r"与|及|且|加上", head):
+        return None
+    fields, required = _literal_request(head if scope else phrase, explicit_subject=bool(scope))
     negative = fallback(phrase).exclude
+    if kind == "套装" and negative:
+        # 排除项可能约束套装本身，也可能约束其中一个成员，交由模型确定归属。
+        return None
     if re.search(r"不需要|不要|不含|排除", phrase) and not negative:
         return None
     if negative and (any(len(t) >= 50 for t in negative) or re.search(
         r"(?:不要|排除|不含|不需要)[^，,；;\s]+[，,；;\s]+(?!不要|排除|不含|不需要)\S", phrase
     )):
         return None
-    head = _REQUEST.sub("", phrase).strip(" ，,。.!！?？")
     known = head.casefold() in categories
     color_prefix = (head[1:].casefold() in categories
                     and re.fullmatch("[红橙黄绿青蓝紫黑白灰棕粉].+", head) is not None)
@@ -108,12 +149,19 @@ def _literal_group(phrase: str, index: int, categories: set[str]) -> SearchGroup
             return None
         required = list(fields)
     if "category" in fields and fields["category"][0] in ("单品", "套装"):
+        if kind:
+            return None
         fields["kind"] = fields.pop("category")
         required = ["kind" if key == "category" else key for key in required]
     group: dict[str, list] = {"must": [], "prefer": [], "exclude": []}
-    for i, (key, values) in enumerate(fields.items(), 1):
-        group["must" if key in required else "prefer"].append(Requirement(id=i, field=key, span=values[0]))
-    for i, term in enumerate(negative, len(fields) + 1):
+    if kind:
+        group["must"].append(Requirement(id=1, field="kind", span=kind))
+    target = "member1" if kind == "套装" else "product"
+    start = len(group["must"]) + 1
+    for i, (key, values) in enumerate(fields.items(), start):
+        rule = Requirement(id=i, target=target, field=key, span=values[0])
+        group["must" if key in required else "prefer"].append(rule)
+    for i, term in enumerate(negative, len(fields) + start):
         group["exclude"].append(Requirement(id=i, field=_field(term), span=term))
     return SearchGroup(id=index, **group)
 
@@ -137,6 +185,11 @@ def _uncovered(query: str, groups: list[SearchGroup]) -> str:
     rest = query
     for text in sorted({r.span for group in groups for r in group.rules}, key=len, reverse=True):
         rest = rest.replace(text, " ")
+    rest = _RELATED.sub("", rest.strip(" ，,。.!！?？"))
+    if any(rule.target != "product" for group in groups for rule in group.rules):
+        rest = re.sub(r"包含|内含", "含", rest)
+    if any(rule.field == "compatibility" for group in groups for rule in group.rules):
+        rest = re.sub(r"给\s*用的?|适配|专用", "", rest)
     rest = _REQUEST.sub("", rest.strip())
     return re.sub(r"不要|不需要|不含|排除掉?|最好是?|优先|偏好|必须是?|明确要求|希望|只要|"
                   r"寻找|想找|帮我|找一[个件款只套种]|找|有没?有|或者|以及|适合|用于|"
@@ -182,6 +235,19 @@ def _preserve_head(query: str, groups: list[SearchGroup], categories: set[str]) 
     return [SearchGroup(id=group.id, must=must, prefer=prefer, exclude=group.exclude)]
 
 
+def _split_subject(literal: SearchGroup, parsed: SearchGroup) -> bool:
+    """可将「小摆件」拆成尺寸和品类，前提是保留对象、类型、属性与排除项。"""
+    head = next((r for r in literal.must if r.field == "category"), None)
+    if not head or not any(r.target == head.target and r.field == "category"
+                           and r.span != head.span and head.span.endswith(r.span) for r in parsed.must):
+        return False
+    for expected, actual in ((literal.must, parsed.must), (literal.exclude, parsed.exclude)):
+        if not all(any(r.target == h.target and r.span == h.span and h.field in (r.field, "text")
+                       for r in actual) for h in expected if h != head):
+            return False
+    return True
+
+
 def build_plan(query: str, parsed: Plan | None, categories: set[str]) -> tuple[Plan, bool]:
     """分组优先。完整字面规则可修正丢失的主体、跨组配对和偏好。"""
     literal = literal_groups(query, categories)
@@ -191,19 +257,20 @@ def build_plan(query: str, parsed: Plan | None, categories: set[str]) -> tuple[P
                 or any(r.span not in query for g in groups for r in g.rules)
                 or any(not (g.must or g.prefer) for g in groups)):
             raise ValueError("分组或原文引用无效")
-        if parsed.unresolved_spans or _uncovered(query, groups):
-            if not literal:
-                raise ValueError("原话中的部分要求未被解释")
+        uncovered = _uncovered(query, groups)
+        if (parsed.unresolved_spans or uncovered) and not literal:
+            raise ValueError("原话中的部分要求未被解释")
         negative = bool(re.search(r"不需要|不要|不含|排除", query))
         if negative and not any(g.exclude for g in groups) and not literal:
             raise ValueError("排除项丢失")
+        # 主题词也能用于查相关设计，例如节日和使用场景，不将它们强制转换为商品名。
+        if (_RELATED.search(query.strip(" ，,。.!！?？")) and not uncovered and not parsed.unresolved_spans
+                and all(r.field in FIXED_FIELDS and r.field not in ("category", "material_name")
+                        and r.span.casefold() not in categories for group in groups for r in group.rules)):
+            literal = []
         if literal:
-            # 允许模型将修饰语与真实主体拆开，例如「小摆件」拆成尺寸和品类。
-            literal_heads = [r.span for g in literal for r in g.must if r.field == "category"]
-            split_head = (len(groups) == len(literal) == 1 and literal_heads and
-                          any(r.field == "category" and r.span != literal_heads[0]
-                              and literal_heads[0].endswith(r.span) for r in groups[0].must)
-                          and not _uncovered(query, groups))
+            split_head = (len(groups) == len(literal) == 1 and not uncovered and query.casefold() not in categories
+                          and _split_subject(literal[0], groups[0]))
             if not split_head:
                 # 本地不认识的排除词可由模型指明维度，但仍限定为原词且不可转成偏好。
                 for group in literal:
@@ -217,9 +284,11 @@ def build_plan(query: str, parsed: Plan | None, categories: set[str]) -> tuple[P
         else:
             groups = _preserve_head(query, groups, categories)
         return summarize(groups, parsed.summary()), not parsed.unresolved_spans
+    if literal and (len(literal) > 1 or _RELATED.search(query)
+                    or any(r.field == "kind" for g in literal for r in g.must)):
+        # 已拆出商品和范围，避免旧版解析器再次把「商品名+单品」当作完整品类。
+        return summarize(literal, Conditions()), False
     recall = interpret(query, parsed.summary() if parsed else None)
     if literal:
-        if len(literal) > 1:
-            recall = Conditions()
         return summarize(literal, recall), False
     return summarize(_from_fields(query, recall), recall), False

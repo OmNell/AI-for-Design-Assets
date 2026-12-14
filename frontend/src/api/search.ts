@@ -11,9 +11,11 @@ export function createSearchIntent(): string {
 
 export interface SearchInput extends SearchFilters { intent_id?: string; query: string; mode: SearchMode; remove: string[]; limit?: number }
 
+export type SearchMatchType = 'direct' | 'containing_set' | 'related'
 export interface SearchHit {
   id: number; file_id: number; project_id: number; product_code: string; name: string; kind: 'item' | 'set'
   project_name: string; project_code: string; company_name: string; won: boolean; project_url: string | null; url: string | null; tags: Record<string, string>
+  match_type?: SearchMatchType
   related: string[]; matches: string[]; keyword_score: number; similarity: number | null; reason: string; partial?: boolean
 }
 export interface SearchRequirement {

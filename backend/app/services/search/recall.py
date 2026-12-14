@@ -87,6 +87,9 @@ def _score(group: SearchGroup, candidate: Candidate, kind: str, members: list[Ca
     matched = []
     corpus = " ".join([candidate.name, candidate.description, *candidate.tags.values()])
     for rule in group.must + group.prefer:
+        # 明确的单品或套装范围已经用于过滤，不让全库同类型商品仅凭类型挤进核验名单。
+        if rule.field == "kind" and rule in group.must and any(r.field != "kind" for r in group.must):
+            continue
         weight = 8 if rule.field == "category" else 4
         if rule in group.prefer:
             weight = 1

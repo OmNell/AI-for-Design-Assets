@@ -32,9 +32,9 @@ from app.services.oplog import OplogService
 from app.services.usage import record_search
 from . import quick
 from .indexes import active_products, inputs_for
-from .evidence import Review, direct_check, evaluate, evidence, proof
-from .intent import PAPER_SIZE
-from .plan import Plan, build_plan, literal_groups
+from .evidence import Review, direct_check, evaluate, evidence, expandable, proof, related_group, related_refs
+from .intent import PAPER_SIZE, STRICT_SCOPE
+from .plan import Plan, build_plan, literal_groups, summarize
 from .recall import Pool, collect
 from .scoring import Candidate, category_terms
 from .store import VectorStore
@@ -123,13 +123,21 @@ class SearchService:
 
     def _understand(self, query: str, redactor: Redactor, warnings: list[str],
                     categories: set[str]) -> tuple[Plan, str | None]:
+        # 完整、可见的品类原词已有唯一解释，避免模型将其误拆成主体与用途。
+        # 带颜色、否定、偏好或类型的组合仍按完整语句解析。后续向量召回和模型核验不变。
+        if query.casefold() in categories:
+            literal = literal_groups(query, categories)
+            if len(literal) == 1 and len(literal[0].rules) == 1 and literal[0].must:
+                rule = literal[0].must[0]
+                if rule.field == "category" and rule.span == query:
+                    return summarize(literal, Conditions()), None
         with self.auth.database.session() as session:
             config = self.ai.settings._effective(session)
             fields = [{"key": row.key, "label": row.label, "hint": redactor.clean(row.hint), "version": row.version}
                       for row in fixed_fields(session)]
             prompts = [vectors.text_hash(files("app").joinpath("prompts", name).read_text(encoding="utf-8"))
                        for name in ("query_understanding.txt", "ranking.txt")]
-            signature = ["evidence-groups-v2", self.auth.config.ai_mode, query, config.search_query_model,
+            signature = ["evidence-groups-v3", self.auth.config.ai_mode, query, config.search_query_model,
                          config.base_url, config.model_text_version, fields, prompts]
             key = vectors.text_hash(json.dumps(signature, ensure_ascii=False, sort_keys=True))
             cached = session.get(QueryCache, key)
@@ -304,6 +312,26 @@ class SearchService:
                         members.setdefault(pid, []).append(mid)
         return members
 
+    def _containing_sets(self, items: list[int], products: dict[int, Product]) -> dict[int, list[int]]:
+        """只反查已核验单品的上级。先限制在本次快照，展示前再核对关系与两端权限。"""
+        if not items:
+            return {}
+        statement = select(ProductRelation.item_product_id, ProductRelation.set_product_id).where(
+            ProductRelation.item_product_id.in_(items), ProductRelation.status == "active"
+        ).order_by(ProductRelation.set_product_id)
+        parents: dict[int, list[int]] = {}
+        with self.auth.database.session() as session:
+            for mid, pid in session.execute(statement):
+                if (pid in products and products[pid].kind == "set"
+                        and products[pid].project_id == products[mid].project_id):
+                    parents.setdefault(mid, []).append(pid)
+        # 跟随已匹配单品的排序。同一套装最多出现一次，可列出多个已匹配的成员。
+        containing: dict[int, list[int]] = {}
+        for mid in items:
+            for pid in parents.get(mid, []):
+                containing.setdefault(pid, []).append(mid)
+        return containing
+
     def _current(self, ids: list[int], products: dict[int, Product], projects: dict[int, Project],
                  members: dict[int, list[int]], login: LoginContext) -> list[int]:
         """在每次向外发送以及响应用户前，复核候选和证据依赖的权限与版本。"""
@@ -360,7 +388,7 @@ class SearchService:
         if len(selected) < len(ids):
             warnings.append("部分候选资料超过本次核验上限，未直接展示")
         if not selected:
-            return [], Review(status="partial" if ids else "no_candidates")
+            return [], Review(status="partial" if ids else "no_candidates", outcomes=dict.fromkeys(ids, "unreviewed"))
 
         def verify(task: str, batch: list[int]) -> Review:
             payload = [{"index": i, "evidence": dict(enumerate(rows[pid], 1))}
@@ -370,10 +398,13 @@ class SearchService:
                        "candidates": payload, "compact": compact}
             if effective != query:
                 request["edited_query"] = effective
-            result = evaluate(client.search_chat(task, request), payload, plan.groups, compact)
-            result.reasons = {batch[i-1]: reason for i, reason in result.reasons.items()}
-            result.disputed = [batch[i-1] for i in result.disputed]
-            return result
+            allow_related = related_group(plan.groups, effective)
+            if allow_related is not None:
+                request["related_group"] = allow_related
+                subject = plan.groups[0].must[0]
+                request["related_refs"] = {i: refs for i, pid in enumerate(batch, 1)
+                                           if (refs := related_refs(subject, rows[pid]))}
+            return evaluate(client.search_chat(task, request), payload, plan.groups, compact, batch, allow_related)
 
         try:
             review = verify("rank", selected)
@@ -388,7 +419,8 @@ class SearchService:
                 check = direct_check(1, rows[pid], local_groups)
                 if check.decision == "pass" and (reason := proof(check, by_id[check.group], rows[pid])):
                     review.reasons[pid] = reason
-            review.counts.update(local=len(review.reasons), unreviewed=len(selected)-len(review.reasons))
+                    review.groups[pid] = check.group
+            review.outcomes = {pid: "local" if pid in review.reasons else "unreviewed" for pid in ids}
             return selected, review
         if review.intent_issue:
             warnings.append("两次理解存在分歧，已暂停展示商品，请核对搜索条件后重试")
@@ -397,27 +429,28 @@ class SearchService:
                 extra = verify("review", batch)
                 if extra.intent_issue:
                     warnings.append("复核发现条件理解存在分歧，请核对搜索条件后重试")
-                    return selected, Review(status="uncertain", intent_issue=True)
+                    return selected, Review(status="uncertain", intent_issue=True, outcomes=dict.fromkeys(ids, "unreviewed"))
                 review.reasons.update(extra.reasons)
-                review.counts["pass"] += len(extra.reasons)
-                review.counts["unreviewed"] -= len(extra.reasons)
+                review.groups.update(extra.groups)
+                review.outcomes.update(extra.outcomes)
                 if not review.counts["unreviewed"]:
-                    review.status = "verified"
+                    review.status = "uncertain" if review.counts["unknown"] and not review.reasons else "verified"
             except (ValueError, AiCallError):
                 warnings.append("额外复核未完成，已保留通过首次核验的结果")
         if len(selected) < len(ids):
-            review.counts["unreviewed"] += len(ids) - len(selected)
+            for pid in ids:
+                review.outcomes.setdefault(pid, "unreviewed")
             review.status = "partial"
-        if review.status == "partial":
-            warnings.append("已隐藏缺少有效核验依据的候选")
         return selected, review
 
     def _hits(self, ids: list[int], products: dict[int, Product], candidates: dict[int, Candidate],
               lexical_scores: dict[int, tuple[float, list[str], float]], similarities: dict[int, float],
               reasons: dict[int, str], projects: dict[int, Project], login: LoginContext, limit: int,
-              candidate_codes: list[str] | None = None) -> tuple[list[SearchHit], bool]:
+              candidate_codes: list[str] | None = None, *, containing: dict[int, list[int]] | None = None,
+              related_ids: set[int] | None = None,
+              members: dict[int, list[int]] | None = None) -> tuple[list[SearchHit], set[int]]:
         results: list[SearchHit] = []
-        denied = False
+        denied: set[int] = set()
         selected = candidate_codes if candidate_codes is not None else results
         target = CANDIDATE_LIMIT if candidate_codes is not None else limit
         with self.auth.database.session() as session:
@@ -427,13 +460,14 @@ class SearchService:
                     break
                 product, candidate = products[pid], candidates[pid]
                 if not self._authorized(product, login):
-                    denied = True
+                    denied.add(pid)
                     continue
                 project = session.get(Project, product.project_id)
                 before = projects[product.project_id]
                 # 这一行的标签、向量和关系必须来自同一资产版本。
                 if (project is None or project.status != "active"
                         or (project.asset_version, project.current_path) != (before.asset_version, before.current_path)):
+                    denied.add(pid)
                     continue
                 if candidate_codes is not None:
                     candidate_codes.append(product.product_code)
@@ -444,14 +478,29 @@ class SearchService:
                 related = list(session.scalars(active_products().where(
                     Product.project_id == project.id, Product.id.in_(select(right).where(left == pid,
                         ProductRelation.status == "active"))).order_by(Product.product_code)))
+                visible = {row.id: row.display_name for row in related if self._authorized(row, login)}
+                # 显式成员查询的理由可能包含成员资料，最终组装时也要复核所有送审依赖。
+                if members and any(mid not in visible for mid in members.get(pid, [])):
+                    denied.add(pid)
+                    continue
+                match_type = "related" if related_ids and pid in related_ids else "direct"
+                reason = reasons.get(pid)
+                if containing and pid in containing:
+                    names = [visible[mid] for mid in containing[pid] if mid in visible]
+                    if not names:
+                        denied.add(pid)
+                        continue
+                    match_type = "containing_set"
+                    reason = "包含已匹配的" + "、".join(f"「{name}」" for name in names)
                 score, fields, relaxed = lexical_scores.get(pid, (0.0, [], 0.0))
                 results.append(SearchHit(id=pid, file_id=product.file_id, project_id=project.id, product_code=product.product_code,
                     name=product.display_name, kind=product.kind, project_name=project.project_name,
                     project_code=project.project_code, company_name=project.company_name, won=project.won,
                     project_url=self.catalog.url(self.catalog.link_id(session, "project", project.id)),
-                    url=self.catalog.url(self.catalog.link_id(session, "product", pid)), tags=candidate.tags, related=[row.display_name for row in related if self._authorized(row, login)],
+                    url=self.catalog.url(self.catalog.link_id(session, "product", pid)), tags=candidate.tags,
+                    related=list(visible.values()), match_type=match_type,
                     matches=fields, keyword_score=score or relaxed, similarity=similarities.get(pid),
-                    reason=reasons.get(pid) or ("关键词匹配" if score or relaxed else "语义相近" if pid in similarities else "编号精确匹配")))
+                    reason=reason or ("关键词匹配" if score or relaxed else "语义相近" if pid in similarities else "编号精确匹配")))
         return results, denied
 
     def search(self, body: SearchRequest, login: LoginContext, host: str) -> SearchResult:
@@ -547,7 +596,7 @@ class SearchService:
                     for hit in visible:
                         hit.partial = not direct and scores[hit.id][0] < len(words)
                     hits.extend(visible)
-                    denied = denied or filtered
+                    denied = denied or bool(filtered)
                 exact = direct and bool(hits or project_hits)
         if product_codes is None:
             product_codes = [row.product_code for row in hits]
@@ -569,6 +618,8 @@ class SearchService:
         generation = None
         review = Review(status="not_applicable")
         verified_ids = []
+        containing: dict[int, list[int]] = {}
+        related_ids: set[int] = set()
         members: dict[int, list[int]] = {}
         allowed: dict[int, bool] = {}
 
@@ -601,7 +652,10 @@ class SearchService:
                         value = row.tags.get("category")
                         if not value:
                             continue
-                        matches = {term for term in category_terms(value) if term in folded and term not in categories}
+                        terms = category_terms(value)
+                        if products[pid].kind == "set":
+                            terms |= {term[:-2] for term in terms if term.endswith("套装") and len(term) > 2}
+                        matches = {term for term in terms if term in folded and term not in categories}
                         if matches and accessible(pid):
                             categories.update(matches)
                     plan, cache_key = self._understand(private_query, redactor, warnings, categories)
@@ -653,16 +707,49 @@ class SearchService:
                     pool.shortlist = [p for p in pool.shortlist if p in live]
                     pool.keywords = [p for p in pool.keywords if p in live]
                     pool.vectors = [p for p in pool.vectors if p in live]
-                    if any(p not in live for p in verified_ids):
-                        review.counts.clear()
+                    if any(p not in live for p in review.outcomes):
+                        review.outcomes = {pid: value for pid, value in review.outcomes.items() if pid in live}
                         review.status = "partial"
                         verified_ids = [p for p in verified_ids if p in live]
                 elif warnings and review.status == "no_candidates":
                     review.status = "local"
-                order = [pid for pid in review.reasons if pid in pool.shortlist]
+                ranked = [pid for pid in review.reasons if pid in pool.shortlist]
+                related_ids = {pid for pid in ranked if review.outcomes[pid] == "related"}
+                direct_ids = [pid for pid in ranked if pid not in related_ids]
+                eligible = {g.id for g in plan.groups if expandable(g)}
+                if STRICT_SCOPE.search(effective):
+                    eligible.clear()
+                sources = [pid for pid in direct_ids if products[pid].kind == "item"
+                           and review.groups[pid] in eligible]
+                containing = self._containing_sets(sources, products)
+                for pid in direct_ids:
+                    containing.pop(pid, None)
+                # 结果较多时给包含套装保留一个位置，首位始终留给直接匹配。
+                order = [*direct_ids, *containing, *(pid for pid in ranked if pid in related_ids and pid not in containing)]
+                if containing and len(direct_ids) >= body.limit > 1:
+                    order.insert(body.limit - 1, order.pop(len(direct_ids)))
         projects, denied_projects = self._project_hits(((row, None, False) for row in projects), login, host, project_codes)
         hits, filtered = self._hits(order, products, candidates, pool.scores, similarities, review.reasons,
-                                    project_map, login, body.limit)
+                                    project_map, login, body.limit, containing=containing, related_ids=related_ids,
+                                    members=members)
+        if filtered:
+            denied = True
+            pool.shortlist = [p for p in pool.shortlist if p not in filtered]
+            pool.keywords = [p for p in pool.keywords if p not in filtered]
+            pool.vectors = [p for p in pool.vectors if p not in filtered]
+            verified_ids = [p for p in verified_ids if p not in filtered]
+            for pid in filtered:
+                review.outcomes.pop(pid, None)
+        for hit in hits:
+            if hit.match_type == "containing_set":
+                # 同一套装可能已按自身资料送审。以实际展示依据计一次，不重复计为资料不足。
+                review.outcomes[hit.id] = "containing_set"
+                if hit.id not in pool.shortlist:
+                    pool.shortlist.append(hit.id)
+                if hit.id not in verified_ids:
+                    verified_ids.append(hit.id)
+        if review.status == "partial" and not review.counts["unreviewed"] and not denied and not warnings:
+            review.status = "verified"
 
         def codes(ids: list[int]) -> list[str]:
             return [products[pid].product_code for pid in ids]
@@ -671,14 +758,14 @@ class SearchService:
             conditions=SearchConditions.model_validate(plan.summary().model_dump()), groups=plan.groups,
             verification_status=review.status, verification_counts=dict(review.counts),
             verification_candidate_codes=codes(verified_ids) if body.include_candidates else None,
-            warnings=warnings, degraded=bool(warnings), exact=exact, permission_filtered=denied or denied_projects or filtered,
+            warnings=warnings, degraded=bool(warnings), exact=exact, permission_filtered=denied or denied_projects,
             index_generation=generation,
             candidate_codes=codes(pool.shortlist), keyword_candidates=len(pool.keywords),
             project_candidate_codes=project_codes if project_codes is not None else [row.project_code for row in projects],
             vector_candidates=len(pool.vectors),
             keyword_candidate_codes=codes(pool.keywords) if body.include_candidates else None,
             vector_candidate_codes=codes(pool.vectors) if body.include_candidates else None,
-            field_labels=FIXED_FIELDS, usage=usage, elapsed_ms=0), redactor
+            field_labels={**FIXED_FIELDS, "kind": "商品类型"}, usage=usage, elapsed_ms=0), redactor
 
     def click(self, body: ClickRequest, login: LoginContext, host: str) -> None:
         with self.auth.database.session() as session:

@@ -4,5 +4,7 @@ groups 是要找的不同对象组合，最多 8 组，满足任一完整组即�
 must 放主体及全部必要属性，prefer 仅放明确的排序偏好，exclude 放明确排除项。每组至少有一项正向条件。不要遗漏条件。分不清的原文列入 unresolved_spans。词表开放，未知商品名按原词保留。不补充用户没说的限制。
 每条 field 用输入中的字段 key，或 kind（单品、套装）、appearance（造型、图案）、packaging、background、compatibility（适配对象）、text（其他）。真实商品用 category，不能把造型、背景、包装、配件、适配物、赠品当作主体。color 表示商品本身主色。未指定品类的主题灵感和纯属性查询允许跨品类，保留主题，不添加虚构品类。
 target 默认 product。找含特定单品的套装时，套装本身是 product，各成员分别是 member1、member2 等，每个成员的品类与属性放在同一 target，同一套装的所有要求放在同组。不得合并多个对象的颜色、尺寸或材质。
+只提商品名时不要自行补充 kind 或成员条件。“只看雨伞单品”要求 product 的 category 为雨伞、kind 为单品。“雨伞，不要套装”排除 product 的 kind 套装。“包含红色雨伞的套装”要求 product 的 kind 为套装，member1 的 category 为雨伞且 color 为红色。
+“某商品相关设计”保留商品本身作为 category，相关设计表示搜索范围，不拼进商品名。仅提节日、场景等主题的相关设计时按对应字段解释。
 例如“红色背包或黑色雨伞”是两个独立分组。“磁带造型的蓝牙音箱，红色优先，不要套装”要求蓝牙音箱、磁带造型，偏好红色，排除套装。“给蓝牙音箱用的收纳包”主体是收纳包，适配对象是蓝牙音箱。“最好可折叠的椅子”对折叠只有偏好。
-fields 和 keywords 仅用于检索候选，fields 只用输入的 11 个字段，每个字段最多 6 项原词或可靠同义表达，不引入相关配件。keywords 最多 12 项。扩展词不进入 groups。所有词不超过 50 字。不要输出解释或 Markdown。
+fields 和 keywords 仅用于检索候选，fields 只用输入的 11 个字段，kind、appearance、packaging、background、compatibility、text 只能出现在 groups 内。每个字段最多 6 项原词或可靠同义表达，不引入相关配件。keywords 最多 12 项。扩展词不进入 groups。所有词不超过 50 字。不要输出解释或 Markdown。

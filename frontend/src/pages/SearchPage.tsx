@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import { createSearchIntent, searchAssets, searchClick, searchModeLabels, type SearchFilters, type SearchHit, type SearchInput, type SearchMode, type SearchResult } from '../api/search'
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { NoMatchingProducts, SearchConditions } from '../components/search/SearchConditions'
+import { MatchBadge, MatchFilters, type MatchFilter } from '../components/search/MatchTypes'
 import { getCatalogTree } from '../api/audit'
 import { thumbUrl } from '../api/catalog'
 import { ProductDetails } from '../components/catalog/AssetDetails'
@@ -38,6 +39,7 @@ export function SearchPage() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [selected, setSelected] = useState<SearchHit>()
+  const [matchFilter, setMatchFilter] = useState<MatchFilter>('all')
   const [view, setView] = useState<'list' | 'grid'>('grid')
   const sequence = useRef(0)
   const pending = useRef<AbortController>()
@@ -66,6 +68,7 @@ export function SearchPage() {
     setBusy(true)
     setError('')
     setSelected(undefined)
+    setMatchFilter('all')
     try {
       const found = await searchAssets(request, controller.signal)
       if (revision !== sequence.current) return
@@ -119,9 +122,11 @@ export function SearchPage() {
     if (result) void searchClick(result.search_id, kind, id).catch(() => undefined)
   }
   const sections = result && splitMatches(result)
+  const grouped = result?.mode === 'semantic' && !result.exact &&
+    result.products.some(row => row.match_type === 'containing_set' || row.match_type === 'related')
   const status = result?.mode === 'semantic' && result.verification_status
   const { unknown = 0, unreviewed = 0 } = result?.verification_counts ?? {}
-  const retry = status === 'partial' || status === 'local' || (result?.mode === 'semantic' && result.degraded)
+  const retry = result?.mode === 'semantic' && result.degraded
   const useOriginalQuery = () => {
     if (!input || !semantic) return
     setMode('semantic')
@@ -188,7 +193,9 @@ export function SearchPage() {
                 <Badge tone="info">{searchModeLabels[result.mode]}</Badge>
                 <span>{sections.length > 1 && '全部关键词命中 · '}商品 {sections[0].products.length} 项 · 项目 {sections[0].projects.length} 项</span>
                 {status && verificationLabels[status] &&
-                  <Badge tone={status === 'verified' ? 'success' : 'warning'}>{verificationLabels[status]}</Badge>}
+                  <Badge tone={status === 'verified' ? 'success' : result.degraded ? 'warning' : 'neutral'}>
+                    {status === 'partial' && !result.degraded ? '部分商品未能确认' : verificationLabels[status]}
+                  </Badge>}
               </div>
               <div className="flex flex-wrap items-center gap-3">
                 {result.mode === 'quick' && !result.exact && semantic && text.trim() === input.query &&
@@ -198,17 +205,22 @@ export function SearchPage() {
               </div>
             </div>
             <SearchConditions result={result} remove={remove} />
-            {(result.degraded || result.warnings.length > 0) && <ul role="status" className="space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+            {(result.degraded || result.warnings.length > 0) && <ul role="status" className={result.mode === 'semantic' && !result.degraded
+              ? 'space-y-1 text-sm text-slate-600' : 'space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-900'}>
               {result.degraded && result.mode === 'semantic' && <li className="font-medium">AI 搜索部分能力不可用</li>}
               {result.warnings.map(message => <li key={message}>{message}</li>)}</ul>}
             <div className="space-y-1 text-xs text-slate-500 empty:hidden">
               {result.mode === 'semantic' && (unknown > 0 || unreviewed > 0) && <p>
-                {[unknown > 0 && `${unknown} 件商品资料不足`, unreviewed > 0 && `${unreviewed} 件商品未核验`]
+                {[unknown > 0 && `${unknown} 件商品资料不足`, unreviewed > 0 && `${unreviewed} 件商品${result.degraded ? '未核验' : '未能确认'}`]
                   .filter(Boolean).join('，')}，未计入匹配结果。
               </p>}
               {result.index_generation !== null && <p>正式索引第 {result.index_generation} 代</p>}
               {result.permission_filtered && <p>部分匹配资产因 NAS 权限或可用性未显示。</p>}
             </div>
+            {grouped && <MatchFilters products={result.products} value={matchFilter} onChange={next => {
+              setMatchFilter(next)
+              if (selected && next !== 'all' && next !== (selected.match_type ?? 'direct')) setSelected(undefined)
+            }} />}
           </Panel>
           {sections.map(({ products, projects }, index) => <Fragment key={index}>
             {index === 1 && <h2 className="border-t border-slate-200 pt-4 text-sm font-semibold text-slate-700">
@@ -230,7 +242,12 @@ export function SearchPage() {
             {!!products.length &&
               <section aria-label={index ? '部分匹配商品' : '匹配商品'} className={view === 'grid' ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3' : 'ui-panel divide-y divide-slate-100'}>
                 {products.map(row => {
+                  if (grouped && matchFilter !== 'all' && matchFilter !== (row.match_type ?? 'direct')) return null
                   const path = links ? permanentLinkPath(row.url) : undefined
+                  const evidence = <p className="mt-2 break-words text-sm">
+                    {status && status !== 'not_applicable' && <span className="font-medium text-blue-800">入选依据 · </span>}
+                    {row.reason}
+                  </p>
                   return <article key={row.id} className={`min-w-0 p-3 ${view === 'grid' ? 'ui-panel' : 'flex gap-3'} ${selected?.id === row.id ? '!border-blue-300 !bg-blue-50' : ''}`}>
                   <button type="button" className={`shrink-0 text-left ${view === 'list' ? 'w-16' : 'mb-2 w-full'}`} aria-label={`查看 ${row.name} 的匹配详情`}
                     onClick={() => { setSelected(row); track('product', row.id) }} onDoubleClick={browse ? () => navigate(`/products/${row.id}`) : undefined}>
@@ -239,16 +256,14 @@ export function SearchPage() {
                   <div className="min-w-0">
                     <button type="button" className="block break-words text-left font-semibold hover:text-blue-700" onClick={() => { setSelected(row); track('product', row.id) }}
                       onDoubleClick={browse ? () => navigate(`/products/${row.id}`) : undefined}>{row.name}</button>
+                    {grouped && <><div className="mt-1"><MatchBadge hit={row} /></div>{evidence}</>}
                     <p className="mt-1 text-xs text-slate-500">{row.product_code} · {row.kind === 'set' ? '套装' : '单品'}</p>
                     {row.file_id > 0 && <div className="mt-2 empty:hidden"><RemixEntry key={row.file_id} product={row.id} file={row.file_id} /></div>}
                     {browse ? <Link to={projectOpenPath({ id: row.project_id, link_url: row.project_url }, links)} onClick={() => track('project', row.project_id)} className="ui-link mt-2 block break-words text-xs">{row.project_code} · {row.project_name}</Link> : <span className="mt-2 block text-xs">{row.project_code} · {row.project_name}</span>}
                     <p className="mt-1 text-xs text-slate-500">{row.company_name} · {row.won ? '已中标' : '未中标'}</p>
                     <ul className="tag-list mt-2 flex flex-wrap gap-1">{Object.entries(row.tags).slice(0, 5).map(([key, value]) => <li key={key}><Badge>{result.field_labels[key]} · {value}</Badge></li>)}</ul>
                     {!!row.related.length && <p className="mt-2 break-words text-xs text-slate-500">{row.kind === 'set' ? '包含' : '所属套装'} · {row.related.join('、')}</p>}
-                    <p className="mt-2 break-words text-sm">
-                      {status && status !== 'not_applicable' && <span className="font-medium text-blue-800">入选依据 · </span>}
-                      {row.reason}
-                    </p>
+                    {!grouped && evidence}
                     {!!row.matches.length && <p className="mt-1 text-xs text-slate-500">命中 · {row.matches.map(key => result.field_labels[key]).join('、')}</p>}
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       {browse && <Link to={`/products/${row.id}`} onClick={() => track('product', row.id)} className="ui-link text-xs">打开商品</Link>}
@@ -262,7 +277,10 @@ export function SearchPage() {
         </>}
       </div>
       {selected && <ContextPane title="匹配详情" onClose={() => setSelected(undefined)}>
-        <div className="mb-4 rounded-lg bg-blue-50 p-3 text-blue-900"><h3 className="font-semibold">匹配理由</h3><p className="mt-1 text-xs">{selected.reason}</p></div>
+        <div className="mb-4 rounded-lg bg-blue-50 p-3 text-blue-900">
+          <h3 className="flex flex-wrap items-center gap-2 font-semibold">匹配理由{grouped && <MatchBadge hit={selected} />}</h3>
+          <p className="mt-1 break-words text-xs">{selected.reason}</p>
+        </div>
         {browse ? <ProductDetails id={selected.id} /> : <UnderConstruction>正式资产详情</UnderConstruction>}
       </ContextPane>}
     </div>

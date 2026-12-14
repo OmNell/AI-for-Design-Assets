@@ -108,6 +108,7 @@ class CallUsage(BaseModel):
 
 class SearchHit(BaseModel):
     partial: bool = False
+    match_type: Literal["direct", "containing_set", "related"] = "direct"
     id: int
     file_id: int
     project_id: int

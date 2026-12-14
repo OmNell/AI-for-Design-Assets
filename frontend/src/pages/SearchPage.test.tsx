@@ -311,6 +311,79 @@ function submitSearch(query: string, semantic = false) {
   act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
 }
 
+const mixedHits = [
+  { ...sampleHit, match_type: 'direct' },
+  { ...sampleHit, id: 42, name: '户外礼盒', kind: 'set', match_type: 'containing_set', reason: '包含已匹配的「蓝色蓝牙音箱」' },
+  { ...sampleHit, id: 43, name: '音箱收纳包', match_type: 'related', reason: '为蓝牙音箱设计的专用收纳包' },
+]
+const matchFilters = () => host.querySelector('[aria-label="按匹配类型筛选商品"]')
+
+it('语义搜索区分直接匹配、所属套装和相关设计，切换分类及视图无需重新检索', async () => {
+  const clicks: unknown[] = []
+  let searches = 0
+  vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/catalog/tree') return new Response('[]')
+    if (url === '/api/search/click') {
+      clicks.push(JSON.parse(String(options.body)))
+      return new Response(null, { status: 204 })
+    }
+    searches++
+    return new Response(JSON.stringify({ ...base, field_labels: searchLabels, verification_status: 'verified', products: mixedHits }))
+  }))
+  mount(<FeatureAvailability.Provider value={{ 'catalog.browse': '已暂停' }}><SearchPage /></FeatureAvailability.Provider>)
+  submitSearch('蓝牙音箱', true)
+  await until(() => !!matchFilters())
+  const cards = () => [...host.querySelectorAll('article')]
+  expect(cards().map(card => card.querySelector('.ui-badge')?.textContent)).toEqual(['直接匹配', '含匹配单品的套装', '相关设计'])
+  expect(buttonByText('全部 3')?.getAttribute('aria-pressed')).toBe('true')
+  expect(host.textContent).toContain('商品 3 项')
+  act(() => buttonByText('含匹配单品的套装 1')!.click())
+  expect(cards()).toHaveLength(1)
+  expect(cards()[0].textContent).toContain('入选依据 · 包含已匹配的「蓝色蓝牙音箱」')
+  act(() => buttonByText('户外礼盒')!.click())
+  expect(clicks).toEqual([{ search_id: 8, kind: 'product', id: 42 }])
+  expect(host.querySelector('aside')?.textContent).toContain('含匹配单品的套装')
+  act(() => host.querySelector<HTMLButtonElement>('[aria-label="列表视图"]')!.click())
+  expect(cards()).toHaveLength(1)
+  act(() => buttonByText('相关设计 1')!.click())
+  expect(host.querySelector('aside')).toBeNull()
+  expect(cards()[0].textContent).toContain('相关设计')
+  expect(cards()[0].textContent).toContain('为蓝牙音箱设计的专用收纳包')
+  act(() => buttonByText('直接匹配 1')!.click())
+  expect(cards()).toHaveLength(1)
+  expect(cards()[0].textContent).toContain(sampleHit.reason)
+  expect(searches).toBe(1)
+  submitSearch('音箱', true)
+  await until(() => cards().length === 3)
+  expect(buttonByText('全部 3')?.getAttribute('aria-pressed')).toBe('true')
+})
+
+it('只有关联结果时说明没有直接匹配，证据不足未展示的候选不触发故障提示', async () => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/catalog/tree' ? new Response('[]')
+    : new Response(JSON.stringify({ ...base, verification_status: 'partial', verification_counts: { unreviewed: 2 },
+      field_labels: searchLabels, products: [mixedHits[2]] }))))
+  mount(<SearchPage />)
+  submitSearch('蓝牙音箱', true)
+  await until(() => !!host.querySelector('article'))
+  expect(matchFilters()).toBeNull()
+  expect(host.querySelector('article')?.textContent).toContain('相关设计')
+  expect(host.textContent).toContain('本次没有直接匹配的商品')
+  expect(host.textContent).toContain('2 件商品未能确认')
+  expect(host.textContent).not.toContain('部分能力不可用')
+  expect(buttonByText('重试 AI 搜索')).toBeUndefined()
+})
+
+it.each(['quick', 'semantic'])('快速或编号检索不按语义关系拆分商品（%s）', async mode => {
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/catalog/tree' ? new Response('[]')
+    : new Response(JSON.stringify({ ...base, mode, exact: mode === 'semantic', products: mixedHits }))))
+  mount(<SearchPage />)
+  submitSearch('P001', mode === 'semantic')
+  await until(() => host.querySelectorAll('article').length === 3)
+  expect(matchFilters()).toBeNull()
+  expect(host.textContent).not.toContain('含匹配单品的套装')
+  expect(host.textContent).not.toContain('相关设计')
+})
+
 it('快速匹配将部分命中单列，用户主动转入 AI 后才按原句和筛选范围核验', async () => {
   const requests: { query: string; mode: string; intent_id: string; won: boolean; remove: string[] }[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options: RequestInit) => {

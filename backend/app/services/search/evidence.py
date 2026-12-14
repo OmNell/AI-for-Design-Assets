@@ -13,8 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.schemas.search import Requirement, SearchGroup, VerificationStatus
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.tag_values import split_terms
-from .intent import PAPER_SIZE
-from .scoring import Candidate, KNOWN_COLORS, _confirmed_match, color_values
+from .intent import PAPER_SIZE, STRICT_SCOPE
+from .scoring import Candidate, KNOWN_COLORS, _confirmed_match, category_terms, color_values
 
 LABELS = {**FIXED_FIELDS, "name": "名称", "kind": "类型", "description": "描述"}
 IDENTITY = {"category", "name", "material_name"}
@@ -89,7 +89,8 @@ class Check(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     index: int = Field(gt=0)
     group: int | None = None
-    decision: Literal["pass", "conflict", "unknown"]
+    decision: Literal["pass", "related", "conflict", "unknown"]
+    relation: Literal["component", "packaging", "accessory"] | None = None
     support: list[list[int]] = Field(default_factory=list, max_length=32)
     equivalent: list[int] = Field(default_factory=list, max_length=16)
     failed: int | None = None
@@ -107,10 +108,84 @@ class Verdict(BaseModel):
 @dataclass
 class Review:
     reasons: dict[int, str] = field(default_factory=dict)
-    counts: Counter = field(default_factory=Counter)
+    groups: dict[int, int] = field(default_factory=dict)
+    outcomes: dict[int, str] = field(default_factory=dict)
     status: VerificationStatus = "verified"
     disputed: list[int] = field(default_factory=list)
     intent_issue: bool = False
+
+    @property
+    def counts(self) -> Counter:
+        return Counter(self.outcomes.values())
+
+
+def expandable(group: SearchGroup) -> bool:
+    """只有完整命中的商品主体可以沿正式关系带出套装。"""
+    return (not group.exclude and all(r.target == "product" and r.field != "kind" for r in group.rules)
+            and any(r.field == "category" for r in group.must))
+
+
+def related_group(groups: list[SearchGroup], query: str) -> int | None:
+    """仅开放无附加要求的品类浏览，严格查询与复合属性不接受配套设计。"""
+    if len(groups) != 1 or STRICT_SCOPE.search(query):
+        return None
+    group = groups[0]
+    return group.id if expandable(group) and len(group.rules) == 1 else None
+
+
+_RELATIONS = {"component": "核心部件", "packaging": "专用包装", "accessory": "专用配件"}
+_INCIDENTAL = re.compile(r"不含|不带|不适用|不包括|不提供|仅供|除外|附赠|赠品|背景|图案|印花|说明书|说明卡|吊牌|保养卡|标签")
+
+
+def related_refs(rule: Requirement, rows: list[list]) -> list[int]:
+    """仅提供本件商品上能直接说明关联的证据行号，不能引用描述里的偶然提及。"""
+    return [i for i, (owner, key, value) in enumerate(rows, 1)
+            if not owner and key in ("category", "name") and rule.span.casefold() in value.casefold()
+            and not _INCIDENTAL.search(value) and not exact("category", rule.span, value)]
+
+
+def _related_proof(check: Check, group: SearchGroup, rows: list[list]) -> str | None:
+    """模型判断关系，后端要求商品自身的名称或品类能定位到原词。"""
+    rule = group.must[0]
+    if (check.failed is not None or check.ref is not None or check.missing
+            or check.equivalent not in ([], [rule.id])
+            or len(check.support) != 1 or len(check.support[0]) != 2):
+        return None
+    condition, ref = check.support[0]
+    if condition != rule.id or ref not in related_refs(rule, rows):
+        return None
+    _, key, value = rows[ref - 1]
+    if check.decision == "related" and check.relation:
+        return f"{_RELATIONS[check.relation]} · {LABELS[key]}「{value}」"
+    # 模型认可该品类但未确认等价。只接受以主体为词根的复合品类，降为相关，不能带出套装。
+    if (check.decision == "pass" and not check.relation and key == "category"
+            and any(label.startswith(rule.span.casefold()) for label in category_terms(value))):
+        return f"相关品类「{value}」"
+    return None
+
+
+def _category_identity(term: str, value: str, facts: dict[str, str], equivalent: bool) -> bool:
+    if exact("category", term, value):
+        return True
+    # 对每个品类分别核对角色。不能因标签顺序、其他别名或共有前缀否决整行。
+    subject = term.casefold()
+    terms = category_terms(value)
+    if facts.get("kind") == "套装" and subject + "套装" in terms:
+        return True
+    # 项目中的品类会省略修饰语与商品名的重字。只在独立名称也证实完整主体时合并。
+    name = facts.get("name", "").casefold()
+    if len(name) >= 2 and subject.endswith(name) and len(subject) >= len(name) + 2:
+        prefix = subject[:-len(name)]
+        if prefix[-1] == name[0] and prefix + name[1:] in terms:
+            return True
+    if not equivalent:
+        return False
+    for label in terms:
+        before, sep, after = label.partition(subject)
+        # 主体后面还有另一个品名时只能按关联证据核验，不可冒充单品带出上级。
+        if sep and (after or _INCIDENTAL.search(before) or re.search(r"适配|适用|用于|搭配|附带", before)):
+            return False
+    return True
 
 
 def _valid_source(rule: Requirement, key: str, facts: dict[str, str]) -> bool:
@@ -130,7 +205,7 @@ def _valid_source(rule: Requirement, key: str, facts: dict[str, str]) -> bool:
 
 def proof(check: Check, group: SearchGroup, rows: list[list]) -> str | None:
     """资料序号从 1 开始。一个成员的所有条件必须指向同一件可见商品。"""
-    if (check.decision != "pass" or check.group != group.id or any(len(pair) != 2 for pair in check.support)
+    if (check.decision != "pass" or check.relation or check.group != group.id or any(len(pair) != 2 for pair in check.support)
             or check.failed is not None or check.ref is not None or check.missing):
         return None
     refs = dict(check.support)
@@ -160,50 +235,60 @@ def proof(check: Check, group: SearchGroup, rows: list[list]) -> str | None:
                 return None
         if rule.field == "color" and key != "color" and rule.span.removesuffix("色") not in value:
             return None
-        if rule.field == "category" and not excluded and not exact("category", rule.span, value):
-            # 音响和音箱可以是同义词，配件和图案不能靠包含主体词通过。
-            if rule.id not in check.equivalent:
-                return None
-            if key == "category" and value.startswith(rule.span) and not value.endswith(rule.span):
-                return None
+        if rule.field == "category" and not excluded and not _category_identity(
+                rule.span, value, facts, rule.id in check.equivalent):
+            return None
         if rule.field == "kind" and not excluded and rule.span != value:
             return None
         prefix = f"成员{owner} " if owner else ""
         reasons.append(f"{prefix}{LABELS[key]}「{value}」")
     # 聚合品类与聚合属性无法证明是同一件商品。成员查询必须提供成员证据。
-    product_rules = [r.field for r in group.must if r.target == "product"]
+    product_rules = [r for r in group.must if r.target == "product" and r.field != "kind"]
+    subject = next((r.span for r in product_rules if r.field == "category"), "")
     root = {k: v for source, k, v in rows if not source}
-    if (root["kind"] == "套装" and "category" in product_rules and len(product_rules) > 1
-            and len(split_terms(root.get("category", ""))) > 1 and len(bindings) == 1):
+    if (root["kind"] == "套装" and subject and len(product_rules) > 1 and len(bindings) == 1
+            and not subject.endswith("套装") and not any(r.field == "kind" for r in group.must)
+            and (len(split_terms(root.get("category", ""))) > 1
+                 or subject.casefold() + "套装" in category_terms(root.get("category", "")))):
         return None
     return " · ".join(dict.fromkeys(reasons))
 
 
-def evaluate(raw: str, payload: list[dict], groups: list[SearchGroup], compact: bool) -> Review:
+def evaluate(raw: str, payload: list[dict], groups: list[SearchGroup], compact: bool,
+             batch: list[int] | None = None, allow_related: int | None = None) -> Review:
     verdict = Verdict.model_validate_json(raw)
     result = Review()
+    ids = batch if batch is not None else list(range(1, len(payload) + 1))
     if verdict.intent_issue:
         result.status, result.intent_issue = "uncertain", True
-        result.counts["unreviewed"] = len(payload)
+        result.outcomes = dict.fromkeys(ids, "unreviewed")
         return result
     checks = {c.index: c for c in verdict.checks}
     if (len(checks) != len(verdict.checks) or len(set(verdict.order)) != len(verdict.order)
             or any(i > len(payload) for i in checks)
-            or set(verdict.order) != {i for i, c in checks.items() if c.decision == "pass"}):
+            or set(verdict.order) != {i for i, c in checks.items() if c.decision in ("pass", "related")}):
         raise ValueError("候选序号或通过名单无效")
     by_id = {group.id: group for group in groups}
+    result.outcomes = {pid: checks[i].decision if i in checks else "not_selected" if compact else "unreviewed"
+                       for i, pid in enumerate(ids, 1)}
     for index in verdict.order:
+        pid = ids[index-1]
         check = checks[index]
         group = by_id.get(check.group)
-        if group and (reason := proof(check, group, list(payload[index-1]["evidence"].values()))):
-            result.reasons[index] = reason
+        rows = list(payload[index-1]["evidence"].values())
+        reason = None
+        if group and check.decision == "pass":
+            reason = proof(check, group, rows)
+        if not reason and group and group.id == allow_related and related_group(groups, "") == group.id:
+            reason = _related_proof(check, group, rows)
+            if reason:
+                result.outcomes[pid] = "related"
+        if reason:
+            result.reasons[pid] = reason
+            result.groups[pid] = group.id
         else:
-            result.disputed.append(index)
-    result.counts.update(c.decision for c in checks.values() if c.decision != "pass")
-    result.counts["pass"] = len(result.reasons)
-    result.counts["unreviewed"] = len(result.disputed)
-    missing = len(payload) - len(checks)
-    result.counts["not_selected" if compact else "unreviewed"] += missing
+            result.disputed.append(pid)
+            result.outcomes[pid] = "unreviewed"
     if result.counts["unreviewed"]:
         result.status = "partial"
     elif result.counts["unknown"] and not result.reasons:
@@ -214,29 +299,35 @@ def evaluate(raw: str, payload: list[dict], groups: list[SearchGroup], compact: 
 def direct_check(index: int, rows: list[list], groups: list[SearchGroup],
                  synonyms: dict[str, list[str]] | None = None) -> Check:
     """本地只认逐项明确的原词。仅开发假模型可注入固定的模拟同义词。"""
-    facts = {k: v for source, k, v in rows if not source}
+    owners = {owner for owner, _, _ in rows if owner}
     for group in groups:
-        support = []
-        for rule in group.must + group.exclude + group.prefer:
-            if rule.target != "product":
-                break
-            terms = [rule.span, *(synonyms or {}).get(rule.span, [])]
-            key = rule.field
-            ref = next((i for i, (source, k, v) in enumerate(rows, 1)
-                        if not source and (k == key or (key == "text" and k in IDENTITY))
-                        and any(exact(k, term, v) for term in terms)), None)
-            if rule in group.exclude:
-                if ref or key not in ("kind", "color", "size", "category", "material") or key not in facts:
+        targets = {r.target for r in group.rules if r.target != "product"}
+        if len(targets) > 1:
+            # 多成员组合需要模型完成独立绑定。
+            continue
+        for member in sorted(owners) if targets else [0]:
+            support = []
+            for rule in group.must + group.exclude + group.prefer:
+                owner = member if rule.target != "product" else 0
+                facts = {k: v for source, k, v in rows if source == owner}
+                terms = [rule.span, *(synonyms or {}).get(rule.span, [])]
+                key = rule.field
+                ref = next((i for i, (source, k, v) in enumerate(rows, 1)
+                            if source == owner and (k == key or (key == "text" and k in IDENTITY))
+                            and any(_category_identity(term, v, facts, False) if k == key == "category"
+                                    else exact(k, term, v) for term in terms)), None)
+                if rule in group.exclude:
+                    if ref or key not in ("kind", "color", "size", "category", "material") or key not in facts:
+                        break
+                    if key in ("color", "size") and not conflict(rule, facts, False):
+                        break
+                    ref = next(i for i, (source, k, _) in enumerate(rows, 1) if source == owner and k == key)
+                if ref:
+                    support.append([rule.id, ref])
+                elif rule not in group.prefer:
                     break
-                if key in ("color", "size") and not conflict(rule, facts, False):
-                    break
-                ref = next(i for i, (owner, k, _) in enumerate(rows, 1) if not owner and k == key)
-            if ref:
-                support.append([rule.id, ref])
-            elif rule not in group.prefer:
-                break
-        else:
-            check = Check(index=index, group=group.id, decision="pass", support=support)
-            if proof(check, group, rows):
-                return check
+            else:
+                check = Check(index=index, group=group.id, decision="pass", support=support)
+                if proof(check, group, rows):
+                    return check
     return Check(index=index, decision="unknown")

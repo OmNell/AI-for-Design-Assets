@@ -56,7 +56,7 @@ function emptyTitle(result: SearchResult) {
   if (result.mode === 'semantic') {
     switch (result.verification_status) {
       case 'local': return '本次未能在本地确认符合全部要求的商品。'
-      case 'partial': return '核验尚未完成，已核验的商品中暂无匹配。'
+      case 'partial': return result.degraded ? '核验尚未完成，已核验的商品中暂无匹配。' : '暂时未能确认有符合要求的商品。'
       case 'uncertain': return '现有资料不足以确认商品是否符合要求。'
       case 'no_candidates': return '当前范围内没有找到可供核验的商品。'
       case 'verified': return '已核验的商品中没有符合当前条件的结果。'
