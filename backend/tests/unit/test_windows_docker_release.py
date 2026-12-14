@@ -49,12 +49,38 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert prefix + "clean" in guide and f"Workbench {VERSION} is healthy" in guide
 
 
+def test_help_is_a_shared_read_only_volume_on_install_and_upgrade():
+    compose = yaml.safe_load((DEPLOY / "compose.yaml").read_text(encoding="utf-8"))
+    install = (DEPLOY / "Install.ps1").read_text(encoding="utf-8-sig")
+    upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
+    volume = "nas-design-workbench-help"
+    for script in (install, upgrade):
+        assert f"$helpVolume = '{volume}'" in script
+        assert "io.nas-workbench.purpose=help" in script
+        assert "Assert-HelpVolume -Create" in script
+        assert "Assert-HelpMount $web" in script
+        assert "volume rm" not in script
+    assert upgrade.index("Assert-HelpVolume -Create") < upgrade.index("Invoke-Docker stop --timeout 45 $web.Id", upgrade.index("$next ="))
+    override = upgrade.split('@"\n', 1)[1].split('\n"@', 1)[0]
+    model = yaml.safe_load(override.replace("$helpVolume", volume))
+    for definition in (compose, model):
+        assert definition["volumes"]["help"] == {"name": volume, "external": True}
+        web = definition["services"]["web"]
+        assert web["environment"]["NASWB_HELP_DIR"] == "/workbench-help"
+        assert "help:/workbench-help:ro" in web["volumes"]
+    assert "state:/state" in compose["services"]["web"]["volumes"]
+    for guide in ("升级说明.txt", "INSTALL.md"):
+        text = (DEPLOY / guide).read_text(encoding="utf-8")
+        assert volume in text and "Install-Help.ps1 -Target Docker" in text
+
+
 @pytest.mark.parametrize(("patch", "schema"), [
     (22, "0030_usage_dashboard"),
     (23, "0030_usage_dashboard"),
     (24, "0031_usage_upload_details"),
     (25, "0031_usage_upload_details"),
     (26, "0031_usage_upload_details"),
+    (27, "0032_search_fields"),
 ])
 def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
@@ -113,15 +139,16 @@ def test_stage_preserves_original_and_checks_copied_schema(tmp_path, schema):
     assert STAGE["entries"](old) == before
 
 
-def test_v126_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_path):
-    """覆盖真实 0031 表结构、旧版清单、迁移后综合索引及数据卷只读约束。"""
+@pytest.mark.parametrize("schema", ["0031_usage_upload_details", "0032_search_fields"])
+def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_path, schema):
+    """迁移 v1.1.26 或复用 v1.1.27 数据时，保留原卷、档案、向量与索引。"""
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import func, select
 
     from app.db.database import BACKEND_DIR, Database
     from app.db.models import (AiCall, CatalogFile, FieldIndex, FieldVector, Job, Product,
-                               ProductEmbedding, ProductTag, Project, SearchRevision, utcnow)
+                               ProductEmbedding, ProductFieldEmbedding, ProductTag, Project, SearchRevision, utcnow)
     from app.services.backup.format import inventory
 
     old, new = tmp_path / "original", tmp_path / "upgrade"
@@ -135,7 +162,9 @@ def test_v126_volume_migrates_without_rewriting_assets_or_triggering_embedding(t
     try:
         with source.engine.begin() as conn:
             config.attributes["connection"] = conn
-            command.upgrade(config, "0031_usage_upload_details")
+            command.upgrade(config, schema)
+        has_fields = schema == "0032_search_fields"
+        revision = 0
         with source.session() as session:
             session.add(Project(id=1, project_code="P1", company_name="历史企业", won=True,
                                 project_name="历史项目", folder_name="P1_历史企业_历史项目"))
@@ -150,12 +179,22 @@ def test_v126_volume_migrates_without_rewriting_assets_or_triggering_embedding(t
                                    confirmation_status="confirmed_value"))
             session.add(ProductEmbedding(product_id=3, model_id="m", model_version="v", index_generation=1,
                                          text_hash="a" * 64, dimension=1, embedding=b"1234", state="ready"))
+            if has_fields:
+                session.add(FieldIndex(id=4, model_id="m", model_version="v", model_generation=1, dimension=1,
+                                       status="formal", requests_per_second=1))
+                session.add(FieldVector(id=5, model_id="m", model_version="v", dimension=1, text_hash="b" * 64,
+                                        state="ready", embedding=b"5678"))
+                session.flush()
+                session.add(ProductFieldEmbedding(generation=4, product_id=3, field_key="color", vector_id=5,
+                                                  source_hash="c" * 64, text_hash="b" * 64))
+                session.flush()
+                revision = session.get(SearchRevision, 1).revision
     finally:
         source.close()
     original = inventory(old / "data/app.db")
-    assert "field_vectors" not in original
+    assert ("field_vectors" in original) == has_fields
     before = STAGE["entries"](old)
-    STAGE["stage"](old, new, "0031_usage_upload_details")
+    STAGE["stage"](old, new, schema)
     target = Database(new / "data")
     try:
         target.migrate()
@@ -165,16 +204,18 @@ def test_v126_volume_migrates_without_rewriting_assets_or_triggering_embedding(t
             assert not db.execute("PRAGMA foreign_key_check").fetchall()
         upgraded = inventory(new / "data/app.db")
         assert all(upgraded[name] == data for name, data in original.items())
-        assert upgraded["field_vectors"]["count"] == 0
+        assert upgraded["field_vectors"]["count"] == int(has_fields)
         with target.session() as session:
-            for model in (AiCall, Job, FieldIndex, FieldVector):
+            for model in (AiCall, Job):
                 assert session.scalar(select(func.count()).select_from(model)) == 0
-            assert session.get(SearchRevision, 1).revision == 0
+            for model in (FieldIndex, FieldVector, ProductFieldEmbedding):
+                assert session.scalar(select(func.count()).select_from(model)) == int(has_fields)
+            assert session.get(SearchRevision, 1).revision == revision
             tag = session.scalar(select(ProductTag))
             assert tag.value == "蓝色"
             tag.value = "深蓝色"
         with target.session() as session:
-            assert session.get(SearchRevision, 1).revision > 0
+            assert session.get(SearchRevision, 1).revision > revision
         assert STAGE["entries"](old) == before
     finally:
         target.close()

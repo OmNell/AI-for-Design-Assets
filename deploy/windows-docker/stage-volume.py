@@ -14,6 +14,7 @@ SCHEMAS = {
     "0029_product_remix",
     "0030_usage_dashboard",
     "0031_usage_upload_details",
+    "0032_search_fields",  # v1.1.27 与 v1.1.28 使用相同的表结构。
 }
 
 
@@ -34,7 +35,7 @@ def entries(root: Path) -> dict:
 
 
 def stage(old: Path, new: Path, expected: str) -> None:
-    if expected not in SCHEMAS or expected == TARGET_SCHEMA:
+    if expected not in SCHEMAS:
         sys.exit("Unexpected source schema.")
     required = ("configuration/config.yaml", "data/app.db", "data/secret.key", ".workbench-migration-v117")
     for name in required:

@@ -8,6 +8,6 @@ export default defineConfig({
     outDir: fileURLToPath(new URL('../backend/app/static', import.meta.url)),
     emptyOutDir: true,
   },
-  server: { proxy: { '/api': 'http://127.0.0.1:8080' } },
+  server: { proxy: { '/api': 'http://127.0.0.1:8080', '/help': 'http://127.0.0.1:8080' } },
   test: { environment: 'node', include: ['src/**/*.test.{ts,tsx}'] },
 })

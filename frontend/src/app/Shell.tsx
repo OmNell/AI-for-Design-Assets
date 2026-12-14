@@ -10,6 +10,7 @@ import { FeatureAvailability, UnderConstruction, useFeatureVisibility } from '..
 import { useRemixAvailable } from '../components/remix/RemixEntry'
 import { roleLabels } from '../api/types'
 import { Button, ErrorState, Icon, Input, type IconName } from '../components/ui'
+import { HelpMenu } from '../components/HelpMenu'
 import { useAuthStore } from '../stores/auth'
 import { canAccess, isVisible, navigation } from './navigation'
 
@@ -76,6 +77,7 @@ function Workspace() {
           <p className="max-w-40 truncate font-medium" title={name}>{name}</p>
           <p className="max-w-40 truncate text-xs text-slate-500">{user.roles.map(role => roleLabels[role]).join(' / ')}</p>
         </div>
+        <HelpMenu key={location.pathname} path={location.pathname} />
         <Button className="app-logout" primary={false} aria-label="退出" loading={exiting} onClick={() => void exit()}><Icon name="logout" /><span>退出</span></Button>
       </div>
     </header>

@@ -5,16 +5,37 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $project = 'nas-design-workbench'
 $originalVolume = 'nas-design-workbench-state'
-$tag = 'nas-design-workbench:1.1.27'
+$tag = 'nas-design-workbench:1.1.28'
 $previousTag = 'nas-design-workbench:1.1.18'
 $legacy = 'nas-design-workbench:1.1.17'
 $hotfix = 'nas-design-workbench:1.1.17-reviewfix-20261207'
 $distribution = 'io.nas-workbench.distribution'
 $owner = 'windows-docker-v1'
+$helpVolume = 'nas-design-workbench-help'
 
 function Invoke-Docker {
     & docker.exe @args
     if ($LASTEXITCODE -ne 0) { throw "Docker command failed (exit $LASTEXITCODE)." }
+}
+
+function Assert-HelpVolume([switch]$Create) {
+    if ($Create -and @(Invoke-Docker volume ls --format '{{.Name}}') -notcontains $helpVolume) {
+        $null = Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.purpose=help' $helpVolume
+    }
+    $info = @(Invoke-Docker volume inspect $helpVolume | Out-String | ConvertFrom-Json)[0]
+    $customOptions = $info.PSObject.Properties['Options'] -and $null -ne $info.Options -and @($info.Options.PSObject.Properties).Count
+    if ($info.Driver -ne 'local' -or $customOptions -or $info.Labels.'io.nas-workbench.distribution' -ne $owner -or
+        $info.Labels.'io.nas-workbench.purpose' -ne 'help') {
+        throw 'Expected a local workbench help volume. Check its origin before continuing.'
+    }
+}
+
+function Assert-HelpMount($Web) {
+    $helpMounts = @($Web.Mounts | Where-Object { $_.Destination -eq '/workbench-help' })
+    if ($helpMounts.Count -ne 1 -or $helpMounts[0].Type -ne 'volume' -or $helpMounts[0].Name -ne $helpVolume -or
+        $helpMounts[0].RW -ne $false -or $Web.Config.Env -notcontains 'NASWB_HELP_DIR=/workbench-help') {
+        throw 'Expected the workbench help volume to be mounted read-only at /workbench-help.'
+    }
 }
 
 function Get-Web {
@@ -52,8 +73,9 @@ function Get-SourceRevision([string]$ImageName, [string]$VolumeName) {
     if ($ImageName -eq 'nas-design-workbench:1.1.24' -and $VolumeName -match '^nas-design-workbench-state-v124-(?:clean|[0-9a-f]{32})$') { return '0031_usage_upload_details' }
     if ($ImageName -eq 'nas-design-workbench:1.1.25' -and $VolumeName -match '^nas-design-workbench-state-v125-(?:clean|[0-9a-f]{32})$') { return '0031_usage_upload_details' }
     if ($ImageName -eq 'nas-design-workbench:1.1.26' -and $VolumeName -match '^nas-design-workbench-state-v126-(?:clean|[0-9a-f]{32})$') { return '0031_usage_upload_details' }
+    if ($ImageName -eq 'nas-design-workbench:1.1.27' -and $VolumeName -match '^nas-design-workbench-state-v127-(?:clean|[0-9a-f]{32})$') { return '0032_search_fields' }
     if ($ImageName -eq $previousTag -and $VolumeName -match '^nas-design-workbench-state-v118-[0-9a-f]{32}$') { return '0028_action_receipts' }
-    throw 'Expected an existing v1.1.26, v1.1.25, v1.1.24, v1.1.23, v1.1.22, v1.1.21, v1.1.20, v1.1.19, v1.1.18, v1.1.17 or v1.1.17 review hotfix installation.'
+    throw 'Expected an existing v1.1.27, v1.1.26, v1.1.25, v1.1.24, v1.1.23, v1.1.22, v1.1.21, v1.1.20, v1.1.19, v1.1.18, v1.1.17 or v1.1.17 review hotfix installation.'
 }
 
 function Get-ComposeArgs([string]$Folder,[string[]]$ComposeFiles) {
@@ -88,6 +110,7 @@ function Wait-Healthy([string]$Volume, [string]$ImageName = $tag) {
         if ($web.State.Health.Status -eq 'healthy') {
             if ((Get-StateVolume $web) -ne $Volume -or $web.Config.Image -ne $ImageName) { throw 'Unexpected volume or image after upgrade.' }
             if ($ImageName -ne $tag) { return }
+            Assert-HelpMount $web
             $check = Get-PythonCommand "import sqlite3; db=sqlite3.connect('file:/state/data/app.db?mode=ro',uri=True); assert db.execute('select version_num from alembic_version').fetchone()==('0032_search_fields',); assert db.execute('select revision from search_revision where id=1').fetchone()[0]>=0; [db.execute('select 1 from '+t+' limit 1') for t in ('field_indexes','field_vectors','product_field_embeddings')]; assert not db.execute('pragma foreign_key_check').fetchone(); print('Updated schema verified.')"
             Invoke-Docker exec $web.Id python -c $check | Out-Host
             return
@@ -116,7 +139,7 @@ try {
     if ($Action -in @('Start','Stop')) {
         if ($web.Config.Image -ne $tag) { throw 'The upgraded container is not installed.' }
         if ($Action -eq 'Stop') { Invoke-Docker stop --timeout 45 $web.Id | Out-Host }
-        else { Invoke-Docker start $web.Id | Out-Host; Wait-Healthy $volume }
+        else { Assert-HelpVolume; Assert-HelpMount $web; Invoke-Docker start $web.Id | Out-Host; Wait-Healthy $volume }
         return
     }
     $folder = $web.Config.Labels.'com.docker.compose.project.working_dir'
@@ -124,9 +147,9 @@ try {
     $files = @(Get-ComposeFiles $web)
     if ($Action -eq 'Rollback') {
         if ($web.Config.Image -ne $tag -or $files.Count -lt 2 -or
-            $volume -notmatch '^nas-design-workbench-state-v127-[0-9a-f]{32}$' -or
+            $volume -notmatch '^nas-design-workbench-state-v128-[0-9a-f]{32}$' -or
             [IO.Path]::GetFileName($files[-1]) -ne "compose-$volume.yml") {
-            throw 'This container does not have a v1.1.27 rollback configuration.'
+            throw 'This container does not have a v1.1.28 rollback configuration.'
         }
         $previous = @(Get-ComposeArgs $folder $files[0..($files.Count - 2)])
         $model = Invoke-Docker @previous config --format json | Out-String | ConvertFrom-Json
@@ -158,14 +181,38 @@ try {
     Test-Package
     Invoke-Docker image load --input (Join-Path $PSScriptRoot 'workbench-image.tar.gz') | Out-Host
     if ((Invoke-Docker image inspect --format '{{.Os}}/{{.Architecture}}' $tag) -ne 'linux/amd64') { throw 'Image verification failed.' }
-    $next = "nas-design-workbench-state-v127-$([Guid]::NewGuid().ToString('N'))"
+    $next = "nas-design-workbench-state-v128-$([Guid]::NewGuid().ToString('N'))"
     $override = Join-Path $PSScriptRoot ("compose-" + $next + ".yml")
-    $health = "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert r['mode']=='prod' and r['version'].lstrip('v')=='1.1.27' and r['database_available']"
+    $health = "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert r['mode']=='prod' and r['version'].lstrip('v')=='1.1.28' and r['database_available']"
     $healthYaml = ConvertTo-Json -Compress -InputObject @('CMD','python','-c',$health)
-    @("services:","  web:","    image: $tag","    healthcheck:","      test: $healthYaml","volumes:","  state:","    name: $next","    external: true") | Set-Content -LiteralPath $override -Encoding Ascii
+    @"
+services:
+  web:
+    image: $tag
+    environment:
+      NASWB_HELP_DIR: /workbench-help
+    volumes:
+      - help:/workbench-help:ro
+    healthcheck:
+      test: $healthYaml
+volumes:
+  help:
+    name: $helpVolume
+    external: true
+  state:
+    name: $next
+    external: true
+"@ | Set-Content -LiteralPath $override -Encoding Ascii
     $updated = $base + @('-f',$override)
     $model = Invoke-Docker @updated config --format json | Out-String | ConvertFrom-Json
     if ($model.services.web.image -ne $tag -or $model.volumes.state.name -ne $next -or !$model.volumes.state.external) { throw 'Merged compose configuration is invalid.' }
+    $mounts = @($model.services.web.volumes | Where-Object { $_.target -eq '/workbench-help' })
+    if ($model.volumes.help.name -ne $helpVolume -or !$model.volumes.help.external -or
+        $mounts.Count -ne 1 -or $mounts[0].type -ne 'volume' -or $mounts[0].source -ne 'help' -or !$mounts[0].read_only -or
+        $model.services.web.environment.NASWB_HELP_DIR -ne '/workbench-help') {
+        throw 'Merged compose configuration does not reference the read-only help volume.'
+    }
+    Assert-HelpVolume -Create
     $null = Invoke-Docker volume create --label "$distribution=$owner" $next
     $wasRunning = $web.State.Running
     $recreating = $false

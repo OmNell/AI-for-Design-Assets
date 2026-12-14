@@ -1,4 +1,5 @@
 import { Button, Icon, Panel } from '../components/ui'
+import { HelpMenu } from '../components/HelpMenu'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { Navigate, useLocation } from 'react-router'
@@ -25,7 +26,7 @@ export function LoginPage() {
   return <main className="grid min-h-dvh place-items-center bg-slate-50 p-6">
     <div className="w-full max-w-sm">
       <div className="mb-6 flex items-center gap-3"><span className="brand-mark"><Icon name="brand" className="size-5" /></span>
-        <span className="font-semibold">设计资产工作台</span></div>
+        <span className="mr-auto font-semibold">设计资产工作台</span><HelpMenu /></div>
       <Panel><h1 className="text-2xl font-semibold tracking-tight">登录工作台</h1><p className="mt-2 text-slate-500">使用你的 NAS 账号与密码登录。</p>
         {window.location.protocol === 'http:' &&
           <p className="mt-4 rounded-lg bg-amber-100/80 p-3 text-sm text-amber-900">当前使用内网 HTTP。NAS 账号密码和登录 Cookie 会在局域网中以明文传输，请仅在公司授权网络使用。</p>}

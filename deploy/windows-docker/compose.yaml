@@ -1,7 +1,7 @@
 name: nas-design-workbench
 services:
   web:
-    image: nas-design-workbench:1.1.27
+    image: nas-design-workbench:1.1.28
     platform: linux/amd64
     pull_policy: never
     restart: unless-stopped
@@ -9,17 +9,22 @@ services:
       - "8080:8080"
     environment:
       NASWB_CONFIG: /state/configuration/config.yaml
+      NASWB_HELP_DIR: /workbench-help
     labels:
       io.nas-workbench.distribution: windows-docker-v1
     volumes:
       - state:/state
+      - help:/workbench-help:ro
     healthcheck:
-      test: ["CMD", "python", "-c", "import json,urllib.request; h=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert h['mode']=='prod' and h['version'].lstrip('v')=='1.1.27' and h['database_available']"]
+      test: ["CMD", "python", "-c", "import json,urllib.request; h=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert h['mode']=='prod' and h['version'].lstrip('v')=='1.1.28' and h['database_available']"]
       interval: 10s
       timeout: 5s
       start_period: 30s
       retries: 6
 volumes:
+  help:
+    name: nas-design-workbench-help
+    external: true
   state:
-    name: nas-design-workbench-state-v127-clean
+    name: nas-design-workbench-state-v128-clean
     external: true

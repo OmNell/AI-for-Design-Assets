@@ -3,10 +3,11 @@
 param([string]$ConfigPath = (Join-Path $PSScriptRoot 'config.yaml'))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$tag = 'nas-design-workbench:1.1.27'
+$tag = 'nas-design-workbench:1.1.28'
 $project = 'nas-design-workbench'
-$volume = 'nas-design-workbench-state-v127-clean'
+$volume = 'nas-design-workbench-state-v128-clean'
 $owner = 'windows-docker-v1'
+$helpVolume = 'nas-design-workbench-help'
 $composePath = Join-Path $PSScriptRoot 'compose.yaml'
 $compose = @('compose', '--project-name', $project, '--project-directory', $PSScriptRoot, '-f', $composePath)
 
@@ -15,9 +16,29 @@ function Invoke-Docker {
     if ($LASTEXITCODE -ne 0) { throw "Docker command failed (exit $LASTEXITCODE)." }
 }
 
+function Assert-HelpVolume([switch]$Create) {
+    if ($Create -and @(Invoke-Docker volume ls --format '{{.Name}}') -notcontains $helpVolume) {
+        $null = Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.purpose=help' $helpVolume
+    }
+    $info = @(Invoke-Docker volume inspect $helpVolume | Out-String | ConvertFrom-Json)[0]
+    $customOptions = $info.PSObject.Properties['Options'] -and $null -ne $info.Options -and @($info.Options.PSObject.Properties).Count
+    if ($info.Driver -ne 'local' -or $customOptions -or $info.Labels.'io.nas-workbench.distribution' -ne $owner -or
+        $info.Labels.'io.nas-workbench.purpose' -ne 'help') {
+        throw 'Expected a local workbench help volume. Check its origin before continuing.'
+    }
+}
+
+function Assert-HelpMount($Web) {
+    $helpMounts = @($Web.Mounts | Where-Object { $_.Destination -eq '/workbench-help' })
+    if ($helpMounts.Count -ne 1 -or $helpMounts[0].Type -ne 'volume' -or $helpMounts[0].Name -ne $helpVolume -or
+        $helpMounts[0].RW -ne $false -or $Web.Config.Env -notcontains 'NASWB_HELP_DIR=/workbench-help') {
+        throw 'Expected the workbench help volume to be mounted read-only at /workbench-help.'
+    }
+}
+
 function Assert-VolumeOwner {
     $info = @(Invoke-Docker volume inspect $volume | Out-String | ConvertFrom-Json)[0]
-    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.27') {
+    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.28') {
         throw 'The target volume belongs to another installation.'
     }
 }
@@ -55,6 +76,8 @@ try {
             throw 'An existing workbench installation was found. Use its original installation or Upgrade.ps1.'
         }
         Assert-VolumeOwner
+        Assert-HelpVolume
+        Assert-HelpMount $web
         if (!$web.State.Running) { Invoke-Docker start $web.Id | Out-Host }
     } else {
         $inputFile = (Get-Item -LiteralPath $ConfigPath).FullName
@@ -68,8 +91,9 @@ try {
         }
         Invoke-Docker image load --input (Join-Path $PSScriptRoot 'workbench-image.tar.gz') | Out-Host
         if ((Invoke-Docker image inspect --format '{{.Os}}/{{.Architecture}}' $tag) -ne 'linux/amd64') { throw 'Unexpected image architecture.' }
+        Assert-HelpVolume -Create
         if ($volumes -notcontains $volume) {
-            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.27' $volume | Out-Host
+            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.28' $volume | Out-Host
             Assert-VolumeOwner
         }
         $init = Join-Path $PSScriptRoot 'init-volume.py'
@@ -79,7 +103,12 @@ try {
     $id = Invoke-Docker @compose ps -aq web
     for ($n = 0; $n -lt 75; $n++) {
         $health = Invoke-Docker inspect --format '{{.State.Health.Status}}' $id
-        if ($health -eq 'healthy') { Write-Host "Workbench 1.1.27 is healthy. State volume: $volume"; return }
+        if ($health -eq 'healthy') {
+            $web = @(Invoke-Docker inspect $id | Out-String | ConvertFrom-Json)[0]
+            Assert-HelpMount $web
+            Write-Host "Workbench 1.1.28 is healthy. State volume: $volume. Help volume: $helpVolume"
+            return
+        }
         if ($health -eq 'unhealthy') { break }
         Start-Sleep -Seconds 2
     }

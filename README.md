@@ -1,11 +1,12 @@
 # 设计资产工作台
 
-**v1.1.27 · AI Search V2.1 · 2026-12-14**　[全部文档](docs/README.md) · [版本日志](docs/CHANGELOG.md) · [GitHub 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.27)
+**v1.1.28 · 独立帮助中心 · AI Search V2.1 · 2026-12-14**　[全部文档](docs/README.md) · [版本日志](docs/CHANGELOG.md) · [GitHub 历史发布](https://github.com/OmNell/AI-for-Design-Assets/releases)
 
-公司内网的设计资产管理系统。业务人员从浏览器上传项目，核对商品、套装和 AI 标签，经两级审核后发布到 NAS。工作台提供资产浏览、自然语言检索、下载、二创、项目变更、使用统计和维护恢复。当前业务基线为 `5bfcb2d`，数据库迁移头为 `0032_search_fields`。
+公司内网的设计资产管理系统。业务人员从浏览器上传项目，核对商品、套装和 AI 标签，经两级审核后发布到 NAS。工作台提供资产浏览、自然语言检索、下载、二创、项目变更、使用统计和维护恢复。数据库迁移头为 `0032_search_fields`。
 
 | 你现在要做什么 | 从哪里开始 |
 |---|---|
+| 学习和查阅操作手册 | 登录页或工作台顶栏「帮助」→「操作手册」或「视频教学」。见[帮助资料部署](deploy/README.md#帮助资料一次安装) |
 | 整理文件和发起入库 | [文件夹示例与命名](docs/01-命名规范.md) · [上传、审核、补充和作废](docs/02-入库流程.md) |
 | 操作业务页面 | [导航与角色](docs/V1.1-前端改造.md) · [智能检索](docs/04-检索方案.md) · [库内产品二创](docs/库内产品二创-试用与验收.md) |
 | 安装、升级或恢复 | [Windows 和 Docker 手册](deploy/README.md) · [字段索引升级](docs/AI检索-字段索引升级.md) · [开关与影响](docs/WP01-WP14功能开关设计.md) |
@@ -14,12 +15,14 @@
 
 ## 选择部署方式
 
-| 环境 | 下载 | 使用说明 |
+| 环境 | 安装文件 | 使用说明 |
 |---|---|---|
-| Windows x64 上的 Docker Desktop，Linux 容器 | [离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip.sha256) | 含 linux/amd64 镜像。[首次安装](deploy/windows-docker/INSTALL.md)用 `Install.ps1`。已有 v1.1.17 至 v1.1.26 实例按[升级说明](deploy/windows-docker/升级说明.txt)用 `Upgrade.ps1 -Action Apply`。 |
-| Windows 原生服务 | [服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip.sha256) | 需要 Python 3.12、NSSM 和依赖源。按[部署手册](deploy/README.md)选择原生安装或原生升级。 |
+| Windows x64 上的 Docker Desktop，Linux 容器 | `nas-design-workbench-v1.1.28-windows-docker-update.zip` | 含 linux/amd64 镜像。[首次安装](deploy/windows-docker/INSTALL.md)用 `Install.ps1`。已有 v1.1.17 至 v1.1.27 实例按[升级说明](deploy/windows-docker/升级说明.txt)用 `Upgrade.ps1 -Action Apply`。 |
+| Windows 原生服务 | `nas-workbench-v1.1.28-windows.zip` | 需要 Python 3.12、NSSM 和依赖源。按[部署手册](deploy/README.md)选择原生安装或原生升级。 |
 
-按现有部署方式选一个包，核对 SHA-256，停写并备份数据库、配置、密钥及原安装目录。Docker 在数据卷副本上迁移，保留原卷和镜像。回退前先处理新版新增数据。原生服务回退也需要与旧程序匹配的数据库和密钥。不要让两个实例同时向同一套 NAS 业务区写入。
+**独立帮助资料包**　应用安装或升级后，首次启用帮助时解压 `nas-workbench-help-v1.1.27.zip` 并按[一次性安装说明](deploy/README.md#帮助资料一次安装)执行。资料版本独立。后续升级只换应用包，沿用现有帮助资料。
+
+按现有部署方式选一个应用包，核对 SHA-256，停写并备份数据库、配置、密钥及原安装目录。Docker 在数据卷副本上迁移，保留原卷和镜像。回退前先处理新版新增数据。原生服务回退也需要与旧程序匹配的数据库和密钥。不要让两个实例同时向同一套 NAS 业务区写入。
 
 **升级索引**　原有综合向量继续使用。新库表随服务启动迁移，升级不会自动付费补建全库字段向量。需要独立字段语义时，由管理员在「AI 设置 → 向量索引 → 独立字段向量」核对估算、构建、校验并启用。历史商品无需重新上传或识图。
 
@@ -115,7 +118,7 @@ python -m pytest -q
 npm --prefix frontend run check
 ```
 
-本版发布验证为后端及部署探针 914 项通过，15 项专用测试按默认条件排除，前端 298 项通过。两套包的应用层在隔离环境完成健康检查、迁移和搜索页面加载。Windows 主机与 Docker Desktop 实机安装、回退及现场 ACL 另行验收，记录见[验收清单](docs/V1-验收报告.md)。
+本版后端与部署探针回归 923 项通过，另补测 2 项独立资料包校验，15 项现场测试按默认条件排除，前端 301 项通过。已在浏览器核实帮助入口、视频播放与 PDF 阅读和下载。Windows 主机与 Docker Desktop 实机安装、回退及现场 ACL 另行验收，记录见[验收清单](docs/V1-验收报告.md)。
 
 ### 检索验收
 
@@ -152,11 +155,13 @@ python scripts/run_exam.py --url http://127.0.0.1:8081 --user 验收账号 --exa
 
 ## Windows 发布与上线验收
 
-使用干净的同一提交运行 [build_release.py](scripts/build_release.py)，再运行 [build_windows_docker.py](scripts/build_windows_docker.py)。以下示例复现 v1.1.27 的构建步骤，要求本地有 `v1.1.26` 标签及上一版经过核验的 Docker 包。输出文件已存在时使用独立输出目录，勿覆盖正式介质。
+使用干净的同一提交运行 [build_release.py](scripts/build_release.py)，再运行 [build_windows_docker.py](scripts/build_windows_docker.py)。以下示例复现 v1.1.28 的构建步骤，要求本地有 `v1.1.27` 标签及上一版经过核验的 Docker 包。输出文件已存在时使用独立输出目录，勿覆盖正式介质。
 
 ```sh
-python scripts/build_release.py --version v1.1.27
-python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.26-windows-docker-update.zip --base-sha 19464c32f229fc64194f90f84acf51e8fed576f68d649b8d0b84a089054d8404 --windows dist/nas-workbench-v1.1.27-windows.zip
+python scripts/build_release.py --version v1.1.28
+python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.27-windows-docker-update.zip --base-sha 27877ef72658392b4648f7f0072881d21fcdb606cb12e7e1bd907a1a1879e865 --windows dist/nas-workbench-v1.1.28-windows.zip
 ```
 
 发布时同步前后端、锁文件、脚本、镜像和目标卷名，检查数据库来源版本及回滚路径。Windows ZIP 清单、Docker 镜像标签和 Git 标签须指向同一源码。逐一核对发布附件的大小和 SHA-256，保留[验收与待办记录](docs/PROGRESS.md)。
+
+**教学资料单独维护**　应用构建无需 `output`。仅当要重新制备教学资料时，才在有原版课堂、完整 PDF 和岗位分册 ZIP 的电脑运行 `python scripts/build_help.py --source output --out dist`。保留独立包及 SHA-256，避免把网页、视频和手册加入应用静态目录或 Docker 镜像。

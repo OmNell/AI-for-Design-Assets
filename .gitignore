@@ -12,3 +12,4 @@ backend/app/static/
 *.egg-info/
 .coverage
 dist/
+/output/

@@ -1,8 +1,8 @@
 # NAS 设计资产工作台 · Windows 内网部署和运维
 
-当前源码、Windows 原生服务包和 Windows Docker 离线部署包为 V1.1.27。请选择与现有部署方式相同的包。升级前先暂停写入并备份数据、配置和密钥。[版本变更日志](../docs/CHANGELOG.md#v1127--2026-12-14)
+当前源码、Windows 原生服务包和 Windows Docker 离线部署包为 V1.1.28。请选择与现有部署方式相同的包。升级前先暂停写入并备份数据、配置和密钥。[版本变更日志](../docs/CHANGELOG.md#v1128--2026-12-14)
 
-本文适用于 2026-12-14 的 `5bfcb2d`，目标数据库迁移为 `0032_search_fields`。以下路径和脚本请按部署方式选用。[发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.27)提供两个独立 ZIP 及各自的 SHA-256。源码包不含预构建镜像或已编译前端。
+本文适用于 v1.1.28。数据库目标仍为 `0032_search_fields`。两种应用包和独立帮助包分别配有 SHA-256 校验文件，使用前核实包名、版本和摘要。
 
 | 核对项 | Windows Docker Desktop | Windows 原生服务 |
 |---|---|---|
@@ -10,26 +10,47 @@
 | 新装 / 升级 | 包根目录 `Install.ps1` / `Upgrade.ps1 -Action Apply` | `deploy/install.ps1` / `deploy/upgrade.ps1` |
 | 运行配置 | 活动命名卷内 `/state/configuration/config.yaml` | 安装根下 `configuration/config.yaml` |
 | SQLite 与密钥 | 活动卷内 `/state/data/app.db`、`/state/data/secret.key` | 安装根下 `data/app.db`、`data/secret.key` |
-| 健康接口 | `/api/health` 版本 `1.1.27` | `/api/health` 版本按 `RELEASE.json` 返回 `v1.1.27` |
+| 健康接口 | `/api/health` 版本 `1.1.28` | `/api/health` 版本按 `RELEASE.json` 返回 `v1.1.28` |
 | 回退依据 | 前一套生效的 Compose 文件、镜像和数据卷 | 升级前数据库快照、匹配的配置、密钥及原发布目录 |
 
-两种部署均使用生产模式和单实例写入。内网 HTTP、防火墙、SMB 签名、三区权限、功能开关及备份核验对两者都适用。服务健康并不表示业务权限、NAS 写入或百炼调用已验证。V1.1.27 已完成本地构建和迁移回归，Windows 实机安装、升级、回退须按现场环境验收，见[验证记录](../docs/PROGRESS.md#v1127--2026-12-14)。
+两种部署均使用生产模式和单实例写入。内网 HTTP、防火墙、SMB 签名、三区权限、功能开关及备份核验对两者都适用。服务健康并不表示业务权限、NAS 写入或百炼调用已验证。V1.1.28 已完成本地构建和迁移回归，Windows 实机安装、升级、回退须按现场环境验收，见[验证记录](../docs/PROGRESS.md#v1128--2026-12-14)。
+
+## 帮助资料一次安装
+
+Windows 原生服务和 Docker Desktop 共用同一份 `nas-workbench-help-v1.1.27.zip`。v1.1.27 是教材版本，应用自 v1.1.28 起提供帮助入口。先安装或升级工作台，再安装一次资料。资料未就绪时登录与业务照常运行。
+
+1. 在工作台主机上核对独立 ZIP 的 SHA-256，完整解压到应用安装目录以外的本地目录。打开管理员 Windows PowerShell，进入解压目录。
+2. 按当前部署方式选择下列一条命令。原生服务使用自定义根目录时，在命令末尾追加 `-Root 'D:\NASDesignWorkbench'`，替换为实际安装根目录。
+3. 刷新登录页，在「帮助」打开「操作手册」，尝试阅读和下载 PDF。登录后从上传页面打开「视频教学」，核对是否从上传课开始播放，试搜「钉图」跳到对应片段。浏览器若限制自动出声，点「开启解说」。也可直达 `/help/`。
+4. 保留资料包和摘要。日常升级只安装应用，保持帮助目录或卷不变。换机器时如缺失，可重新安装独立包。脚本重复执行时核验现有文件、补缺并拒绝覆盖不同文件。若安装后仍显示未就绪，检查卷名、目录位置与读取权限，再刷新页面。
+
+```powershell
+# Docker Desktop
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Help.ps1 -Target Docker
+
+# Windows 原生服务
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Help.ps1 -Target Windows
+```
+
+**存放与隔离**　原生服务从安装根目录下的 `help` 读取，默认路径是 `%ProgramData%\NASDesignWorkbench\help`，与 `releases` 并列。Docker 单独使用 `nas-design-workbench-help` 卷，应用按只读方式挂载到 `/workbench-help`。该卷不在业务卷、业务库备份或镜像内。回退到 v1.1.27 时旧应用没有入口，资料可保留待下次升级沿用。在开发环境可用 `NASWB_HELP_DIR` 指向解压后的 `help` 目录。
+
+登录前也允许查阅教学资料。只使用适合授权内网全员查看的样例，不把正式项目、NAS 目录、系统配置或内部日志设为资料目录。服务只开放包内明确列出的 16 个文件。
 
 ## Windows Docker 离线部署
 
-Windows Docker Desktop 使用 Linux 容器（linux/amd64）。下载离线部署包及校验文件，用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，再解压到新的固定目录。[Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip.sha256)
+Windows Docker Desktop 使用 Linux 容器（linux/amd64）。下载离线部署包及校验文件，用 `Get-FileHash -Algorithm SHA256` 核对 ZIP，再解压到新的固定目录。安装文件为 `nas-design-workbench-v1.1.28-windows-docker-update.zip`。
 
-首次部署按包内 `INSTALL.md` 填写生产配置后运行 `.\Install.ps1`。模板默认 `recovery.read_only: true`，系统密码和 API Key 的密文字段须留空。登录后通过管理页配置凭据。完成唯一写入实例和历史资产核验后方可启用写入。安装时配置只复制一次，后续改动须作用于活动卷内的运行配置并重启。已有 v1.1.17（含送审热修版）至 v1.1.26 的工作台 Docker 实例使用下面的升级步骤，保留原安装目录和历次实际使用的升级目录。
+首次部署按包内 `INSTALL.md` 填写生产配置后运行 `.\Install.ps1`。模板默认 `recovery.read_only: true`，系统密码和 API Key 的密文字段须留空。登录后通过管理页配置凭据。完成唯一写入实例和历史资产核验后方可启用写入。安装时配置只复制一次，后续改动须作用于活动卷内的运行配置并重启。已有 v1.1.17（含送审热修版）至 v1.1.27 的工作台 Docker 实例使用下面的升级步骤，保留原安装目录和历次实际使用的升级目录。
 
-在维护窗口暂停写入。按包内《升级说明.txt》先运行 `.\Upgrade.ps1 -Action Status` 记录当前镜像、运行状态及卷名，再执行 `.\Upgrade.ps1 -Action Apply`。脚本不传参数会默认执行升级。脚本从当前活动数据卷复制出新卷，再启动新版本执行数据库迁移。请预留一份现有数据卷及新镜像的空间。升级沿用目标电脑的数据、配置和密钥。首次部署卷名为 `nas-design-workbench-state-v127-clean`，升级卷名为 `nas-design-workbench-state-v127-` 加随机编号。升级后的停启均使用当前升级目录的 `Upgrade.ps1 -Action Stop` 和 `Upgrade.ps1 -Action Start`，不要用新装的单份 `compose.yaml` 重建实例。
+在维护窗口暂停写入。按包内《升级说明.txt》先运行 `.\Upgrade.ps1 -Action Status` 记录当前镜像、运行状态及卷名，再执行 `.\Upgrade.ps1 -Action Apply`。脚本不传参数会默认执行升级。脚本从当前活动数据卷复制出新卷，再启动新版本执行数据库迁移。请预留一份现有数据卷及新镜像的空间。升级沿用目标电脑的数据、配置和密钥。首次部署卷名为 `nas-design-workbench-state-v128-clean`，升级卷名为 `nas-design-workbench-state-v128-` 加随机编号。升级后的停启均使用当前升级目录的 `Upgrade.ps1 -Action Stop` 和 `Upgrade.ps1 -Action Start`，不要用新装的单份 `compose.yaml` 重建实例。
 
-核对 `/api/health` 返回版本 `1.1.27`。用原账号核对历史项目、批次、企业对照表和看板上传明细。选择库内同色的两类商品，先搜品类，再搜主色加品类。对比「AI 自动判断」和人工指定重点的结果，点击匹配度核对评分依据，检查仅同色的商品是否误排在目标品类前面。升级后可沿用综合向量，独立字段向量需手动构建和启用。
+核对 `/api/health` 返回版本 `1.1.28`。用原账号核对历史项目、批次、企业对照表和看板上传明细。选择库内同色的两类商品，先搜品类，再搜主色加品类。对比「AI 自动判断」和人工指定重点的结果，点击匹配度核对评分依据，检查仅同色的商品是否误排在目标品类前面。升级后可沿用综合向量，独立字段向量需手动构建和启用。
 
 如需回退，在同一升级目录运行 `.\Upgrade.ps1 -Action Rollback`，服务将使用升级前的镜像和数据卷。升级后产生的写入留在新版卷中，恢复业务前应核对两套数据的差异。脚本只回退升级实例，不回退 NAS 文件或合并新增记录。请保留 `compose-*.yml` 覆盖文件、原始目录和历次升级目录。
 
 ## Windows 原生服务部署前准备
 
-[Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip.sha256)
+安装文件为 `nas-workbench-v1.1.28-windows.zip`。
 
 - 一台公司管理的 64 位 Windows 主机，支持本机 ACL 的 SSD 数据盘，系统范围安装 Python 3.12。原生包自带已编译的前端，目标机无需 Node。公司断网时由 IT 在系统安装前准备批准的 Python 软件包镜像，并配置 pip 访问。
 - 一份原生服务 ZIP 和通过独立可信渠道取得的 SHA-256。NSSM 从公司批准的软件源或 NSSM 官方发行渠道取得，使用经 IT 核准的 Windows x64 二进制。记录二进制的 SHA-256 及文件属性的 `ProductVersion`，安装脚本同时检查两项。安装命令从已验证的解压目录运行。
@@ -59,7 +80,7 @@ Windows Docker Desktop 使用 Linux 容器（linux/amd64）。下载离线部署
 2. 在提升权限的 Windows PowerShell 中进入解压目录，填写经核验的实际值后执行安装命令。
 
    ```powershell
-   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.27-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
+   .\deploy\install.ps1 -Package 'D:\Staging\nas-workbench-v1.1.28-windows.zip' -PackageSha256 '<批准的 SHA-256>' -Nssm 'D:\Staging\nssm.exe' -NssmSha256 '<批准的 NSSM SHA-256>' -NssmVersion '<文件属性 ProductVersion>' -AllowedCidrs @('10.42.10.0/24') -AcceptHttpRisk
    ```
 
    网段仅为命令示例。需要自选目录时传 `-Root 'D:\NASDesignWorkbench'`。已有目录或服务应走升级/恢复流程。
@@ -106,7 +127,7 @@ Windows 安装器配置 SMB 连接参数并指定初始管理员。公司内部�
 
 ## 软件升级和回滚
 
-V1.1.27 的 Alembic 目标为 `0032_search_fields`，保留全部综合向量和已审核字段。已发布的 V1.1.24 到 V1.1.26 使用 `0031_usage_upload_details`，V1.1.20 到 V1.1.23 使用 `0030_usage_dashboard`。从 V1.1.19 升级时，在 `0029_product_remix` 上自动执行新增迁移。从 V1.1.18 或 12 月 7 日的送审热修升级时，由 `0028_action_receipts` 开始。从 V1.1.17 升级时，由 `0027_company_map_retirement` 开始。从 V1.1.16 升级时，按顺序执行以下迁移。
+V1.1.27 与 V1.1.28 的 Alembic 目标为 `0032_search_fields`，保留全部综合向量和已审核字段。已发布的 V1.1.24 到 V1.1.26 使用 `0031_usage_upload_details`，V1.1.20 到 V1.1.23 使用 `0030_usage_dashboard`。从 V1.1.19 升级时，在 `0029_product_remix` 上自动执行新增迁移。从 V1.1.18 或 12 月 7 日的送审热修升级时，由 `0028_action_receipts` 开始。从 V1.1.17 升级时，由 `0027_company_map_retirement` 开始。从 V1.1.16 升级时，按顺序执行以下迁移。
 
 - `0026_todo_acknowledgements` 保存每个账号已确认的提醒。
 - `0027_company_map_retirement` 增加企业和行业的删除标记。现有条目升级后仍可选择，历史项目和审核记录保留原归属。成员从对照表删除条目时，NAS 目录和原编号会保留。
@@ -213,4 +234,4 @@ review:
 | 旧链接打不开 | DNS 后缀、固定域名、源路径、角色与 NAS ACL，以及恢复报告中的冲突或隐藏状态 |
 | 回滚失败 | 先停止服务，保留失败目录，核对升级前快照及其应用版本再恢复 |
 
-签署人填写 Windows 安装、首次登录、开机自启、失败重启、升级回滚、卸载留存、授权网段及拒绝网段、实际 SMB ACL、同卷移动、百炼模型和维度、两类恢复、真实性能与 HTTP 风险确认。每项记录时间、环境、账号角色、证据和阻断项。本版已发布。现场上线的批准与软件发布分开记录。若缺少实机结果请标为待验，保留阻断项及回退措施。
+签署人填写 Windows 安装、首次登录、开机自启、失败重启、升级回滚、卸载留存、授权网段及拒绝网段、实际 SMB ACL、同卷移动、百炼模型和维度、两类恢复、真实性能与 HTTP 风险确认。每项记录时间、环境、账号角色、证据和阻断项。现场上线的批准与软件发布分开记录。若缺少实机结果请标为待验，保留阻断项及回退措施。

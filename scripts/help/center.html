@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>帮助中心 · 设计资产工作台</title>
+    <style>
+      /* 沿用实操课堂的布局、分课目录和步骤定位。 */
+
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f4f7fb;
+        color: #122941;
+        font:
+          15px/1.55 system-ui,
+          'PingFang SC',
+          'Microsoft YaHei',
+          sans-serif;
+      }
+      .wrap {
+        max-width: 1440px;
+        margin: auto;
+        padding: 0 clamp(14px, 3.2vw, 54px);
+      }
+      header {
+        background: #10253c;
+        color: white;
+      }
+      header .wrap,
+      .bar,
+      .row,
+      footer {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 12px;
+      }
+      header .wrap {
+        height: 62px;
+      }
+      header strong {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        font-size: 17px;
+      }
+      header b {
+        color: #7de0d3;
+        font-weight: 500;
+      }
+      header small {
+        color: #b6cfeb;
+      }
+      svg {
+        width: 29px;
+        height: 29px;
+      }
+      .bar {
+        padding: 24px 0 18px;
+        flex-wrap: wrap;
+      }
+      h1,
+      h2,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: clamp(23px, 2.3vw, 32px);
+        letter-spacing: 0.5px;
+      }
+      h2 {
+        font-size: 18px;
+      }
+      p,
+      small,
+      footer {
+        font-size: 14px;
+        color: #556d86;
+      }
+      header small {
+        font-size: 13px;
+      }
+      #desc {
+        margin-top: 4px;
+      }
+      main {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) clamp(302px, 25.5vw, 360px);
+        align-items: start;
+        gap: 22px;
+      }
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+      button,
+      select {
+        cursor: pointer;
+      }
+      select,
+      input[type='search'] {
+        background: white;
+        border: 1px solid #c2cfdd;
+        color: #183958;
+        padding: 7px 12px;
+        border-radius: 8px;
+        font-size: 14px;
+      }
+      input[type='search'] {
+        width: min(350px, 100%);
+        padding: 10px 14px;
+      }
+      label {
+        font-size: 14px;
+        color: #395777;
+        display: inline-flex;
+        gap: 6px;
+        align-items: center;
+      }
+      input[type='checkbox'] {
+        accent-color: #1e5ad2;
+        width: 16px;
+        height: 16px;
+      }
+      button {
+        background: none;
+        border: 0;
+        color: inherit;
+        text-align: left;
+      }
+      button:hover {
+        background: #f0f6ff;
+      }
+      button:focus-visible,
+      input:focus-visible {
+        outline: 3px solid #1b70e3;
+        outline-offset: -3px;
+      }
+      #playbox {
+        position: relative;
+      }
+      video {
+        background: #10253c;
+        aspect-ratio: 16/9;
+        width: 100%;
+        display: block;
+        border-radius: 13px;
+        box-shadow: 0px 5px 18px #1a3a6121;
+      }
+      #start {
+        position: absolute;
+        inset: 0;
+        display: flex;
+        align-items: center;
+        justify-content: flex-start;
+        border-radius: 13px;
+        padding: 0 0 0 4.6%;
+      }
+      #start:hover {
+        background: #1535511a;
+      }
+      #start span {
+        position: absolute;
+        left: 29%;
+        width: 22%;
+        text-align: center;
+        top: 72.5%;
+        transform: translateY(-50%);
+        display: block;
+        line-height: 1;
+        padding: 15px 0;
+        font-weight: 600;
+        color: #0e355b;
+        background: #8ef2e0;
+        border: 1px solid white;
+        border-radius: 35px;
+        box-shadow: 0 3px 22px #0002;
+      }
+      [hidden] {
+        display: none !important;
+      }
+      #live {
+        margin-top: 14px;
+        border-left: 4px solid #21b9ab;
+        padding: 3px 12px;
+        color: #536c86;
+        font-size: 15px;
+      }
+      #live strong {
+        color: #143358;
+        margin-right: 14px;
+      }
+      #err {
+        padding: 12px;
+        background: #fff3d2;
+        margin-top: 10px;
+      }
+      nav {
+        border-radius: 14px;
+        border: 1px solid #d9e3ee;
+        background: #fff;
+        overflow: hidden;
+      }
+      nav .row {
+        padding: 13px 18px;
+      }
+      nav button {
+        width: 100%;
+        display: grid;
+        grid-template-columns: 34px 1fr 45px;
+        gap: 10px;
+        align-items: center;
+        padding: clamp(10px, 1.03vw, 16px) 14px;
+        border-top: 1px solid #e4ebf3;
+        border-left: 3px solid transparent;
+      }
+      nav b {
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        width: 32px;
+        height: 32px;
+        background: #f1f5fa;
+        border-radius: 8px;
+        color: #53708d;
+        font-size: 14px;
+      }
+      nav strong,
+      nav small {
+        display: block;
+      }
+      nav small,
+      time {
+        font-size: 13px;
+        color: #5c738d;
+      }
+      nav small {
+        margin-top: 2px;
+      }
+      time,
+      b {
+        font-variant-numeric: tabular-nums;
+      }
+      nav [aria-current='true'] {
+        background: #eaf3ff;
+        color: #1455b9;
+        border-left-color: #1d61d8;
+      }
+      nav [aria-current='true'] b {
+        background: #195fd8;
+        color: white;
+      }
+      section {
+        margin: 25px 0 30px;
+      }
+      .tools {
+        margin-bottom: 15px;
+        flex-wrap: wrap;
+      }
+      .tools p {
+        margin-top: 3px;
+      }
+      #steps {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(244px, 1fr));
+        gap: 11px;
+      }
+      #steps button {
+        background: white;
+        border: 1px solid #d9e3ee;
+        border-radius: 10px;
+        padding: 13px 15px;
+      }
+      #steps button:hover,
+      #steps button[aria-current='true'] {
+        background: #eaf4ff;
+        border-color: #86adeb;
+      }
+      #steps small {
+        display: block;
+        margin-top: 5px;
+        font-size: 13px;
+      }
+      #steps time {
+        color: #1555be;
+        margin-left: 10px;
+        white-space: nowrap;
+      }
+      footer {
+        border-top: 1px solid #dbe4ef;
+        padding: 20px 0 30px;
+        font-size: 13px;
+        flex-wrap: wrap;
+      }
+      @media (max-width: 910px) {
+        main {
+          grid-template-columns: 1fr;
+          gap: 16px;
+        }
+        nav {
+          display: grid;
+          grid-template-columns: 1fr 1fr;
+        }
+        nav .row {
+          grid-column: 1/-1;
+        }
+        nav button {
+          padding: 10px;
+          gap: 6px;
+        }
+        header small {
+          display: none;
+        }
+      }
+      @media (max-width: 610px) {
+        nav {
+          display: block;
+        }
+        header .wrap {
+          height: 54px;
+        }
+        header strong {
+          font-size: 15px;
+        }
+        header b {
+          font-size: 13px;
+        }
+        #start span {
+          font-size: clamp(10px, 2.7vw, 12px);
+          padding: 9px 0;
+        }
+        #live strong {
+          display: block;
+        }
+        .bar {
+          padding-top: 16px;
+        }
+        input[type='search'] {
+          width: 100%;
+        }
+        #steps {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      header .wrap {
+        height: auto;
+        min-height: 66px;
+        flex-wrap: wrap;
+        padding-block: 12px;
+      }
+      header strong {
+        white-space: nowrap;
+      }
+      #switch {
+        display: flex;
+        gap: 5px;
+        align-items: center;
+        background: #1c3652;
+        padding: 4px;
+        border-radius: 10px;
+      }
+      #switch button {
+        color: #e1ebfa;
+        font-weight: 550;
+        padding: 7px 17px;
+        border-radius: 7px;
+        font-size: 15px;
+      }
+      #switch button:hover {
+        background: #324f70;
+      }
+      #switch [aria-pressed='true'] {
+        background: #fff;
+        color: #164bb1;
+      }
+      #switch [aria-pressed='true']:hover {
+        background: #edf6ff;
+      }
+      #manual {
+        max-width: 1140px;
+        margin: 10px auto 34px;
+      }
+      #manual-grid {
+        display: grid;
+        gap: 16px;
+        grid-template-columns: repeat(auto-fit, minmax(min(305px, 100%), 1fr));
+      }
+      .guide {
+        padding: 22px;
+        border-radius: 14px;
+        border: 1px solid #d8e3ee;
+        background: white;
+        display: flex;
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 9px;
+      }
+      .guide p {
+        font-size: 15px;
+        line-height: 1.75;
+        flex: 1;
+        color: #47627d;
+      }
+      .guide .no {
+        color: #1860c1;
+        font-weight: bold;
+        font-size: 13px;
+        font-variant-numeric: tabular-nums;
+        letter-spacing: 0.6px;
+      }
+      .guide .row {
+        margin-top: 14px;
+      }
+      .guide h2 {
+        font-size: 20px;
+      }
+      a {
+        color: #154fa7;
+        text-decoration: none;
+      }
+      a:focus-visible {
+        outline: 3px solid #36bda7;
+        outline-offset: 3px;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      .read,
+      #sound {
+        background: #215dd0;
+        color: white;
+        font-weight: 600;
+        padding: 9px 18px;
+        border-radius: 9px;
+        display: inline-block;
+      }
+      .read:hover,
+      #sound:hover {
+        background: #1249b4;
+        text-decoration: none;
+      }
+      .pdf {
+        color: #526c88;
+        margin-left: 5px;
+      }
+      .main-guide {
+        background: linear-gradient(110deg, #0e3157, #174781);
+        color: white;
+        padding: 26px 30px;
+        margin-bottom: 18px;
+        flex-direction: row;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 18px;
+      }
+      .main-guide p {
+        color: #dcebf9;
+        margin-top: 7px;
+      }
+      .main-guide h2 {
+        font-size: 23px;
+      }
+      .main-guide .row {
+        margin: 0;
+      }
+      .main-guide .read {
+        background: #b3f7ea;
+        color: #103451;
+      }
+      .main-guide .pdf {
+        color: white;
+      }
+      #sound {
+        background: #9bf5df;
+        color: #102e54;
+        margin-left: auto;
+        font-size: 14px;
+        border: 1px solid #59c9b0;
+      }
+      #sound:hover {
+        background: #6ae0cb;
+      }
+      #sound:focus-visible {
+        outline: 3px solid #2570d4;
+      }
+      #start span {
+        left: 50%;
+        top: 50%;
+        padding: 14px 18px;
+        width: auto;
+        transform: translate(-50%, -50%);
+        white-space: nowrap;
+      }
+      #err {
+        border-radius: 10px;
+        color: #633a15;
+      }
+      #err button {
+        font-weight: 600;
+        color: #104fa7;
+      }
+      #err button:hover {
+        background: transparent;
+        text-decoration: underline;
+      }
+      @media (max-width: 610px) {
+        header .wrap {
+          gap: 9px;
+        }
+        #switch {
+          width: 100%;
+        }
+        #switch button {
+          flex: 1;
+          text-align: center;
+          padding: 7px 8px;
+        }
+        #manual {
+          margin-top: 0;
+        }
+        .main-guide,
+        .guide {
+          padding: 18px;
+        }
+        .bar .row {
+          flex-wrap: wrap;
+        }
+        .guide .row {
+          margin-top: 4px;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <strong
+          ><svg viewBox="0 0 32 32" aria-hidden="true">
+            <rect width="32" height="32" rx="7" fill="#2467de" />
+            <path fill="none" stroke="#fff" stroke-width="1.6" d="M6 8H26V13H6ZM8 13V24H24V13M13 17H19" /></svg
+          >设计资产工作台 <b>帮助中心</b></strong
+        >
+        <div id="switch" role="group" aria-label="选择帮助内容">
+          <button id="to-manual" aria-controls="manual" aria-pressed="false">操作手册</button>
+          <button id="to-video" aria-controls="classroom" aria-pressed="true">视频教学</button>
+        </div>
+      </div>
+    </header>
+    <div class="wrap">
+      <div id="manual" hidden>
+        <div class="bar">
+          <div>
+            <h1>操作手册</h1>
+            <p id="desc-manual">按岗位查阅步骤。阅读时会在新标签页打开 PDF，方便对照工作台操作。</p>
+          </div>
+        </div>
+        <div class="guide main-guide">
+          <div>
+            <h2>设计资产工作台岗位操作手册</h2>
+            <p>从项目上传、两级审核到检索下载，按完整流程查阅图文说明。</p>
+          </div>
+          <div class="row">
+            <a class="read" target="_blank" rel="noopener noreferrer" href="manual.pdf">阅读完整手册 ↗</a>
+            <a class="pdf" href="manual.pdf?download=1" download="设计资产工作台岗位操作手册.pdf">下载 PDF</a>
+          </div>
+        </div>
+        <div id="manual-grid">__GUIDES__</div>
+      </div>
+      <div id="classroom" hidden>
+        <div class="bar">
+          <div>
+            <h1 id="title">工作台导览</h1>
+            <p id="desc"></p>
+          </div>
+          <div class="row">
+            <button hidden id="sound">开启解说</button>
+            <label><input type="checkbox" id="next" checked />自动连播</label>
+            <label
+              >速度<select id="speed">
+                <option value="0.75">0.75 ×</option>
+                <option selected value="1">正常</option>
+                <option value="1.25">1.25 ×</option>
+                <option value="1.5">1.5 ×</option>
+                <option value="2">2 ×</option>
+              </select></label
+            >
+          </div>
+        </div>
+        <main>
+          <div>
+            <div id="playbox">
+              <video id="v" controls playsinline preload="none" aria-label="实操教学视频"></video>
+              <button id="start" hidden><span>▶ 点击播放</span></button>
+            </div>
+            <div id="err" role="alert" hidden>
+              视频暂时无法播放。请重试，或联系管理员检查教学资料包。<button id="retry">重试</button>
+            </div>
+            <div id="live"></div>
+          </div>
+          <nav aria-label="分课目录" id="menu">
+            <div class="row">
+              <h2>分课目录</h2>
+              <small>导览与 6 节课　·　10:14</small>
+            </div>
+          </nav>
+        </main>
+        <section>
+          <div class="row tools">
+            <div>
+              <h2 id="stitle">本课操作</h2>
+              <p id="note">点选步骤，直接观看相应操作。</p>
+            </div>
+            <input type="search" id="search" aria-label="搜索全部课程与解说" placeholder="搜全部课程，如“钉图”“确认关系”" />
+          </div>
+          <div id="steps"></div>
+        </section>
+      </div>
+      <footer>
+        <span>教学资料 v1.1.27　·　春日茶礼　·　培训样例</span
+        ><span>视频使用普通话合成解说，演示环境使用模拟存储和 AI 服务。</span>
+      </footer>
+    </div>
+    <script>
+      'use strict'
+      const C = __COURSES_JSON__
+      const g = (id) => document.getElementById(id),
+        v = g('v'),
+        s = g('search'),
+        btns = [],
+        jobs = []
+      const params = new URLSearchParams(location.search)
+      let current = C.findIndex((c) => c.id === params.get('lesson'))
+      let cur = Math.max(0, current),
+        active = -5,
+        attempt = 0
+      function put(parent, kind, txt) {
+        const node = document.createElement(kind)
+        node.textContent = txt
+        parent.appendChild(node)
+        return node
+      }
+      function failed() {
+        g('start').hidden = true
+        g('err').hidden = false
+        g('sound').hidden = true
+      }
+      async function play() {
+        const id = ++attempt
+        g('start').hidden = true
+        g('err').hidden = true
+        try {
+          await v.play()
+        } catch (e) {
+          if (id !== attempt || e.name === 'AbortError') return
+          if (e.name !== 'NotAllowedError') return failed()
+          // 有些浏览器不允许新标签自动出声。优先保留播放，再提供一次点按开启解说。
+          v.muted = true
+          try {
+            await v.play()
+          } catch (second) {
+            if (id !== attempt || second.name === 'AbortError') return
+            if (second.name !== 'NotAllowedError') return failed()
+            g('start').hidden = false
+            g('sound').hidden = true
+          }
+        }
+      }
+      function choose(i, t = 0) {
+        const c = C[i]
+        cur = i
+        active = -5
+        g('title').textContent = c.title
+        g('desc').textContent = c.role + '　/　' + c.brief
+        btns.forEach((el, k) => el.setAttribute('aria-current', k === i))
+        if (i === 0) v.poster = 'cover.jpg'
+        else v.removeAttribute('poster')
+        if (v.getAttribute('src') !== c.file) {
+          v.src = c.file
+          v.load()
+        }
+        v.currentTime = t
+        v.playbackRate = +g('speed').value
+        play()
+        if (g('playbox').getBoundingClientRect().top < 0) g('title').scrollIntoView({ block: 'start' })
+        build()
+        live()
+      }
+      C.forEach((c, i) => {
+        let b = put(g('menu'), 'button', '')
+        btns.push(b)
+        put(b, 'b', c.id)
+        let label = put(b, 'span', '')
+        put(label, 'strong', c.title)
+        put(label, 'small', c.role)
+        put(b, 'time', c.length)
+        b.onclick = () => {
+          s.value = ''
+          choose(i)
+        }
+      })
+      function build() {
+        const q = s.value.trim().toLowerCase(),
+          p = g('steps')
+        p.replaceChildren()
+        jobs.length = 0
+        C.forEach((c, i) =>
+          c.steps.forEach(([at, tag, head, tip, script], k) => {
+            if (q ? ![c.title, c.role, head, tip, script].join(' ').toLowerCase().includes(q) : i !== cur) return
+            let b = put(p, 'button', '')
+            put(b, 'strong', head)
+            put(b, 'time', tag)
+            put(b, 'small', q ? c.id + ' · ' + c.title + '　' + tip : tip)
+            b.onclick = () => choose(i, at)
+            b.title = script
+            jobs.push([i, k, b])
+          }),
+        )
+        g('stitle').textContent = q ? '找到 ' + jobs.length + ' 个步骤' : '本课操作 · ' + jobs.length + ' 步'
+        g('note').textContent = !jobs.length ? '试试“套装”“驳回”或“入库”。' : '点选步骤，直接观看相应操作。'
+        mark()
+      }
+      function mark() {
+        for (const [i, k, b] of jobs) b.setAttribute('aria-current', i === cur && k === active)
+      }
+      function live() {
+        let c = C[cur],
+          idx = -1
+        c.steps.forEach(([t], i) => {
+          if (v.currentTime >= t) idx = i
+        })
+        if (idx === active) return
+        active = idx
+        const el = g('live')
+        el.replaceChildren()
+        put(el, 'strong', idx < 0 ? '本课目标' : c.steps[idx][2])
+        put(el, 'span', idx < 0 ? c.brief : c.steps[idx][3])
+        mark()
+      }
+
+      function show(manual) {
+        g('manual').hidden = !manual
+        g('classroom').hidden = manual
+        g('to-video').setAttribute('aria-pressed', !manual)
+        g('to-manual').setAttribute('aria-pressed', manual)
+        document.title = (manual ? '操作手册' : '实操课堂') + ' · 设计资产工作台'
+        if (manual) {
+          ++attempt
+          v.pause()
+        } else if (!v.hasAttribute('src')) choose(cur)
+        else play()
+      }
+      v.ontimeupdate = live
+      v.onseeked = live
+      v.onplay = () => (g('start').hidden = true)
+      v.onerror = failed
+      v.onvolumechange = v.onplaying = () => (g('sound').hidden = !v.muted || !g('err').hidden || !g('start').hidden)
+      v.onended = () => {
+        if (g('next').checked && cur < C.length - 1 && !g('classroom').hidden) choose(cur + 1)
+      }
+      g('start').onclick = g('sound').onclick = () => {
+        v.muted = false
+        play()
+      }
+      g('speed').onchange = () => (v.playbackRate = +g('speed').value)
+      g('retry').onclick = () => {
+        v.load()
+        choose(cur)
+      }
+      g('to-manual').onclick = () => show(true)
+      g('to-video').onclick = () => show(false)
+      s.oninput = build
+      show(params.get('view') === 'manual')
+    </script>
+  </body>
+</html>

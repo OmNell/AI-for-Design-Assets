@@ -73,6 +73,30 @@ it('未登录访问深层路径跳登录页', async () => {
   expect(host.querySelector('input[type="password"]')).not.toBeNull()
 })
 
+it.each([
+  [false, '/login', '00'],
+  [true, '/upload', '01'],
+  [true, '/company-map', '06'],
+] as const)('帮助菜单在 %s / %s 保留当前页面并定位课程', async (signedIn, path, course) => {
+  logged = signedIn
+  window.history.replaceState({}, '', path)
+  act(() => root.render(<App />))
+  const selector = 'button[aria-label="帮助"]'
+  await until(() => !!host.querySelector(selector))
+  const trigger = host.querySelector<HTMLButtonElement>(selector)!
+  act(() => trigger.click())
+  expect(trigger.getAttribute('aria-expanded')).toBe('true')
+  for (const [title, url] of [['操作手册', '/help/?view=manual'], ['视频教学', '/help/?lesson=' + course]]) {
+    const link = host.querySelector<HTMLAnchorElement>('a[aria-label="' + title + '"]')!
+    expect(link.getAttribute('href')).toBe(url)
+    expect(link.target).toBe('_blank')
+    expect(link.rel).toContain('noopener')
+  }
+  act(() => trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })))
+  expect(trigger.getAttribute('aria-expanded')).toBe('false')
+  expect(window.location.pathname).toBe(path)
+})
+
 it('未登录打开项目永久链接，登录后回到原项目', async () => {
   window.history.replaceState({}, '', '/l/project-token')
   const originalFetch = fetch

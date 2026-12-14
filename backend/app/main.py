@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse
 from starlette.exceptions import HTTPException
 
 from app import __version__
+from app.api.help_center import router as help_router
 from app.api.search import router as search_router
 from app.api.field_indexes import router as field_indexes_router
 from app.services.search.field_index_jobs import FIELD_JOB, FieldIndexService
@@ -92,8 +93,9 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         source = (config_file or Path(os.environ.get("NASWB_CONFIG", "config.yaml"))).resolve()
         config = settings or load_settings(source)
-        log_root = source.parent.parent if source.parent.name == "configuration" else source.parent
-        directory = log_dir or log_root / "logs"
+        install_root = source.parent.parent if source.parent.name == "configuration" else source.parent
+        application.state.help_root = Path(os.environ.get("NASWB_HELP_DIR") or install_root / "help")
+        directory = log_dir or install_root / "logs"
         handler = configure_logging(directory)
         logger = logging.getLogger("nas_workbench")
         database: Database | None = None
@@ -294,6 +296,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     application.include_router(catalog_router)
     application.include_router(search_router)
     application.include_router(field_indexes_router)
+    application.include_router(help_router)
     static_root = static_dir.resolve()
     application.state.static_index = static_root / "index.html"
 

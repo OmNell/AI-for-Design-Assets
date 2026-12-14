@@ -52,6 +52,7 @@
 }
 .app-brand { width: calc(var(--sidebar-width) - 1.25rem); }
 .app-account { gap: clamp(.375rem, 1.25vw, .75rem); }
+.help-trigger[aria-expanded="true"] { @apply border-blue-200 bg-blue-50 text-blue-700; }
 .app-sidebar { padding-inline: .75rem; }
 .app-nav-link { display: flex; align-items: center; gap: .75rem; padding-inline: .75rem; }
 .workspace { container: workspace / inline-size; padding: clamp(.75rem, 2vw, 1.5rem); }
@@ -70,6 +71,8 @@
   .app-brand-label, .app-nav-label, .app-nav-link span, .app-account-details { display: none; }
 }
 @media (max-width: 30rem) {
+  .help-trigger { padding-inline: .5rem; gap: .3rem; }
+  .help-trigger svg:last-child { display: none; }
   .app-logout { padding-inline: .5rem; }
   .app-logout span { display: none; }
 }

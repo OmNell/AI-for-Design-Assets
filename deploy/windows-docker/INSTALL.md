@@ -1,11 +1,11 @@
-# Windows Docker 首次部署 v1.1.27
+# Windows Docker 首次部署 v1.1.28
 
-仅用于首次安装。已有工作台容器或历史数据卷时，请先核实来源。使用工作台 Windows Docker 包安装的 v1.1.17 至 v1.1.26 实例请阅读同包《升级说明.txt》，运行 `Upgrade.ps1`。迁移其他部署方式时先制定备份恢复方案，勿用首次安装程序接管旧卷。
+仅用于首次安装。已有工作台容器或历史数据卷时，请先核实来源。使用工作台 Windows Docker 包安装的 v1.1.17 至 v1.1.27 实例请阅读同包《升级说明.txt》，运行 `Upgrade.ps1`。迁移其他部署方式时先制定备份恢复方案，勿用首次安装程序接管旧卷。
 
 ## 1. 主机与网络准备
 
 - Windows x64，Windows PowerShell 5.1 或以上，Docker Desktop 正在运行且使用本机 Linux 容器。检查 `docker context show`、`docker info --format '{{.OSType}}'` 和 `docker compose version`。安装程序只接受本机命名管道端点及 Linux 引擎。
-- 离线包提供 `nas-design-workbench:1.1.27` 镜像，平台为 `linux/amd64`。安装无需在线拉取镜像。生产登录仍需要能从容器访问内网 DNS、NAS 和 SMB TCP 445。使用 AI 时还需要通过 HTTPS 访问已配置的百炼接口。
+- 离线包提供 `nas-design-workbench:1.1.28` 镜像，平台为 `linux/amd64`。安装无需在线拉取镜像。生产登录仍需要能从容器访问内网 DNS、NAS 和 SMB TCP 445。使用 AI 时还需要通过 HTTPS 访问已配置的百炼接口。
 - Compose 发布主机 TCP 8080。请在部署前按授权内网网段设置入站访问策略并验证，Docker 安装脚本不负责配置 Windows 防火墙。内网 HTTP 会明文传输登录信息和 Cookie，避免公网、访客网络或未授权代理转发。
 - 在同一共享中准备三个不重叠的业务区。正式区和临时区应同卷，核对实际跨区移动权限。员工按授权读取正式区、写入临时区。终审须能按流程写入正式区。独立系统账号只读正式区、读写备份区，禁止访问临时区。
 
@@ -14,7 +14,7 @@
 对照发布页和 .sha256 文件核对 ZIP 摘要，完整解压到本机固定路径。命令中的磁盘和目录为示例，建议路径不含逗号。请保留安装目录，后续升级要读取原 Compose 文件。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath 'D:\Staging\nas-design-workbench-v1.1.27-windows-docker-update.zip'
+Get-FileHash -Algorithm SHA256 -LiteralPath 'D:\Staging\nas-design-workbench-v1.1.28-windows-docker-update.zip'
 ```
 
 首次在解压目录运行 `Copy-Item .\config.production.example.yaml .\config.yaml`，用 UTF-8 编辑副本。核对以下字段。
@@ -38,16 +38,28 @@ docker compose ps
 Invoke-RestMethod http://127.0.0.1:8080/api/health
 ```
 
-看到 `Workbench 1.1.27 is healthy` 后核对健康接口版本、`mode=prod` 及 `database_available=true`。健康检查不能证明 NAS 权限和百炼模型已可用。
+看到 `Workbench 1.1.28 is healthy` 后核对健康接口版本、`mode=prod` 及 `database_available=true`。健康检查不能证明 NAS 权限和百炼模型已可用。
 
 1. 用初始管理员 NAS 账号登录「NAS 存储设置」，填写系统账号密码，核对连接与目录后保存。出现「待重启」时在首次安装目录执行 `docker compose restart web`，重新登录并确认应用成功。
 2. 进入「设置」的 AI 设置页，配置百炼密钥、视觉、文本和向量模型。按授权做连接测试，真实请求可能计费。新库先完成正式入库，再按需构建字段索引。
 3. 分配上传、初审和终审角色，确认同一轮两级审核由不同账号执行。管理功能开关时，在运行配置同时绑定已有管理员的 `feature_control.user_id` 和精确 `feature_control.username`，重启并核验。
 4. 放开业务写入前检查历史项目、账号权限、企业对照表和备份。以普通账号和管理员分别核对看板可见范围。从授权与拒绝网段各核对一次实际访问结果。
 
-## 4. 数据与日常维护
+## 4. 单独安装帮助资料
 
-首次安装使用命名卷 `nas-design-workbench-state-v127-clean`。服务通过 `NASWB_CONFIG` 读取 `/state/configuration/config.yaml`。SQLite 和密钥在 `/state/data`。解压目录下的 YAML 仅作初始化输入，修改它、重复安装或仅重启容器不会重写卷内配置。
+工作台应用包不含教学视频和手册。安装脚本自动创建或复用独立的本地命名卷 `nas-design-workbench-help`。应用在 `/workbench-help` 只读挂载该卷，资料尚未安装时也能启动和登录。后续应用升级或回退保留该卷，无需重复安装资料。
+
+首次提供培训内容时，先核对独立帮助包的摘要，完整解压，在帮助包目录打开 PowerShell 运行以下命令。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Help.ps1 -Target Docker
+```
+
+在登录页和登录后的顶栏分别打开「帮助」。检查手册能打开，教学视频可播放、选课和拖动进度。登录前也能查看资料，请只使用适合内网全员阅读的内容。另存帮助包供新主机恢复。业务数据卷和备份不包含本卷中的资料。若卷归属校验失败，先检查卷的来源，不要改标签或删除卷。
+
+## 5. 数据与日常维护
+
+首次安装使用命名卷 `nas-design-workbench-state-v128-clean`。服务通过 `NASWB_CONFIG` 读取 `/state/configuration/config.yaml`。SQLite 和密钥在 `/state/data`。解压目录下的 YAML 仅作初始化输入，修改它、重复安装或仅重启容器不会重写卷内配置。
 
 手工调整运行配置前先备份并停服，确认当前活动卷，在受保护的管理环境中只修改所需配置，保留原有密文、路径和文件权限。配置目录、数据和密钥须配套保存。操作完成后启动并重新核验健康、权限和业务状态。不要把卷内容、配置或导出备份上传到代码仓库。
 
