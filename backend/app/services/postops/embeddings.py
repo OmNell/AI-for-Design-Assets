@@ -12,6 +12,7 @@ from app.services.ai.orchestrator import AiService
 from app.services.ingest import vectors
 from app.services.jobs import JobFailure
 from app.services.search.indexes import IndexService
+from app.services.search.field_index_jobs import prepare_fields, publish_fields
 
 
 def inputs(ai: AiService, session: Session, data: dict) -> dict[int, str]:
@@ -80,6 +81,7 @@ def prepare(ai: AiService, data: dict, batch_id: int | None, prepared: dict, *,
                 failed = list(missing)
         result[key] = {"name": model.name, "version": model.version, "revision": model.revision,
                        "items": fresh, "failed": failed}
+    prepare_fields(ai, formal, data, set(texts), batch_id)
     return {"formal": formal.generation, "models": result}
 
 
@@ -124,3 +126,4 @@ def publish(ai: AiService, session: Session, data: dict, batch_id: int | None, s
     session.flush()
     if texts:
         vectors.publish_gate(ai, session, formal, texts)
+    publish_fields(ai, session, formal, data, set(texts))

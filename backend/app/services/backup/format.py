@@ -16,6 +16,11 @@ IDENTITY_TABLES = {
     "projects": "id", "products": "id", "files": "id", "links": "kind,target_id,link_id",
     "product_embeddings": "product_id,model_id,model_version,index_generation,text_hash,dimension,embedding",
 }
+FIELD_TABLES = {
+    "field_indexes": "id,model_id,model_version,model_generation,dimension,status,paused",
+    "field_vectors": "id,model_id,model_version,dimension,text_hash,state,checksum,embedding",
+    "product_field_embeddings": "generation,product_id,field_key,vector_id,source_hash,text_hash",
+}
 BLOCK = 1024 * 1024
 BACKUP_NAME = re.compile(r"wb-backup-\d{8}-\d{4}\.zip")
 VERSION = re.compile(r"v?\d+\.\d+\.\d+(?:-rc\.\d+)?")
@@ -70,7 +75,9 @@ def inventory(db_path: Path) -> dict[str, dict[str, int | str]]:
         data = {}
         revision = db.execute("SELECT version_num FROM alembic_version").fetchone()
         number = int(revision[0].split("_", 1)[0]) if revision else 0
-        for table, columns in IDENTITY_TABLES.items():
+        # 使用来源迁移号决定清单格式，旧版备份不要求包含新增索引。
+        tables = {**IDENTITY_TABLES, **FIELD_TABLES} if number >= 32 else IDENTITY_TABLES
+        for table, columns in tables.items():
             if table != "projects" and 0 < number < 16:
                 # 正式资产卡片柜在 0016 建立，升级前快照也需要可核验。
                 continue

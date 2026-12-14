@@ -6,6 +6,8 @@ import sqlite3
 import sys
 from pathlib import Path
 
+# 来源和迁移目标分开核验，已发布版本保留其原始表结构。
+TARGET_SCHEMA = "0032_search_fields"
 SCHEMAS = {
     "0027_company_map_retirement",
     "0028_action_receipts",
@@ -32,7 +34,7 @@ def entries(root: Path) -> dict:
 
 
 def stage(old: Path, new: Path, expected: str) -> None:
-    if expected not in SCHEMAS:
+    if expected not in SCHEMAS or expected == TARGET_SCHEMA:
         sys.exit("Unexpected source schema.")
     required = ("configuration/config.yaml", "data/app.db", "data/secret.key", ".workbench-migration-v117")
     for name in required:
@@ -47,7 +49,8 @@ def stage(old: Path, new: Path, expected: str) -> None:
         sys.exit("Copied volume verification failed.")
     uri = (new / "data/app.db").as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
-        if db.execute("PRAGMA quick_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
+        db.execute("PRAGMA trusted_schema=OFF")
+        if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)] or db.execute("PRAGMA foreign_key_check").fetchone():
             sys.exit("Copied database integrity check failed.")
         if db.execute("SELECT version_num FROM alembic_version").fetchall() != [(expected,)]:
             sys.exit("This update requires the matching database schema of the active installation.")

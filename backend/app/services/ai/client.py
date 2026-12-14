@@ -46,6 +46,7 @@ _PROVIDER_ERRORS = {
 
 
 _search_usage: ContextVar[list[dict[str, object]] | None] = ContextVar("search_usage", default=None)
+_query_vectors: ContextVar[dict[tuple[str, str, str], list[float]] | None] = ContextVar("query_vectors", default=None)
 _search_deadline: ContextVar[float | None] = ContextVar("search_deadline", default=None)
 
 
@@ -54,11 +55,24 @@ def collect_search_usage(timeout_s: float = 12) -> Iterator[list[dict[str, objec
     """一次检索共用墙钟预算，包含排队、向量、可选排序、核验及其间的本地处理。"""
     calls: list[dict[str, object]] = []
     token = _search_usage.set(calls)
+    cache_token = _query_vectors.set({})
     deadline_token = _search_deadline.set(time.monotonic() + timeout_s)
     try:
         yield calls
     finally:
+        _query_vectors.reset(cache_token)
         _search_deadline.reset(deadline_token)
+        _search_usage.reset(token)
+
+
+@contextmanager
+def collect_embedding_usage() -> Iterator[list[dict[str, object]]]:
+    """只采集本线程的字段构建用量，沿用向量客户端原有超时和限流。"""
+    calls: list[dict[str, object]] = []
+    token = _search_usage.set(calls)
+    try:
+        yield calls
+    finally:
         _search_usage.reset(token)
 
 
@@ -554,6 +568,10 @@ class AiClient:
         model = self.config.model_embed.strip()
         # 入库与建索引不在检索上下文中，继续使用原重试策略。
         deadline = _search_deadline.get()
+        cache = _query_vectors.get()
+        key = (model, self.config.model_embed_version, text.strip())
+        if cache is not None and key in cache:
+            return list(cache[key])
         if deadline and any(call["kind"] == "embed" for call in _search_usage.get() or []):
             if not self.group_vector_available:
                 raise AiCallError("补充查询向量未启用或预算不足")
@@ -568,7 +586,10 @@ class AiClient:
                 raise _AttemptError("向量响应的模型与配置不一致", usage=_usage(body))
             return _Result(json.dumps(vector), _usage(body))
 
-        return json.loads(self._run(model, "embed", action, batch_id, deadline=deadline))
+        result = json.loads(self._run(model, "embed", action, batch_id, deadline=deadline))
+        if cache is not None:
+            cache[key] = list(result)
+        return result
 
     def _search_limit(self, *, reserve_verification: bool = False) -> float:
         timeout = self.config.search.timeout_s
@@ -589,9 +610,9 @@ class AiClient:
 
     @property
     def group_vector_available(self) -> bool:
-        return (self.config.search.supplement_group_vector and not isinstance(self, FakeAiClient)
+        return (not isinstance(self, FakeAiClient)
                 and self._search_limit(reserve_verification=True) - time.monotonic() >= 0.5
-                and sum(call["kind"] == "embed" for call in _search_usage.get() or []) == 1)
+                and 1 <= sum(call["kind"] == "embed" for call in _search_usage.get() or []) < 6)
 
     @property
     def review_available(self) -> bool:

@@ -29,6 +29,7 @@ SIMPLE = {
     "ai_tag_batch": "ai.batch_tag",
     "catalog_thumb": "ops.thumbnail_rebuild",
     "embed_index": "ops.vector_rebuild",
+    "field_index": "ops.vector_rebuild",
     "asset_recovery_apply": "recovery.apply",
 }
 
@@ -75,6 +76,7 @@ def job_rules() -> dict[str, ColumnElement[bool]]:
         for key in DELETION_FEATURES}
     return {
         **{key: Job.kind == kind for kind, key in SIMPLE.items() if kind != "ai_tag_batch"},
+        "ops.vector_rebuild": Job.kind.in_(("embed_index", "field_index")),
         "ai.batch_tag": or_(Job.kind == "ai_tag_batch", and_(Job.kind == "ai_tag_product", or_(single, not_(admitted)))),
         "ai.retry": and_(Job.kind == "ai_tag_product", single),
         **deletion_rules,

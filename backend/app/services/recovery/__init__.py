@@ -303,7 +303,9 @@ def rebuild_auxiliary(config: Settings, directory: Path, fs: NasFs, root: str,
                     inputs = vectors.project_inputs(ai, session, {**data, "products": products})
                     model = vectors.model_for(ai, session) if inputs else None
                 if inputs:
+                    from app.services.search.field_index_jobs import prepare_fields, publish_fields
                     vectors.generate(ai, None, model, inputs)
+                    prepare_fields(ai, model, data, set(inputs), None)
                 absolute = safe_join(root, candidate.path)
                 fresh = archive.parse(fs, absolute)
                 if publication.digest(fresh) != candidate.sha or candidate.verified and not publication.confirmed(fs, absolute, fresh, candidate.path):
@@ -320,6 +322,7 @@ def rebuild_auxiliary(config: Settings, directory: Path, fs: NasFs, root: str,
                     session.connection().exec_driver_sql("BEGIN IMMEDIATE")
                     if inputs:
                         vectors.publish_gate(ai, session, model, inputs)
+                        publish_fields(ai, session, model, data, set(inputs))
                     project = session.get(Project, project_id)
                     if project.status != "ingesting":
                         raise ValueError("该项目不在隔离恢复状态")

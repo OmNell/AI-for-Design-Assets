@@ -234,19 +234,20 @@ def test_search_failures_do_not_retry_or_store_provider_messages(tmp_path, datab
         assert all(row.error == "AI接口返回HTTP 503" for row in session.scalars(select(AiCall)))
 
 
-def test_supplemental_embedding_is_opt_in_and_limited_to_one(tmp_path, database):
+def test_search_has_six_unique_queries_independent_of_legacy_group_setting(tmp_path, database):
     for enabled in (True, False):
         with search_client(tmp_path, database, reply, supplement_group_vector=enabled) as client:
             with collect_search_usage() as usage:
                 assert not client.group_vector_available
                 client.embed("黄色笔盒或蓝色桌布", None)
-                assert client.group_vector_available is enabled
-                if enabled:
-                    client.embed("蓝色桌布", None)
+                assert client.group_vector_available
+                client.embed("黄色笔盒或蓝色桌布", None)
+                for value in ("蓝色桌布", "黄色笔盒", "桌布", "黄色", "蓝色"):
+                    client.embed(value, None)
                 assert not client.group_vector_available
                 with pytest.raises(AiCallError, match="补充查询向量"):
-                    client.embed("第三次", None)
-                assert len(usage) == 1 + int(enabled)
+                    client.embed("额外请求", None)
+                assert len(usage) == 6
 
 
 def test_category_check_uses_verifier_once_within_remaining_budget(tmp_path, database):

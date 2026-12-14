@@ -77,6 +77,10 @@ def client_for(ai: AiService, model: Model):
 
 
 def project_inputs(ai: AiService, session: Session, data: Manifest) -> dict[int, str]:
+    return _inputs(data, private_terms(ai, session, data))
+
+
+def private_terms(ai: AiService, session: Session, data: Manifest) -> list[str]:
     nas = ai.auth.config.nas
     project = data["project"]
     metadata = project["archive_review"] or {}
@@ -91,7 +95,7 @@ def project_inputs(ai: AiService, session: Session, data: Manifest) -> dict[int,
     row = session.get(CompanyIndustryMap, project["company_id"]) if project["company_id"] is not None else None
     if row:
         private.extend([row.company_name, *row.aliases])
-    return _inputs(data, private)
+    return private
 
 
 def _inputs(data: Manifest, sensitive: Iterable[str]) -> dict[int, str]:

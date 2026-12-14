@@ -512,7 +512,9 @@ class IngestService:
         with self.auth.database.session() as session:
             model = vectors.model_for(self.ai, session)
             inputs = vectors.project_inputs(self.ai, session, data)
+        from app.services.search.field_index_jobs import prepare_fields, publish_fields
         vectors.generate(self.ai, batch.id, model, inputs)
+        prepare_fields(self.ai, model, data, set(inputs), batch.id)
         # 终审阶段锁住的是工作台内容；SMB 客户端的直接改动需要在发布前再次检查。
         self._verify_files(fs, execution, execution.target, after_rename=True)
         with self.auth.database.session() as session:
@@ -528,6 +530,7 @@ class IngestService:
             if not archive.matches_catalog(session, project, data):
                 raise JobFailure("卡片柜与已核验的入库清单不一致", retryable=False)
             vectors.publish_gate(self.ai, session, model, inputs)
+            publish_fields(self.ai, session, model, data, set(inputs))
             project.status = "active"
             current.status, current.ingest_error = DONE, None
             self._checkpoint(session, current, 9)

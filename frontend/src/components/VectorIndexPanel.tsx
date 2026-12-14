@@ -1,4 +1,5 @@
 import { UnderConstruction, useFeatureVisibility } from './FeatureVisibility'
+import { FieldIndexPanel } from './FieldIndexPanel'
 import { Button, Panel } from './ui'
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -12,6 +13,7 @@ export function VectorIndexPanel() {
   const cache = useQueryClient()
   const key = ['vector-indexes']
   const status = useQuery({ queryKey: key, queryFn: getIndexes, refetchInterval: 3000 })
+  const formal = status.data?.indexes.find(row => row.status === 'formal')
   const [name, setName] = useState('')
   const [version, setVersion] = useState('')
   const mutation = useMutation({
@@ -53,5 +55,6 @@ export function VectorIndexPanel() {
         </form>}
     </>}
     {mutation.error && <p role="alert" className="mt-4 text-red-800">{mutation.error.message}</p>}
+    {formal && <FieldIndexPanel generation={formal.generation} rebuild={rebuild} canSwitch={switchIndex} />}
   </Panel>
 }

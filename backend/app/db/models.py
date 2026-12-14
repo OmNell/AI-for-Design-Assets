@@ -652,3 +652,51 @@ class UsageProject(Base):
     project_id: Mapped[int] = mapped_column(Integer, primary_key=True)
     day: Mapped[date] = mapped_column(Date, index=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+
+
+class FieldIndex(Record, Base):
+    """独立的字段索引代次，绑定当时的综合向量身份。"""
+    __tablename__ = "field_indexes"
+    model_id: Mapped[str] = mapped_column(String)
+    model_version: Mapped[str] = mapped_column(String(64))
+    model_generation: Mapped[int] = mapped_column(Integer)
+    dimension: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String)
+    paused: Mapped[bool] = mapped_column(Boolean, default=False)
+    requests_per_second: Mapped[int] = mapped_column(Integer)
+    calls: Mapped[int] = mapped_column(Integer, default=0)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    __table_args__ = (Index("uq_field_index_live", "model_generation", "status", unique=True,
+                            sqlite_where=text("status IN ('formal', 'candidate')")),)
+
+
+class FieldVector(Record, Base):
+    """相同模型下相同脱敏文本只存储一份，不保存原文。"""
+    __tablename__ = "field_vectors"
+    model_id: Mapped[str] = mapped_column(String)
+    model_version: Mapped[str] = mapped_column(String(64))
+    dimension: Mapped[int] = mapped_column(Integer)
+    text_hash: Mapped[str] = mapped_column(String(64))
+    state: Mapped[str] = mapped_column(String)
+    embedding: Mapped[bytes | None] = mapped_column(LargeBinary)
+    checksum: Mapped[str | None] = mapped_column(String(64))
+    error: Mapped[str | None] = mapped_column(String)
+    __table_args__ = (UniqueConstraint("model_id", "model_version", "dimension", "text_hash",
+                                       name="uq_field_vector_content"),)
+
+
+class ProductFieldEmbedding(Base):
+    __tablename__ = "product_field_embeddings"
+    generation: Mapped[int] = mapped_column(ForeignKey("field_indexes.id"), primary_key=True)
+    product_id: Mapped[int] = mapped_column(ForeignKey("products.id", ondelete="CASCADE"), primary_key=True)
+    field_key: Mapped[str] = mapped_column(String, primary_key=True)
+    vector_id: Mapped[int] = mapped_column(ForeignKey("field_vectors.id"), index=True)
+    source_hash: Mapped[str] = mapped_column(String(64))
+    text_hash: Mapped[str] = mapped_column(String(64))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
+
+
+class SearchRevision(Base):
+    __tablename__ = "search_revision"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)

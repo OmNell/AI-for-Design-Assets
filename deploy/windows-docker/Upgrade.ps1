@@ -51,8 +51,9 @@ function Get-SourceRevision([string]$ImageName, [string]$VolumeName) {
     if ($ImageName -eq 'nas-design-workbench:1.1.23' -and $VolumeName -match '^nas-design-workbench-state-v123-(?:clean|[0-9a-f]{32})$') { return '0030_usage_dashboard' }
     if ($ImageName -eq 'nas-design-workbench:1.1.24' -and $VolumeName -match '^nas-design-workbench-state-v124-(?:clean|[0-9a-f]{32})$') { return '0031_usage_upload_details' }
     if ($ImageName -eq 'nas-design-workbench:1.1.25' -and $VolumeName -match '^nas-design-workbench-state-v125-(?:clean|[0-9a-f]{32})$') { return '0031_usage_upload_details' }
+    if ($ImageName -eq 'nas-design-workbench:1.1.26' -and $VolumeName -match '^nas-design-workbench-state-v126-(?:clean|[0-9a-f]{32})$') { return '0031_usage_upload_details' }
     if ($ImageName -eq $previousTag -and $VolumeName -match '^nas-design-workbench-state-v118-[0-9a-f]{32}$') { return '0028_action_receipts' }
-    throw 'Expected an existing v1.1.25, v1.1.24, v1.1.23, v1.1.22, v1.1.21, v1.1.20, v1.1.19, v1.1.18, v1.1.17 or v1.1.17 review hotfix installation.'
+    throw 'Expected an existing v1.1.26, v1.1.25, v1.1.24, v1.1.23, v1.1.22, v1.1.21, v1.1.20, v1.1.19, v1.1.18, v1.1.17 or v1.1.17 review hotfix installation.'
 }
 
 function Get-ComposeArgs([string]$Folder,[string[]]$ComposeFiles) {
@@ -87,7 +88,7 @@ function Wait-Healthy([string]$Volume, [string]$ImageName = $tag) {
         if ($web.State.Health.Status -eq 'healthy') {
             if ((Get-StateVolume $web) -ne $Volume -or $web.Config.Image -ne $ImageName) { throw 'Unexpected volume or image after upgrade.' }
             if ($ImageName -ne $tag) { return }
-            $check = Get-PythonCommand "import sqlite3; db=sqlite3.connect('file:/state/data/app.db?mode=ro',uri=True); assert db.execute('select version_num from alembic_version').fetchone()==('0031_usage_upload_details',); print('Updated schema verified.')"
+            $check = Get-PythonCommand "import sqlite3; db=sqlite3.connect('file:/state/data/app.db?mode=ro',uri=True); assert db.execute('select version_num from alembic_version').fetchone()==('0032_search_fields',); assert db.execute('select revision from search_revision where id=1').fetchone()[0]>=0; [db.execute('select 1 from '+t+' limit 1') for t in ('field_indexes','field_vectors','product_field_embeddings')]; assert not db.execute('pragma foreign_key_check').fetchone(); print('Updated schema verified.')"
             Invoke-Docker exec $web.Id python -c $check | Out-Host
             return
         }
@@ -145,7 +146,7 @@ try {
         Write-Host "Previous deployment restored on $($model.volumes.state.name). The updated volume remains available at $volume."
         return
     }
-    if ($web.Config.Image -eq $tag) { Write-Host "The update is already installed. Volume $volume"; return }
+    if ($web.Config.Image -eq $tag) { throw 'The running installation already uses the target tag. Do not replace a deployed image with the same version.' }
     $schema = Get-SourceRevision $web.Config.Image $volume
     Assert-VolumeOwner $volume
     $base = @(Get-ComposeArgs $folder $files)

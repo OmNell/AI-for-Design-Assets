@@ -16,6 +16,8 @@ from starlette.exceptions import HTTPException
 
 from app import __version__
 from app.api.search import router as search_router
+from app.api.field_indexes import router as field_indexes_router
+from app.services.search.field_index_jobs import FIELD_JOB, FieldIndexService
 from app.services.search import SearchService
 from app.services.search.indexes import INDEX_JOB, IndexService
 from app.services.search.store import VectorStore
@@ -173,6 +175,8 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
                 logger.info("向量计算后端：%s", store.backend(session))
             indexes = IndexService(ai, store)
             application.state.indexes = indexes
+            application.state.field_indexes = FieldIndexService(ai)
+            jobs.register(FIELD_JOB, application.state.field_indexes.handle, concurrency=1, retries=0, recoverable=True)
             application.state.search = SearchService(ai, application.state.catalog, store)
             remix = RemixService(application.state.catalog, ai, jobs, application.state.search._redactor)
             application.state.remix = remix
@@ -289,6 +293,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     application.include_router(remix_router)
     application.include_router(catalog_router)
     application.include_router(search_router)
+    application.include_router(field_indexes_router)
     static_root = static_dir.resolve()
     application.state.static_index = static_root / "index.html"
 

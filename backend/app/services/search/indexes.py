@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterator
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -42,6 +43,12 @@ def active_products():
 
 def inputs_for(ai: AiService, session: Session, products: list[Product]) -> dict[int, str]:
     inputs: dict[int, str] = {}
+    for data in product_manifests(session, products):
+        inputs.update(vectors.project_inputs(ai, session, data))
+    return inputs
+
+
+def product_manifests(session: Session, products: list[Product]) -> Iterator[dict]:
     by_project: dict[int, list[Product]] = defaultdict(list)
     for product in products:
         by_project[product.project_id].append(product)
@@ -51,14 +58,15 @@ def inputs_for(ai: AiService, session: Session, products: list[Product]) -> dict
         for row in session.scalars(select(ProductTag).where(ProductTag.product_id.in_(ids[offset:offset + 400]))):
             tags[row.product_id].append({"product_id": row.product_id, "field_key": row.field_key,
                 "value": row.value, "confirmation_status": row.confirmation_status})
+    project_ids = list(by_project)
+    projects = {p.id: p for offset in range(0, len(project_ids), 400)
+                for p in session.scalars(select(Project).where(Project.id.in_(project_ids[offset:offset + 400])))}
     for project_id, rows in by_project.items():
-        project = session.get(Project, project_id)
-        data = {"project": {"project_code": project.project_code, "folder_name": project.folder_name,
+        project = projects[project_id]
+        yield {"project": {"project_code": project.project_code, "folder_name": project.folder_name, "project_name": project.project_name,
                 "company_name": project.company_name, "company_id": project.company_id, "archive_review": project.archive_review},
                 "products": [{"id": row.id, "display_name": row.display_name, "free_text": row.free_text} for row in rows],
                 "tags": [tag for row in rows for tag in tags[row.id]]}
-        inputs.update(vectors.project_inputs(ai, session, data))
-    return inputs
 
 
 class IndexService:
@@ -254,6 +262,8 @@ class IndexService:
             raise AppError("formal_index_missing", "未找到正式索引", 409)
         for old in session.scalars(select(EmbeddingIndex).where(EmbeddingIndex.status == "rollback", EmbeddingIndex.generation != row.generation)):
             old.status = "archived"
+        from .field_index_jobs import retire_fields
+        retire_fields(session, self.profile(formal))
         formal.status, row.status = "rollback", "formal"
         setting = session.scalar(select(Setting).where(Setting.key == vectors.FORMAL_MODEL))
         setting.value = {"name": row.name, "version": row.version, "revision": row.revision,

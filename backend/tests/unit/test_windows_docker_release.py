@@ -35,9 +35,13 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert f"Workbench {VERSION} is healthy" in install
     assert health in upgrade and f'$next = "{prefix}' in upgrade
     assert f"$volume -notmatch '^{prefix}[0-9a-f]{{32}}$'" in upgrade
-    assert "('0031_usage_upload_details',)" in upgrade
+    assert STAGE["TARGET_SCHEMA"] == "0032_search_fields"
+    assert f"('{STAGE['TARGET_SCHEMA']}',)" in upgrade
+    assert "select revision from search_revision" in upgrade
+    assert upgrade.index("if ($web.Config.Image -eq $tag) { throw") < upgrade.index("Invoke-Docker image load")
     notes = (DEPLOY / "升级说明.txt").read_text(encoding="utf-8")
-    assert "0031_usage_upload_details" in notes and f"version 为 {VERSION}" in notes
+    assert "0031_usage_upload_details" in notes and STAGE["TARGET_SCHEMA"] in notes
+    assert "同版本覆盖会被阻止" in notes and "version 为新发布版本" in notes
     assert prefix + "clean" in (DEPLOY / "INSTALL.md").read_text(encoding="utf-8")
 
 
@@ -46,6 +50,7 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     (23, "0030_usage_dashboard"),
     (24, "0031_usage_upload_details"),
     (25, "0031_usage_upload_details"),
+    (26, "0031_usage_upload_details"),
 ])
 def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
@@ -102,3 +107,67 @@ def test_stage_preserves_original_and_checks_copied_schema(tmp_path, schema):
     with pytest.raises(SystemExit, match="matching database schema"):
         STAGE["stage"](old, mismatch, next(iter(STAGE["SCHEMAS"] - {schema})))
     assert STAGE["entries"](old) == before
+
+
+def test_v126_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_path):
+    """覆盖真实 0031 表结构、旧版清单、迁移后综合索引及数据卷只读约束。"""
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import func, select
+
+    from app.db.database import BACKEND_DIR, Database
+    from app.db.models import (AiCall, CatalogFile, FieldIndex, FieldVector, Job, Product,
+                               ProductEmbedding, ProductTag, Project, SearchRevision, utcnow)
+    from app.services.backup.format import inventory
+
+    old, new = tmp_path / "original", tmp_path / "upgrade"
+    (old / "configuration").mkdir(parents=True)
+    new.mkdir()
+    source = Database(old / "data")
+    for name in ("configuration/config.yaml", "data/secret.key", ".workbench-migration-v117"):
+        (old / name).write_bytes(b"test fixture")
+    config = Config(str(BACKEND_DIR / "alembic.ini"))
+    config.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+    try:
+        with source.engine.begin() as conn:
+            config.attributes["connection"] = conn
+            command.upgrade(config, "0031_usage_upload_details")
+        with source.session() as session:
+            session.add(Project(id=1, project_code="P1", company_name="历史企业", won=True,
+                                project_name="历史项目", folder_name="P1_历史企业_历史项目"))
+            session.flush()
+            session.add(CatalogFile(id=2, project_id=1, rel_path="杯.jpg", size=80, mtime=3,
+                                    fingerprint="fixture", category="main"))
+            session.flush()
+            session.add(Product(id=3, project_id=1, product_code="P1-001", kind="item", display_name="水杯",
+                                file_id=2, archive_rel_path="杯.jpg", ingested_at=utcnow()))
+            session.flush()
+            session.add(ProductTag(product_id=3, field_key="color", value="蓝色", source="manual",
+                                   confirmation_status="confirmed_value"))
+            session.add(ProductEmbedding(product_id=3, model_id="m", model_version="v", index_generation=1,
+                                         text_hash="a" * 64, dimension=1, embedding=b"1234", state="ready"))
+    finally:
+        source.close()
+    original = inventory(old / "data/app.db")
+    assert "field_vectors" not in original
+    before = STAGE["entries"](old)
+    STAGE["stage"](old, new, "0031_usage_upload_details")
+    target = Database(new / "data")
+    try:
+        target.migrate()
+        target.migrate()
+        upgraded = inventory(new / "data/app.db")
+        assert all(upgraded[name] == data for name, data in original.items())
+        assert upgraded["field_vectors"]["count"] == 0
+        with target.session() as session:
+            for model in (AiCall, Job, FieldIndex, FieldVector):
+                assert session.scalar(select(func.count()).select_from(model)) == 0
+            assert session.get(SearchRevision, 1).revision == 0
+            tag = session.scalar(select(ProductTag))
+            assert tag.value == "蓝色"
+            tag.value = "深蓝色"
+        with target.session() as session:
+            assert session.get(SearchRevision, 1).revision > 0
+        assert STAGE["entries"](old) == before
+    finally:
+        target.close()
