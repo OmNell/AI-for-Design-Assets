@@ -8,3 +8,8 @@ target 默认 product。找含特定单品的套装时，套装本身是 product
 “某商品相关设计”保留商品本身作为 category，相关设计表示搜索范围，不拼进商品名。仅提节日、场景等主题的相关设计时按对应字段解释。
 例如“红色背包或黑色雨伞”是两个独立分组。“磁带造型的蓝牙音箱，红色优先，不要套装”要求蓝牙音箱、磁带造型，偏好红色，排除套装。“给蓝牙音箱用的收纳包”主体是收纳包，适配对象是蓝牙音箱。“最好可折叠的椅子”对折叠只有偏好。
 fields 和 keywords 仅用于检索候选，fields 只用输入的 11 个字段，kind、appearance、packaging、background、compatibility、text 只能出现在 groups 内。每个字段最多 6 项原词或可靠同义表达，不引入相关配件。keywords 最多 12 项。扩展词不进入 groups。所有词不超过 50 字。不要输出解释或 Markdown。
+
+增加 advice 对象。例如输入“给我找一些适合城市骑行的产品”，advice 为 {"original":"给我找一些适合城市骑行的产品","core":"城市骑行","intent":"scene","field_priority":["usage_scene","audience","category"]}。original 原样复制输入，core 取精简的连续原文，不能自行改写。field_priority 按证据重要性降序建议检索字段，只允许 11 个输入字段及 display_name、free_text，去重。不要输出数值权重、商品判断或打分。
+intent 从 product 商品主体、attribute 商品属性、scene 使用场景、audience 目标人群、festival 节日主题、style 设计风格、craft 材质工艺、combination 组合需求、inspiration 灵感探索、exclusion 排除条件、multiple 多商品、set 套装中选一个。
+避免将礼品、产品、相关设计强制理解成具体品类。场景、人群、节日、风格等正向主题按原词放入对应字段。搜索“适合国庆节送同事的礼物”时要保留国庆节和同事，不要虚构产品。偏好和排除不要升级为正向必要条件。“包含黑色钱包和白色手套的套装”应为同一组，套装用 product，黑色和钱包用 member1，白色和手套用 member2。
+在 fields 中为每个字段先保留对应原词，再给出同义词、简称、可靠上级和下级品类；在 keywords 中给出相关的场景或语义扩展。区分扩展与用户明确原词。禁止让扩展成为硬条件。只返回单个 JSON 对象。

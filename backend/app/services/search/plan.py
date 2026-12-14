@@ -2,16 +2,35 @@
 from __future__ import annotations
 
 import re
+from typing import Literal
 
-from pydantic import Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.schemas.search import Conditions, Requirement, SearchGroup, Term
 from app.services.ai.field_catalog import FIXED_FIELDS
-from .intent import _ATTRIBUTE, _ONLY, _REQUEST, _literal_request, interpret
+from .intent import _ATTRIBUTE, _ONLY, _REQUEST, _literal_request, interpret, topical_terms
 from .scoring import fallback
 
 
+class Advice(BaseModel):
+    """模型建议仅影响召回与意图模板，不可用作商品事实或数值权重。"""
+    model_config = ConfigDict(extra="forbid", strict=True)
+    original: str = Field(min_length=1, max_length=250)
+    core: str = Field(min_length=1, max_length=250)
+    intent: Literal["scene", "audience", "festival", "style", "attribute", "product",
+                    "inspiration", "combination", "set", "multiple", "craft", "exclusion"]
+    field_priority: list[str] = Field(default_factory=list, max_length=13)
+
+    @field_validator("field_priority")
+    @classmethod
+    def known_fields(cls, fields: list[str]) -> list[str]:
+        if len(set(fields)) != len(fields) or set(fields) - FIXED_FIELDS.keys() - {"display_name", "free_text"}:
+            raise ValueError("建议检索字段重复或不存在")
+        return fields
+
+
 class Plan(Conditions):
+    advice: Advice | None = None
     groups: list[SearchGroup] = Field(default_factory=list, max_length=8)
     unresolved_spans: list[Term] = Field(default_factory=list, max_length=8)
 
@@ -31,7 +50,7 @@ class Plan(Conditions):
         return {**data, "fields": {key: values for key, values in fields.items() if key not in repeated}}
 
     def summary(self) -> Conditions:
-        return Conditions.model_validate(self.model_dump(exclude={"groups", "unresolved_spans"}))
+        return Conditions.model_validate(self.model_dump(exclude={"groups", "unresolved_spans", "advice"}))
 
     def same_requirements(self, other: Plan) -> bool:
         """条件编号可重排。比较各组的原词、语义角色和约束强度。"""
@@ -104,11 +123,13 @@ def _subject(phrase: str, categories: set[str]) -> tuple[str, str] | None:
     """只拆明确的范围表达。「某某套装」可直接是品类，不据此推断存在成员。"""
     positive = re.split(r"不需要|不要|不含|排除", phrase, maxsplit=1)[0].strip(" ，,。.!！?？")
     head = _REQUEST.sub("", positive).strip()
-    if match := re.fullmatch(r"(?:包含|内含|含)有?\s*(.+?)\s*的套装", head):
+    if match := re.fullmatch(r"(?:包含|内含|含)有?\s*(.+?)\s*的?套装", head):
         return match[1], "套装"
     if match := _RELATED.search(head):
         return head[:match.start()].strip(), ""
     if head.casefold() not in categories:
+        if match := re.fullmatch(rf"(.+?)[，,\s]+(?:{_ONLY})套装", head):
+            return match[1], "套装"
         if match := re.fullmatch(rf"(.+?)(?:的|[，,\s]*(?:{_ONLY})?)单品", head):
             return match[1], "单品"
         if re.search(_ONLY, positive) and (match := re.fullmatch(r"单品[，,\s]*(.+)", head)):
@@ -116,14 +137,32 @@ def _subject(phrase: str, categories: set[str]) -> tuple[str, str] | None:
     return None
 
 
+def _members(head: str, index: int) -> SearchGroup | None:
+    """并列主体只代表不同成员，不能把两条颜色或品类合并成字段值列表。"""
+    parts = re.split(r"以及|加上|与|和|、|及|\+", head)
+    if not 2 <= len(parts) <= 8:
+        return None
+    must = [Requirement(id=1, field="kind", span="套装")]
+    prefer = []
+    for position, part in enumerate(parts, 1):
+        fields, required = _literal_request(part.strip(), explicit_subject=True)
+        if "category" not in required:
+            return None
+        for key, terms in fields.items():
+            rule = Requirement(id=len(must) + len(prefer) + 1, target=f"member{position}", field=key, span=terms[0])
+            (must if key in required else prefer).append(rule)
+    return SearchGroup(id=index, must=must, prefer=prefer)
+
+
 def _literal_group(phrase: str, index: int, categories: set[str]) -> SearchGroup | None:
     """只在能够还原整段条件时用于离线放行，不从分词或模型扩展推断主体。"""
     phrase = phrase.strip(" ，,。.!！?？")
+    if match := re.fullmatch(r"((?:不要|不需要|不含|排除)[^，,；;]+)[，,；;](.+)", phrase):
+        phrase = match[2].strip() + "，" + match[1]
     scope = _subject(phrase, categories)
     head, kind = scope or (_REQUEST.sub("", phrase).strip(" ，,。.!！?？"), "")
-    if scope and re.search(r"与|及|且|加上", head):
-        return None
-    fields, required = _literal_request(head if scope else phrase, explicit_subject=bool(scope))
+    if scope and not kind:
+        head = re.sub(r"^(?:关于|有关)", "", head)
     negative = fallback(phrase).exclude
     if kind == "套装" and negative:
         # 排除项可能约束套装本身，也可能约束其中一个成员，交由模型确定归属。
@@ -134,7 +173,16 @@ def _literal_group(phrase: str, index: int, categories: set[str]) -> SearchGroup
         r"(?:不要|排除|不含|不需要)[^，,；;\s]+[，,；;\s]+(?!不要|排除|不含|不需要)\S", phrase
     )):
         return None
+    if kind == "套装" and re.search(r"与|和|及|加上|、|\+", head):
+        return _members(head, index)
+    if scope and re.search(r"与|及|且|加上", head):
+        return None
     known = head.casefold() in categories
+    topic = topical_terms(head) if not kind and not known and not negative else {}
+    if topic:
+        fields, required = topic, list(topic)
+    else:
+        fields, required = _literal_request(head if scope else phrase, explicit_subject=bool(scope))
     color_prefix = (head[1:].casefold() in categories
                     and re.fullmatch("[红橙黄绿青蓝紫黑白灰棕粉].+", head) is not None)
     if not fields or (fields == {"category": [head]} and not known and color_prefix):
@@ -170,6 +218,12 @@ def literal_groups(query: str, categories: set[str]) -> list[SearchGroup]:
     parts = re.split(r"(?:或者|或)", query)
     if len(parts) > 8:
         return []
+    if len(parts) > 1 and all(_ATTRIBUTE.fullmatch(part.strip()) for part in parts[:-1]):
+        fields, _ = _literal_request(parts[-1])
+        if "category" in fields and len(fields) == 2:
+            shared = next(key for key in fields if key != "category")
+            if all(_field(part.strip()) == shared for part in parts[:-1]):
+                parts = [part.strip() + "的" + fields["category"][0] for part in parts[:-1]] + [parts[-1]]
     groups = []
     for index, part in enumerate(parts, 1):
         group = _literal_group(part.strip(), index, categories)
@@ -252,6 +306,9 @@ def build_plan(query: str, parsed: Plan | None, categories: set[str]) -> tuple[P
     """分组优先。完整字面规则可修正丢失的主体、跨组配对和偏好。"""
     literal = literal_groups(query, categories)
     groups = parsed.groups if parsed else []
+    advice = parsed.advice if parsed else None
+    if advice and (advice.original != query or advice.core not in query or not advice.core.strip()):
+        raise ValueError("原话或核心语义不是查询原文")
     if groups:
         if (len({g.id for g in groups}) != len(groups)
                 or any(r.span not in query for g in groups for r in g.rules)
@@ -283,7 +340,9 @@ def build_plan(query: str, parsed: Plan | None, categories: set[str]) -> tuple[P
                 groups = literal
         else:
             groups = _preserve_head(query, groups, categories)
-        return summarize(groups, parsed.summary()), not parsed.unresolved_spans
+        plan = summarize(groups, parsed.summary())
+        plan.advice = advice
+        return plan, not parsed.unresolved_spans
     if literal and (len(literal) > 1 or _RELATED.search(query)
                     or any(r.field == "kind" for g in literal for r in g.must)):
         # 已拆出商品和范围，避免旧版解析器再次把「商品名+单品」当作完整品类。
@@ -291,4 +350,10 @@ def build_plan(query: str, parsed: Plan | None, categories: set[str]) -> tuple[P
     recall = interpret(query, parsed.summary() if parsed else None)
     if literal:
         return summarize(literal, recall), False
+    # 降级时仍识别口语名词。明确的模型主题解释优先，未知长句不擅自切成品类。
+    if not recall.fields and not recall.exclude:
+        head = _REQUEST.sub("", query).strip(" ，,。.!！?？")
+        fields, required = _literal_request(head, explicit_subject=True)
+        if fields and "category" in fields:
+            recall = Conditions(fields=fields, required_fields=required)
     return summarize(_from_fields(query, recall), recall), False

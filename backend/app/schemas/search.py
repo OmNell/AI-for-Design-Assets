@@ -78,6 +78,53 @@ class SearchGroup(BaseModel):
 
 VerificationStatus = Literal["not_applicable", "verified", "partial", "local", "uncertain", "no_candidates"]
 
+SEARCH_FIELDS = {"display_name": "商品名称", **FIXED_FIELDS, "free_text": "商品描述"}
+FieldValue = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+
+
+class FocusField(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    field: str
+    value: str = Field(default="", max_length=120)
+    required: bool = False
+
+    @field_validator("field")
+    @classmethod
+    def known(cls, value: str) -> str:
+        if value not in SEARCH_FIELDS:
+            raise ValueError("未知的优先匹配字段")
+        return value
+
+    @field_validator("value")
+    @classmethod
+    def trimmed(cls, value: str) -> str:
+        return value.strip()
+
+
+class RuleEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    group_id: int = Field(ge=1, le=8)
+    rule_id: int = Field(ge=1, le=99)
+    value: FieldValue
+
+
+class SearchPage(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    snapshot: str = Field(pattern=r"^[0-9a-f]{32}$")
+    threshold: Literal[90, 70, 50, 30]
+    offset: int = Field(ge=0, default=0)
+    limit: int = Field(default=20, ge=1, le=100)
+
+
+class SuggestionQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    field: str = Field(min_length=1, max_length=32)
+    q: str = Field(default="", max_length=120)
+
+
+class SearchSuggestions(BaseModel):
+    values: list[str]
+
 
 class SearchRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -88,8 +135,22 @@ class SearchRequest(BaseModel):
     industry: str = Field(default="", max_length=120)
     company: str = Field(default="", max_length=120)
     remove: list[str] = Field(default_factory=list, max_length=24)
-    limit: int = Field(default=10, ge=1, le=10)
+    limit: int = Field(default=20, ge=1, le=100)
     include_candidates: bool = False
+    focus: list[FocusField] = Field(default_factory=list, max_length=13)
+    edits: list[RuleEdit] = Field(default_factory=list, max_length=24)
+
+    @model_validator(mode="after")
+    def valid_focus(self) -> Self:
+        if self.mode == "quick":
+            if self.focus or self.edits or ("limit" in self.model_fields_set and self.limit > 10):
+                raise ValueError("快速搜索最多返回十件商品，不支持 AI 搜索条件")
+            self.limit = min(self.limit, 10)
+        if len(self.focus) != len({item.field for item in self.focus}):
+            raise ValueError("请合并同一字段的多个值")
+        if len(self.edits) != len({(item.group_id, item.rule_id) for item in self.edits}):
+            raise ValueError("不能重复编辑同一条件")
+        return self
 
 
 class ClickRequest(BaseModel):
@@ -104,6 +165,15 @@ class CallUsage(BaseModel):
     input_tokens: int
     output_tokens: int
     success: bool
+
+
+class ScoreDetail(BaseModel):
+    field: str
+    term: str
+    score: float
+    evidence: str
+    weight: float
+    target: str
 
 
 class SearchHit(BaseModel):
@@ -127,6 +197,10 @@ class SearchHit(BaseModel):
     keyword_score: float
     similarity: float | None
     reason: str
+    score: int | None = Field(default=None, ge=0, le=100)
+    details: list[ScoreDetail] = Field(default_factory=list)
+    caps: list[str] = Field(default_factory=list)
+    sources: list[str] = Field(default_factory=list)
 
 
 class SearchProjectHit(ProjectRow):
@@ -158,6 +232,19 @@ class SearchResult(BaseModel):
     field_labels: dict[str, str]
     usage: list[CallUsage]
     elapsed_ms: int
+    intent: str = ""
+    core: str = ""
+    base_weights: dict[str, float] = Field(default_factory=dict)
+    weights: dict[str, float] = Field(default_factory=dict)
+    terms: dict[str, str] = Field(default_factory=dict)
+    tiers: dict[str, int] = Field(default_factory=dict)
+    threshold: int | None = None
+    total: int = 0
+    has_more: bool = False
+    snapshot: str | None = None
+    scoring_version: str = ""
+    channels: dict[str, int] = Field(default_factory=dict)
+    field_generation: int | None = None
 
 
 class BuildIndex(BaseModel):

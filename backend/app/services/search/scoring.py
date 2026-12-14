@@ -148,12 +148,9 @@ def fallback(query: str) -> Conditions:
     negated = re.findall(r"(?:不需要|不要|不含|排除掉|排除)\s*([^，,。；;\s]+)", query)
     positive = re.split(r"不要|不含|排除|不需要", query, maxsplit=1)[0]
     terms = [word for word in re.split(r"[\s，,。；;、：:/]+", positive) if word]
-    # 保留整词。中文长句的相邻双字提供保守的关键词降级。
-    expanded = [word[:50] for word in terms[:12]]
-    for term in terms:
-        if len(term) >= 5 and re.fullmatch(r"[\u3400-\u9fff]+", term):
-            expanded.extend(term[index:index + 2] for index in range(0, len(term) - 1))
-    return Conditions(keywords=list(dict.fromkeys(expanded))[:12], exclude=[term[:50] for term in negated[:8]])
+    # 只保留原词。相邻字词不代表独立需求，切词和对象绑定在意图层完成。
+    return Conditions(keywords=list(dict.fromkeys(word[:50] for word in terms))[:12],
+                      exclude=[term[:50] for term in negated[:8]])
 
 
 def fuse(lexical_ids: list[int], vector_ids: list[int], limit: int = 60) -> list[int]:
