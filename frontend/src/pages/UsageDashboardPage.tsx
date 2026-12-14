@@ -11,6 +11,7 @@ import { useAuthStore } from '../stores/auth'
 import { UploadRecords } from '../components/usage/UploadRecords'
 import { MemberRecords } from '../components/usage/MemberRecords'
 import { SensitiveRecords } from '../components/usage/SensitiveRecords'
+import { SearchRecords } from '../components/usage/SearchRecords'
 import { RecentRecords } from '../components/usage/RecentRecords'
 import '../components/usage/usage.css'
 import '../components/usage/records.css'
@@ -19,6 +20,7 @@ const sections: { key: UsageView; label: string; icon: IconName; admin?: boolean
   {key: 'overview', label: '数据概览', icon: 'chart'},
   {key: 'members', label: '成员明细', icon: 'users', admin: true},
   {key: 'uploads', label: '上传明细', icon: 'upload'},
+  {key: 'search', label: '检索分析', icon: 'search', admin: true},
   {key: 'sensitive', label: '敏感操作', icon: 'shield', admin: true},
 ]
 
@@ -73,7 +75,8 @@ export function UsageDashboardPage() {
   const denied = query.error instanceof ApiError && (query.error.status === 401 || query.error.status === 403)
   const data = denied ? undefined : query.data
   const team = !!user?.roles.includes('admin') && !denied && data?.can_view_team !== false
-  const view = !team && (section === 'members' || section === 'sensitive') ? 'overview' : section
+  const available = sections.filter(item => (!item.admin || team) && (item.key !== 'search' || data?.can_view_team))
+  const view = available.some(item => item.key === section) ? section : 'overview'
   const days = [...(data?.days ?? [])].sort((a,b) => a.date.localeCompare(b.date))
   const selected = days.find(day => day.date === data?.selected_date)
   const currentDetail = days.find(day => day.date === detail)
@@ -99,7 +102,7 @@ export function UsageDashboardPage() {
         if (event.target.validity.valid) selectDate(event.target.value)
       }}/>
     </div></header>
-    <nav className="usage-sections" aria-label="看板视图">{sections.filter(item => !item.admin || team).map(item =>
+    <nav className="usage-sections" aria-label="看板视图">{available.map(item =>
       <button type="button" key={item.key} aria-pressed={view === item.key} onClick={() => open(item.key)}>
         <Icon name={item.icon}/>{item.key === 'uploads' && !team ? '我的上传' : item.label}
       </button>)}</nav>
@@ -123,6 +126,7 @@ export function UsageDashboardPage() {
         {period.end < data.coverage_start ? '所选时段未采集使用数据。' : '仅显示已采集时段的记录。'} 自 {start} 起采集。
       </p>}
       {view === 'sensitive' && team && <SensitiveRecords key={recordsKey} period={period} person={person} select={setPerson}/>}
+      {period.end >= data.coverage_start && view === 'search' && team && <SearchRecords key={recordsKey} period={period}/>}
       {period.end >= data.coverage_start && view === 'members' && team && <MemberRecords key={recordsKey} period={period} open={open}/>}
       {period.end >= data.coverage_start && view === 'uploads' && <UploadRecords key={recordsKey} period={period}
         team={team} person={team ? person : undefined} select={setPerson}/>}

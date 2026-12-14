@@ -112,6 +112,9 @@ function records(team = true) {
       items:[{...person, ...known, active_days:1, last_active:known.date}] })
     if (url.endsWith('/uploads')) return json({ ...paging, users:1, bytes:8192, batches:1, new_files:0, extra_files:1, main_files:0,
       unknown_files:0, untimed_files:0, people:[{...person, files:1, batches:1, bytes:8192}], items:[file] })
+    if (url.endsWith('/search')) return json({ searches:5, manual:3, degraded:1, avg_ms:315.5,
+      calls:7, input_tokens:1234, output_tokens:258, popular:[{name:'竹编礼篮',count:4}], fields:[{name:'usage_scene',count:3}],
+      zero:[{name:'夜光杯',count:1}], low:[{name:'居家装饰',count:2}] })
     if (url.endsWith('/sensitive')) return json({...paging, high:1, failed:0, items:[eventRow]})
     throw new Error(url)
   }))
@@ -142,6 +145,7 @@ it('普通用户只请求本人的上传，敏感记录和团队入口均不可�
   expect(requests).toHaveLength(0)
   expect(container.textContent).not.toContain('敏感操作')
   expect(container.textContent).not.toContain('成员明细')
+  expect(container.textContent).not.toContain('检索分析')
   click('我的上传')
   await until(() => !!container.querySelector('.upload-table'))
   expect(requests[0].filter).toMatchObject({ scope:'self', start:known.date, end:known.date })
@@ -186,4 +190,22 @@ it('采集前的日期不把缺少上传信息显示成零条，仍能检查当�
   await until(() => container.textContent!.includes('当日尚未开始采集上传记录'))
   expect(calls.some(url => url.endsWith('/sensitive'))).toBe(true)
   expect(calls.some(url => url.endsWith('/uploads'))).toBe(false)
+})
+
+it('管理员可查看检索质量、重点字段和调用量，权限撤回后不显示旧查询', async () => {
+  const { requests, deny } = records()
+  await until(() => !!container.querySelector('.record-recent'))
+  expect(requests.some(request => request.url.endsWith('/search'))).toBe(false)
+  click('检索分析')
+  await until(() => container.textContent!.includes('竹编礼篮'))
+  expect(requests.at(-1)).toEqual({ url: '/api/usage/dashboard/search', filter: { start: known.date, end: known.date } })
+  for (const text of ['使用场景', '夜光杯', '居家装饰', '315.5 毫秒', '模型调用 7 次', '输入 1,234 Token', '输出 258 Token']) {
+    expect(container.textContent).toContain(text)
+  }
+  click('近 7 天')
+  await until(() => requests.at(-1)?.filter.start === '2026-12-02' && container.textContent!.includes('竹编礼篮'))
+  deny()
+  act(() => container.querySelector<HTMLButtonElement>('button[aria-label="刷新明细"]')!.click())
+  await until(() => container.textContent!.includes('访问权限已撤回'))
+  expect(container.textContent).not.toContain('竹编礼篮')
 })

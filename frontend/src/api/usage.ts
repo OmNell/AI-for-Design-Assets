@@ -42,8 +42,16 @@ export function usageExportUrl(date: string, days: UsageRange) {
   return '/api/usage/dashboard/export?' + new URLSearchParams({ date, days: String(days) })
 }
 
-export type UsageView = 'overview' | 'members' | 'uploads' | 'sensitive'
+export type UsageView = 'overview' | 'members' | 'uploads' | 'search' | 'sensitive'
 export interface Period { start: string; end: string }
+export interface SearchFrequency { name: string; count: number }
+export interface SearchUsage {
+  popular: SearchFrequency[]; zero: SearchFrequency[]; low: SearchFrequency[]; fields: SearchFrequency[]
+  searches: number; avg_ms: number; calls: number; input_tokens: number; output_tokens: number; degraded: number; manual: number
+}
+export function getSearchUsage(period: Period, signal: AbortSignal) {
+  return request<SearchUsage>('/api/usage/dashboard/search', { method: 'POST', body: JSON.stringify(period), signal })
+}
 export interface Person { user_id: number; username: string; display_name: string | null }
 export type Member = Person & { active_days: number; last_active: string | null } &
   Record<Exclude<keyof UsageDay, 'status' | 'date' | 'active'>, number>

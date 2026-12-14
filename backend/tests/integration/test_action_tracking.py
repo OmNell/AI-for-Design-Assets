@@ -20,8 +20,8 @@ def test_mutation_routes_have_an_explicit_policy():
         "auth": {"login", "logout"}, "catalog": {"many"}, "features": {"preview"},
         "ai_runtime": {"test_connection"}, "nas_settings": {"browse", "connect", "validate"},
         "postops": {"precheck"},
-        "search": {"search", "click"},
-        "usage": {"activity", "members", "uploads", "sensitive"},  # 活跃记录按账号和日期去重，三个明细接口仅查询。
+        "search": {"search", "click", "page", "suggestions"},
+        "usage": {"activity", "members", "uploads", "sensitive", "search_statistics"},  # 活跃记录按账号和日期去重，明细和检索统计接口仅查询。
         "upload": {"precheck", "pause", "chunk", "complete"},
     }
     exempt = {(module, name) for module, names in specialised.items() for name in names}

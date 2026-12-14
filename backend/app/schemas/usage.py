@@ -132,3 +132,22 @@ class SensitiveEvents(Records):
     high: int
     failed: int
     items: list[SensitiveEvent]
+
+
+class SearchFrequency(BaseModel):
+    name: str
+    count: int
+
+
+class SearchStats(BaseModel):
+    popular: list[SearchFrequency]
+    zero: list[SearchFrequency]
+    low: list[SearchFrequency]
+    fields: list[SearchFrequency]
+    searches: int
+    manual: int
+    degraded: int
+    avg_ms: int
+    calls: int
+    input_tokens: int
+    output_tokens: int

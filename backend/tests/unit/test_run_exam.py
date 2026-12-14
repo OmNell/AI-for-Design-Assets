@@ -168,3 +168,14 @@ def test_exam_reports_per_category_recall_verification_and_usage_including_faile
     assert result["ai_calls"] == 2 and result["input_tokens"] == 14
     rank = next(row for row in result["usage_by_model"] if row["kind"] == "rank")
     assert rank["model"] == "复核" and rank["failures"] == rank["calls"] == 1
+
+
+def test_v21_separates_false_high_scores_from_weak_references_and_checks_order():
+    reply = _result(["A", "B", "C"], status="local")
+    reply["scoring_version"] = "2.1-test"
+    for product, score in zip(reply["products"], (99, 90, 35)):
+        product["score"] = score
+    report = run_exam.evaluate([dict(query="露营", products=["A"], allowed_products=["C"], forbidden_products=["B"],
+                            levels={"A": 90, "C": 30}, before=[["C", "A"]])], lambda _: reply)
+    assert report["false_high_rate"] == .5 and report["zero_rate"] == 0
+    assert report["scoring_errors"] == [dict(query="露营", order=["C", "A"])]

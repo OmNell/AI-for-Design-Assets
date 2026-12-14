@@ -147,6 +147,8 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
     lane_details = []
     product_metrics, project_metrics = _Metrics(), _Metrics()
     statuses, decisions = Counter(), Counter()
+    quality = Counter()
+    scoring_errors = []
     retained = retention_total = lost_only = single_positive = 0
     group_hits = groups_total = 0
     diagnostics = []
@@ -189,7 +191,8 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
             counts = result.get("verification_counts", {})
             if not isinstance(counts, dict) or any(type(value) is not int or value < 0 for value in counts.values()):
                 raise ValueError("核验计数无效")
-            finished = status in {"legacy", "not_applicable", "verified", "no_candidates"}
+            finished = status in {"legacy", "not_applicable", "verified", "no_candidates"} or (
+                status == "local" and bool(result.get("scoring_version")))
             verified = result.get("verification_candidate_codes")
             if verified is not None:
                 verified = _codes(verified)
@@ -204,6 +207,25 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
             project_metrics.add(project_labels, [], set(), finished=False, failed=True)
             misses.append({"query": query, "reason": "接口错误或返回结构无效"})
             continue
+        quality["zero"] += int(not products and not projects)
+        if result.get("scoring_version"):
+            scores = {p["product_code"]: p["score"] for p in result["products"]}
+            for code, score in scores.items():
+                labelled = product_labels.complete or code in (
+                    product_labels.expected | product_labels.allowed | product_labels.forbidden)
+                if score >= 90 and labelled:
+                    quality["high"] += 1
+                    quality["wrong_high"] += int(code not in product_labels.expected | product_labels.allowed)
+            levels = case.get("levels", {})
+            if not isinstance(levels, dict) or any(v not in [30, 50, 70, 90] for v in levels.values()):
+                raise ValueError("levels 应为商品编号到分档起点的映射")
+            for code, target in levels.items():
+                actual = next((t for t in [90, 70, 50, 30] if scores.get(code, 0) >= t), None)
+                if actual != target:
+                    scoring_errors.append(dict(query=query, code=code, expected=target, actual=actual))
+            for first, second in case.get("before", []):
+                if first not in products or second not in products or products.index(first) >= products.index(second):
+                    scoring_errors.append(dict(query=query, order=[first, second]))
         elapsed.append(timing)
         degraded += int(bool(result.get("degraded")))
         for pair, totals in usage.items():
@@ -273,6 +295,9 @@ def evaluate(cases: list[dict[str, Any]], search: Callable[[str], dict[str, Any]
     prompt = sum(t["input_tokens"] for t in usage_totals.values())
     completion = sum(t["output_tokens"] for t in usage_totals.values())
     return {"cases": len(cases), "errors": errors, "degraded_queries": degraded,
+            "zero_rate": _ratio(quality["zero"], len(elapsed)),
+            "false_high_rate": _ratio(quality["wrong_high"], quality["high"]),
+            "high_results": quality["high"], "wrong_high": quality["wrong_high"], "scoring_errors": scoring_errors,
             "candidate_recall": covered / correct if correct else None,
             "top3_hit_rate": top3 / measured if measured else None, "top10_hit_rate": top10 / measured if measured else None,
             "empty_correct": empty_ok, "empty_cases": empty_total, "empty_accuracy": empty_ok / empty_total if empty_total else None,
@@ -316,7 +341,19 @@ def main() -> int:
         def search(query: str, mode: SearchMode) -> dict:
             result = client.post("/api/search", json={"query": query, "mode": mode, "include_candidates": True})
             result.raise_for_status()
-            return result.json()
+            data = result.json()
+            # 用同一个可见快照覆盖全部档位，不能把折叠状态统计成漏搜。
+            if mode == "semantic" and data.get("snapshot"):
+                total = sum(data["tiers"].values())
+                while len(data["products"]) < total:
+                    page = client.post("/api/search/page", json={"snapshot": data["snapshot"], "threshold": 30,
+                                       "offset": len(data["products"]), "limit": 100})
+                    page.raise_for_status()
+                    extra = page.json()
+                    if extra.get("usage") or not extra["products"] or extra["snapshot"] != data["snapshot"]:
+                        raise ValueError("相同检索快照的分档返回异常")
+                    data["products"].extend(extra["products"])
+            return data
 
         for mode in modes:
             summaries[mode] = evaluate(document["cases"], lambda query: search(query, mode), mode=mode,

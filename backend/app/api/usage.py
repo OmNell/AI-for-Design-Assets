@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.dependencies import client_host
 from app.db.models import User, UserSession, utcnow
 from app.errors import AppError
-from app.schemas.usage import MemberFilter, Members, Period, SensitiveEvents, SensitiveFilter, UploadFilter, Uploads
+from app.schemas.usage import MemberFilter, Members, Period, SearchStats, SensitiveEvents, SensitiveFilter, UploadFilter, Uploads
 from app.services.auth.service import COOKIE_NAME, LoginContext, is_expired
 from app.services.oplog import OplogService
 from app.services.usage import CST, read_dashboard, record_activity
@@ -162,3 +162,12 @@ def export(request: Request, login: Login, selected_date: SelectedDay = None, da
     return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv; charset=utf-8",
                     headers={"Cache-Control": "no-store", "Content-Disposition":
                              f'attachment; filename="usage-{report.selected_date}-{days}d.csv"'})
+
+
+@router.post("/dashboard/search")
+def search_statistics(request: Request, response: Response, login: Login, body: Period) -> SearchStats:
+    from app.services.usage.search import statistics
+
+    check_period(response, body)
+    with record_access(request, login, team=True) as session:
+        return SearchStats.model_validate(statistics(session, body, excluded_accounts(request)))
