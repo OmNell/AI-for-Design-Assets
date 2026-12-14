@@ -20,7 +20,7 @@ from app.errors import AppError
 from app.tag_values import concrete_value, split_terms
 from app.schemas.catalog import ProjectFilters
 from app.schemas.search import ClickRequest, Conditions, SearchConditions, SearchGroup, SearchHit, SearchProjectHit, SearchRequest, SearchResult
-from app.services.ai.client import AiCallError, collect_search_usage
+from app.services.ai.client import AiCallError, AiResponseFormatError, collect_search_usage
 from app.services.ai.field_catalog import FIXED_FIELDS, fixed_fields
 from app.services.ai.orchestrator import AiService
 from app.services.auth.service import LoginContext
@@ -36,7 +36,7 @@ from .evidence import Review, direct_check, evaluate, evidence, proof
 from .intent import PAPER_SIZE
 from .plan import Plan, build_plan, literal_groups
 from .recall import Pool, collect
-from .scoring import Candidate
+from .scoring import Candidate, category_terms
 from .store import VectorStore
 
 CANDIDATE_LIMIT = 60
@@ -129,7 +129,7 @@ class SearchService:
                       for row in fixed_fields(session)]
             prompts = [vectors.text_hash(files("app").joinpath("prompts", name).read_text(encoding="utf-8"))
                        for name in ("query_understanding.txt", "ranking.txt")]
-            signature = ["evidence-groups-v1", self.auth.config.ai_mode, query, config.search_query_model,
+            signature = ["evidence-groups-v2", self.auth.config.ai_mode, query, config.search_query_model,
                          config.base_url, config.model_text_version, fields, prompts]
             key = vectors.text_hash(json.dumps(signature, ensure_ascii=False, sort_keys=True))
             cached = session.get(QueryCache, key)
@@ -158,10 +158,13 @@ class SearchService:
             if warnings or not complete or not plan.same_requirements(parsed):
                 # 缓存不包含推断的库内品类、删减过的解释或未验证的旧版响应。
                 return plan, None
-        except (AiCallError, ValueError):
+        except (AiCallError, ValueError) as exc:
             if cached_conditions is not None:
                 self._invalidate(key)
-            warnings.append("AI 查询解释不完整，已保留原话并使用本地解析")
+            if isinstance(exc, (AiResponseFormatError, ValueError)):
+                warnings.append("AI 返回的查询条件未通过校验，已按原话在本地解析")
+            else:
+                warnings.append("AI 查询解释未完成，已按原话在本地解析")
             plan, _ = build_plan(query, None, categories)
             safe = self._scrub_conditions(plan.summary(), redactor, warnings, query)
             return Plan(**safe.model_dump(), groups=plan.groups), None
@@ -374,8 +377,11 @@ class SearchService:
 
         try:
             review = verify("rank", selected)
-        except (ValueError, AiCallError):
-            warnings.append("AI 核验未完成，仅展示本地能确认全部要求的商品")
+        except (ValueError, AiCallError) as exc:
+            if isinstance(exc, (AiResponseFormatError, ValueError)):
+                warnings.append("AI 返回的商品核验结果无效，仅展示本地能确认全部要求的商品")
+            else:
+                warnings.append("AI 核验未完成，仅展示本地能确认全部要求的商品")
             review = Review(status="local")
             by_id = {g.id: g for g in local_groups}
             for pid in selected:
@@ -588,11 +594,16 @@ class SearchService:
                 review.status = "no_candidates"
                 cache_key = None
                 categories: set[str] = set()
-                for pid, row in candidates.items():
-                    name = row.tags.get("category")
-                    if name and name in private_query and name not in categories and accessible(pid):
-                        categories.add(name)
                 if private_query:
+                    # 先按查询筛掉无关标签，只有主图可读的已确认品类才能影响条件解析。
+                    folded = private_query.casefold()
+                    for pid, row in candidates.items():
+                        value = row.tags.get("category")
+                        if not value:
+                            continue
+                        matches = {term for term in category_terms(value) if term in folded and term not in categories}
+                        if matches and accessible(pid):
+                            categories.update(matches)
                     plan, cache_key = self._understand(private_query, redactor, warnings, categories)
                     plan = plan.edited(body.remove)
                 if not plan.groups:

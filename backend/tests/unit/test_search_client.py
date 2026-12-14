@@ -201,6 +201,8 @@ def test_search_requests_json_for_compatible_models_only(tmp_path, database, mod
         assert body["model"] == model
         if model == "other-model":
             assert "enable_thinking" not in body and "response_format" not in body
+        elif model == "qwen4-max":
+            assert "response_format" not in body and body["enable_thinking"] is False
         else:
             assert body["response_format"] == {"type": "json_object"} and body["enable_thinking"] is False
             assert "JSON" in body["messages"][0]["content"]

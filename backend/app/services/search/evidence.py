@@ -14,12 +14,11 @@ from app.schemas.search import Requirement, SearchGroup, VerificationStatus
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.tag_values import split_terms
 from .intent import PAPER_SIZE
-from .scoring import Candidate, _COLOR_SHADES, _confirmed_match
+from .scoring import Candidate, KNOWN_COLORS, _confirmed_match, color_values
 
 LABELS = {**FIXED_FIELDS, "name": "名称", "kind": "类型", "description": "描述"}
 IDENTITY = {"category", "name", "material_name"}
 DETAIL = {"description", "name", "structure", "style", "craft"}
-SHADES = set("红橙黄绿青蓝紫黑白灰棕金银粉咖") | {v for group in _COLOR_SHADES.values() for v in group}
 UNITS = {"l": ("volume", 1000), "升": ("volume", 1000), "ml": ("volume", 1), "毫升": ("volume", 1),
          "cm": ("length", 10), "厘米": ("length", 10), "mm": ("length", 1), "毫米": ("length", 1),
          "kg": ("mass", 1000), "千克": ("mass", 1000), "g": ("mass", 1), "克": ("mass", 1)}
@@ -56,9 +55,8 @@ def conflict(rule: Requirement, facts: dict[str, str], excluded: bool) -> bool:
             return bool(other and other[0] == quantity[0])
         return bool(PAPER_SIZE.fullmatch(term) and PAPER_SIZE.fullmatch(value))
     if key == "color":
-        values = split_terms(value)
-        return (term.removesuffix("色") in SHADES and bool(values)
-                and all(item.removesuffix("色") in SHADES for item in values))
+        values = color_values(value)
+        return term.removesuffix("色") in KNOWN_COLORS and bool(values) and values <= KNOWN_COLORS
     return False
 
 

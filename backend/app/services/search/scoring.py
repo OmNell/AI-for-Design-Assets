@@ -39,26 +39,77 @@ _COLOR_SHADES = {
     "灰": ("浅灰", "深灰", "银灰", "炭灰"),
     "白": ("纯白", "米白", "乳白", "象牙白"),
 }
+_COLOR_FAMILIES = {shade: hue for hue, shades in _COLOR_SHADES.items() for shade in shades}
+KNOWN_COLORS = set("红橙黄绿青蓝紫黑白灰棕金银粉咖") | _COLOR_FAMILIES.keys()
+_COLOR_ALIAS = re.compile(r"([\u3400-\u9fff]+)\s*\(\s*([\u3400-\u9fff]+)\s*\)")
+_COLOR_CONTEXT = re.compile(r"非|不|仅|除外|包装|外盒|背景|图案|印花|配件|点缀")
 # 使用已有字段中的完整词值。分隔英文短语会把 towel rack 错当成 towel。
 _FIELD_SEPARATOR = re.compile(r"[、，,；;/\n]+|(?<=[\u3400-\u9fff])\s+(?=[\u3400-\u9fff])")
-_CATEGORY_MODIFIERS = re.compile(r"(?:运动|户外|旅行|便携|家用|家居|商务|酒店|儿童|纯棉|全棉|不锈钢|陶瓷|玻璃)+")
+
+
+def _annotated_color(part: str) -> str:
+    match = _COLOR_ALIAS.fullmatch(part)
+    if not match:
+        return part
+    base, alias = (word.removesuffix("色") for word in match.groups())
+    hue = _COLOR_FAMILIES.get(base, base)
+    if base not in KNOWN_COLORS or _COLOR_FAMILIES.get(alias, alias[-1:]) != hue:
+        return part
+    # 「蓝色（深蓝）」可细化；「浅蓝（深蓝）」的色调矛盾，交给语义核验。
+    if alias in _COLOR_FAMILIES and alias != base:
+        return alias if base == hue else part
+    return base
+
+
+def color_values(value: str) -> set[str]:
+    """只归一明确的同色系别名，保留原始标签供展示和核验取证。"""
+    text = _normalized(value).replace("（", "(").replace("）", ")")
+    colors = set()
+    for part in re.split(r"[、，,；;/\n]+", text):
+        part = part.strip()
+        if not part:
+            continue
+        # 括号内的列表不能被拆成独立的主色。含语境的片段保留原文，不能据此排除颜色。
+        if part.count("(") != part.count(")"):
+            return {text}
+        if _COLOR_CONTEXT.search(part):
+            colors.add(part)
+        elif "(" in part:
+            colors.add(_annotated_color(part))
+        else:
+            colors.update(word.removesuffix("色") for word in _FIELD_SEPARATOR.split(part))
+    return colors
+
+
+_CATEGORY_MODIFIER = re.compile(r"运动|户外|旅行|便携|家用|家居|商务|酒店|儿童|纯棉|全棉|不锈钢|陶瓷|玻璃")
+
+
+def category_terms(value: str) -> set[str]:
+    """解析与核验共用品类词。仅逐层剥离已知修饰语，保留英文短语和商品主体。"""
+    terms = set()
+    for part in _FIELD_SEPARATOR.split(value):
+        item = _normalized(part)
+        while item:
+            terms.add(item)
+            prefix = _CATEGORY_MODIFIER.match(item)
+            if not prefix:
+                break
+            item = item[prefix.end():]
+    return terms
 
 
 def _confirmed_match(key: str, terms: list[str], value: str) -> bool:
+    if key == "color":
+        colors = color_values(value)
+        for term in terms:
+            hue = _normalized(term).removesuffix("色")
+            if hue in colors or not colors.isdisjoint(_COLOR_SHADES.get(hue, ())):
+                return True
+        return False
+    if key == "category":
+        return not category_terms(value).isdisjoint(map(_normalized, terms))
     values = {_normalized(part) for part in _FIELD_SEPARATOR.split(value) if part.strip()}
-    for term in map(_normalized, terms):
-        if term in values:
-            return True
-        if key == "color":
-            hue = term.removesuffix("色")
-            accepted = {hue, *_COLOR_SHADES.get(hue, ())}
-            if any(shade.removesuffix("色") in accepted for shade in values):
-                return True
-        if key == "category":
-            # 可识别限定名词的常用前缀；“毛巾架”或“礼盒附赠毛巾”都不构成毛巾品类。
-            if any(item.endswith(term) and _CATEGORY_MODIFIERS.fullmatch(item.removesuffix(term)) for item in values):
-                return True
-    return False
+    return not values.isdisjoint(map(_normalized, terms))
 
 
 def lexical(candidate: Candidate, conditions: Conditions) -> tuple[float, list[str], float] | None:

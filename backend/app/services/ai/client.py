@@ -69,12 +69,18 @@ class AiCallError(Exception):
         self.retryable = retryable
 
 
+class AiResponseFormatError(AiCallError):
+    """模型已有回复，但无法按约定的格式读取。"""
+
+
 class _AttemptError(Exception):
-    def __init__(self, message: str, retryable: bool = False, usage: dict[str, object] | None = None) -> None:
+    def __init__(self, message: str, retryable: bool = False, usage: dict[str, object] | None = None,
+                 *, error_type: type[AiCallError] = AiCallError) -> None:
         super().__init__(message)
         self.message = message
         self.retryable = retryable
         self.usage = usage or {}
+        self.error_type = error_type
 
 
 @dataclass(frozen=True)
@@ -151,11 +157,11 @@ def _direct_answer_budget(model: str, tokens: int) -> dict[str, object]:
 
 
 def _search_text_options(model: str, tokens: int) -> dict[str, object]:
-    """只对已知支持非思考模式和 JSON Object 的百炼型号加参数，其他兼容接口仍按原协议。"""
+    """只对已验证的型号启用 JSON Object。Qwen4-Max 在此模式下可能返回顶层数组。"""
     options = _direct_answer_budget(model, tokens)
     if model.strip().casefold() in {
         "qwen3.5-plus", "qwen3.5-flash", "qwen3.6-plus", "qwen3.6-flash",
-        "qwen3.7-plus", "qwen3.7-flash", "qwen3.7-max", "qwen3.8-flash", "qwen3.8-max", "qwen4-max",
+        "qwen3.7-plus", "qwen3.7-flash", "qwen3.7-max", "qwen3.8-flash", "qwen3.8-max",
     }:
         options.update(enable_thinking=False, response_format={"type": "json_object"})
     return options
@@ -379,10 +385,20 @@ class AiClient:
         return payload
 
     def _chat(self, model: str, payload: dict[str, object], *, diagnostics: bool = False,
-              deadline: float | None = None) -> _Result:
+              deadline: float | None = None, expect_json_object: bool = False) -> _Result:
         payload = self._chat_payload(model, payload)
         with self._request("/chat/completions", model, payload, deadline) as response:
-            return self._chat_result(response, diagnostics=diagnostics, stream=bool(payload.get("stream")))
+            result = self._chat_result(response, diagnostics=diagnostics, stream=bool(payload.get("stream")))
+        if expect_json_object:
+            # 在计量前识别格式错误。具体查询条件、候选序号与证据仍由检索服务严格校验。
+            try:
+                parsed = json.loads(result.value)
+            except (ValueError, RecursionError):
+                parsed = None
+            if not isinstance(parsed, dict):
+                raise _AttemptError("检索模型响应格式不兼容：需要 JSON 对象", usage=result.usage,
+                                    error_type=AiResponseFormatError)
+        return result
 
     def _chat_result(self, response: httpx.Response, *, diagnostics: bool, stream: bool) -> _Result:
         if response.is_success and stream and response.headers.get(
@@ -455,7 +471,7 @@ class AiClient:
             if failure is None:
                 return outcome.value
             if not failure.retryable or attempt >= budget:
-                raise AiCallError(failure.message)
+                raise failure.error_type(failure.message)
             if self.retry_delay_seconds:
                 time.sleep(self.retry_delay_seconds * 2 ** attempt)
         raise AiCallError("AI调用失败")
@@ -612,7 +628,8 @@ class AiClient:
             {"role": "system", "content": instruction},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ]}
-        return self._run(model, "search_" + task, lambda: self._chat(model, payload, deadline=deadline), deadline=deadline)
+        return self._run(model, "search_" + task, lambda: self._chat(
+            model, payload, deadline=deadline, expect_json_object=True), deadline=deadline)
 
     def test_models(self) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
@@ -647,7 +664,8 @@ class AiClient:
                 else:
                     payload.update(_direct_answer_budget(model, _TEST_TOKENS))
                 payload["messages"] = [{"role": "user", "content": content}]
-                action = lambda model=model, payload=payload: self._chat(model, payload, diagnostics=True, deadline=deadline)
+                action = lambda model=model, payload=payload: self._chat(
+                    model, payload, diagnostics=True, deadline=deadline, expect_json_object=kind.startswith("search_"))
             try:
                 self._run(model, f"{kind}_test", action, retries=0, deadline=deadline)
                 rows.append({"kind": kind, "model": model, "success": True, "error": None})

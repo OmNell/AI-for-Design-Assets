@@ -8,7 +8,22 @@ from app.schemas.search import Requirement, SearchGroup
 from app.services.search.evidence import Check, conflict, direct_check, evaluate, evidence, proof
 from app.services.search.plan import Plan, build_plan
 from app.services.search.recall import Pool, collect
-from app.services.search.scoring import Candidate
+from app.services.search.scoring import Candidate, category_terms
+
+
+def test_category_interpretation_and_verification_share_boundaries():
+    value = "户外旅行背包、护照夹 / Travel Mug"
+    terms = category_terms(value)
+    assert terms == {"户外旅行背包", "旅行背包", "背包", "护照夹", "travel mug"}
+    rows = [[0, "kind", "单品"], [0, "category", value]]
+    for query in ("旅行背包", "背包", "护照夹", "Travel Mug"):
+        plan, _ = build_plan(query, None, terms)
+        rule, = plan.groups[0].must
+        assert (rule.field, rule.span) == ("category", query)
+        assert direct_check(1, rows, plan.groups).decision == "pass"
+    for query in ("包", "旅行", "Mug", "Travel"):
+        assert query.casefold() not in terms
+    assert "背包" not in category_terms("背包挂件、适配背包、礼盒附赠背包")
 
 
 def test_cross_category_matrix_with_disconnected_models():

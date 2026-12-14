@@ -93,11 +93,14 @@ def _literal_group(phrase: str, index: int, categories: set[str]) -> SearchGroup
     )):
         return None
     head = _REQUEST.sub("", phrase).strip(" ，,。.!！?？")
-    if not fields or (fields == {"category": [head]} and head not in categories and head[1:] in categories):
+    known = head.casefold() in categories
+    color_prefix = (head[1:].casefold() in categories
+                    and re.fullmatch("[红橙黄绿青蓝紫黑白灰棕粉].+", head) is not None)
+    if not fields or (fields == {"category": [head]} and not known and color_prefix):
         # 单字色名有歧义。仅在去掉色名前缀后恰为库内已确认品类时拆分。
-        if head in categories:
+        if known:
             fields = {"category": [head]}
-        elif re.fullmatch("[红橙黄绿青蓝紫黑白灰棕粉].+", head) and head[1:] in categories:
+        elif color_prefix:
             fields = {"color": [head[:1]], "category": [head[1:]]}
         elif _field(head) != "text":
             fields = {_field(head): [head]}
