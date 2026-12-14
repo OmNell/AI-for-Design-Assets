@@ -1,5 +1,23 @@
 # 开发与版本变更日志
 
+## V1.1.25 · 2026-12-14
+
+[v1.1.25 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.25) · [检索修复](https://github.com/OmNell/AI-for-Design-Assets/commit/cfe1c48b3bf39272499df98b99274485c6f8db31) · [验证记录](PROGRESS.md#v1125--2026-12-14) · [部署和回退](../deploy/README.md)
+
+### AI 检索
+
+- 修复百炼 Qwen4-Max 查询理解和商品核验偶尔返回数组，导致候选商品全部被隐藏的问题。检索请求省略触发该问题的 `response_format` 参数，保留服务端的结构与证据校验。
+- 查询解析与本地核验共用已确认的品类词。直接输入「毛巾」可以匹配「运动毛巾、浴巾」，同色水杯、毛巾架和只在赠品说明中提到毛巾的商品不会因此通过。本地解析只使用当前账号可读取的商品。
+- 支持主色标签中的同色系别名。「深蓝色（品牌蓝）」可匹配「蓝色」和「深蓝色」，搜「浅蓝色」时仍按指定色调筛选。原始标签和核验依据保留原文。
+- 搜索提示与日志区分调用未完成和模型返回内容未通过校验。检索返回顶层数组或无效 JSON 时，调用记录标为失败并保留用量，错误信息不包含回复原文。
+
+### 部署
+
+从 v1.1.24 升级沿用 `0031_usage_upload_details`、原有标签和正式向量。无需更换模型、改动密钥或重建索引。旧查询理解缓存自动失效。升级前请备份配置、数据和密钥。
+
+- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.25/nas-workbench-v1.1.25-windows.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.25/nas-workbench-v1.1.25-windows.zip.sha256)。适用于 Windows x64，需 Python 3.12、NSSM 和 Python 依赖源。
+- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.25/nas-design-workbench-v1.1.25-windows-docker-update.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.25/nas-design-workbench-v1.1.25-windows-docker-update.zip.sha256)。内含 linux/amd64 镜像，支持首次安装和从 v1.1.17 至 v1.1.24 的工作台 Docker 实例升级。升级写入新卷，回退使用旧卷和旧镜像。
+
 ## V1.1.24 · 2026-12-13
 
 [v1.1.24 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.24) · [功能提交](https://github.com/OmNell/AI-for-Design-Assets/commit/a3425159fc10b1130e52820ebbda49caf25adb8b) · [本地验证与现场验收](PROGRESS.md#v1124--2026-12-13) · [部署和回退](../deploy/README.md)

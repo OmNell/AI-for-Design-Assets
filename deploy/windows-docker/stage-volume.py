@@ -11,6 +11,7 @@ SCHEMAS = {
     "0028_action_receipts",
     "0029_product_remix",
     "0030_usage_dashboard",
+    "0031_usage_upload_details",
 }
 
 

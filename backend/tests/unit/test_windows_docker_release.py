@@ -32,19 +32,26 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert f"$tag = '{image}'" in install and f"$tag = '{image}'" in upgrade
     assert f"$volume = '{prefix}clean'" in install
     assert f"fresh-version={VERSION}" in install
+    assert f"Workbench {VERSION} is healthy" in install
     assert health in upgrade and f'$next = "{prefix}' in upgrade
     assert f"$volume -notmatch '^{prefix}[0-9a-f]{{32}}$'" in upgrade
     assert "('0031_usage_upload_details',)" in upgrade
-    assert "0031_usage_upload_details" in (DEPLOY / "升级说明.txt").read_text(encoding="utf-8")
+    notes = (DEPLOY / "升级说明.txt").read_text(encoding="utf-8")
+    assert "0031_usage_upload_details" in notes and f"version 为 {VERSION}" in notes
+    assert prefix + "clean" in (DEPLOY / "INSTALL.md").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("patch", [22, 23])
-def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch):
+@pytest.mark.parametrize(("patch", "schema"), [
+    (22, "0030_usage_dashboard"),
+    (23, "0030_usage_dashboard"),
+    (24, "0031_usage_upload_details"),
+])
+def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
     rule = next(line for line in upgrade.splitlines() if f"$ImageName -eq 'nas-design-workbench:1.1.{patch}'" in line)
     pattern = rule.split("$VolumeName -match '")[1].split("'")[0]
     prefix = f"nas-design-workbench-state-v1{patch}-"
-    assert "return '0030_usage_dashboard'" in rule
+    assert f"return '{schema}'" in rule and schema in STAGE["SCHEMAS"]
     assert re.fullmatch(pattern, prefix + "clean")
     assert re.fullmatch(pattern, prefix + "a1" * 16)
     assert not re.fullmatch(pattern, prefix + "clean-copy")
@@ -62,6 +69,8 @@ def test_fresh_install_can_resume_but_does_not_overwrite_data(tmp_path):
     volume.mkdir()
     initialize(volume, source)
     initialize(volume, source)
+    major, _, patch = VERSION.split(".")
+    assert (volume / f".workbench-fresh-v{major}{patch}").is_dir()
     target = volume / "configuration/config.yaml"
     assert yaml.safe_load(target.read_text(encoding="utf-8"))["paths"]["data_dir"] == "/state/data"
     assert VERSION in (volume / ".workbench-migration-v117").read_text(encoding="utf-8")
