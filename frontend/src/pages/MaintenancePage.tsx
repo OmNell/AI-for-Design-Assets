@@ -22,7 +22,7 @@ const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区
 const kindNames: Record<string, string> = { moved: '违规移动', modified: '内容变化', unregistered: '未登记', missing: '文件丢失',
   thumb: '批次缩略图', ai_tag_batch: '批次打标', postop: '正式资产变更', ingest: '入库', asset_recovery: '资产恢复',
   archive_broken: '档案异常', inspection: '巡检', backup: '备份', catalog_thumb: '缩略图重建',
-  embed_index: '向量候选索引', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图', review_submit: '提交审核核验', remix_prompt: '二创提示词生成' }
+  embed_index: '向量候选索引', field_index: '独立字段向量', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图', review_submit: '提交审核核验', remix_prompt: '二创提示词生成' }
 const time = (value: string | null, timeZone?: string) => value ?
   new Date(value.endsWith('Z') || /[+-]\d\d:\d\d$/.test(value) ? value : value + 'Z').toLocaleString('zh-CN', { timeZone }) : '—'
 const message = (reason: unknown) => reason instanceof Error ? reason.message : '操作失败，请稍后重试'
@@ -294,7 +294,7 @@ function Errors() {
           <Button primary={false} disabled={retryVector.isPending} onClick={() => retryVector.mutate({
             generation: row.generation!, productId: row.retry === 'formal_vector' ? row.object_id : undefined,
           })}>{row.retry === 'formal_vector' ? '重试此商品向量' : '重试此索引代次'}</Button>}
-        {row.retry === 'candidate' && <Link className="ui-button ui-secondary" to="/settings">检查候选索引</Link>}
+        {row.retry === 'candidate' && <Link className="ui-button ui-secondary" to="/settings">{row.kind === 'field_index' ? '检查字段索引' : '检查候选索引'}</Link>}
         {row.kind === 'remix_prompt' && remixAvailable && <span>由方案本人在二创页面重试</span>}
         {row.retry === 'actor' && row.batch_id && <Link className="ui-button ui-secondary" to={`/batches/${row.batch_id}`}>{row.kind === 'review_submit' ? '查看原批次送审回执' : '由原操作人继续'}</Link>}
         {row.kind === 'archive_broken' && <Link className="ui-button ui-secondary" to="/archive/repairs">修复申请列表</Link>}</td>

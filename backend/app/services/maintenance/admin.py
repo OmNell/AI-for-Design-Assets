@@ -278,7 +278,7 @@ class AdminService:
                     batch_id=payload.get("batch_id"), generation=payload.get("generation"),
                     retry_features=list(job_features(session, job)) if system_retry else [],
                     retry="system" if system_retry else None if job.kind == "thumb" else
-                    "candidate" if job.kind == "embed_index" else "actor"))
+                    "candidate" if job.kind in ("embed_index", "field_index") else "actor"))
             minutes = self.indexes.ai.settings._effective(session).stall_alert_min
             last_progress = func.coalesce(Batch.payload["ai_last_progress"].as_string(), Batch.updated_at)
             alerts = select(AiAlert).join(Batch, Batch.id == AiAlert.batch_id).where(

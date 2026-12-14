@@ -7,7 +7,8 @@ from collections.abc import Iterator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.db.models import AiCall, CatalogFile, EmbeddingIndex, Job, Product, ProductEmbedding, ProductTag, Project, Setting
+from app.db.models import (AiCall, CatalogFile, CompanyIndustryMap, EmbeddingIndex, Job, Product,
+                           ProductEmbedding, ProductTag, Project, ReviewSnapshot, Setting)
 from app.errors import AppError
 from app.schemas.search import BuildIndex, IndexInfo, IndexStatus
 from app.services.ai.orchestrator import AiService
@@ -43,8 +44,9 @@ def active_products():
 
 def inputs_for(ai: AiService, session: Session, products: list[Product]) -> dict[int, str]:
     inputs: dict[int, str] = {}
-    for data in product_manifests(session, products):
-        inputs.update(vectors.project_inputs(ai, session, data))
+    for offset in range(0, len(products), 400):
+        for data in product_manifests(session, products[offset:offset + 400]):
+            inputs.update(vectors.project_inputs(ai, session, data))
     return inputs
 
 
@@ -61,6 +63,14 @@ def product_manifests(session: Session, products: list[Product]) -> Iterator[dic
     project_ids = list(by_project)
     projects = {p.id: p for offset in range(0, len(project_ids), 400)
                 for p in session.scalars(select(Project).where(Project.id.in_(project_ids[offset:offset + 400])))}
+    # 把本批脱敏依赖保留在 Session 的标识映射里，后续 private_terms 不逐项目查库。
+    companies = list({row.company_id for row in projects.values() if row.company_id is not None})
+    snapshots = list({row.archive_review["snapshot_id"] for row in projects.values()
+                      if row.archive_review and not row.archive_review.get("source_company")
+                      and row.archive_review.get("snapshot_id") is not None})
+    _prefetched = [row for entity, keys in ((CompanyIndustryMap, companies), (ReviewSnapshot, snapshots))
+                   for start in range(0, len(keys), 400)
+                   for row in session.scalars(select(entity).where(entity.id.in_(keys[start:start + 400])))]
     for project_id, rows in by_project.items():
         project = projects[project_id]
         yield {"project": {"project_code": project.project_code, "folder_name": project.folder_name, "project_name": project.project_name,

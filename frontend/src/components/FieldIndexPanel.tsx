@@ -78,12 +78,12 @@ export function FieldIndexPanel({ generation, rebuild, canSwitch }: {
             <Button primary={false} disabled={busy} onClick={() => act(row.generation, row.paused ? 'resume' : row.running ? 'pause' : 'retry')}>
               {row.paused ? '继续构建' : row.running ? '暂停构建' : '重试未完成字段'}
             </Button>}
-          {canSwitch && row.status !== 'formal' && <Button disabled={busy || row.running || row.paused || !row.verified}
+          {(row.status === 'rollback' || (canSwitch && row.status === 'candidate')) && <Button disabled={busy || row.running || row.paused || !row.verified}
             onClick={() => act(row.generation, row.status === 'candidate' ? 'switch' : 'rollback')}>
             {row.status === 'candidate' ? '启用字段索引' : '回滚到此代'}
           </Button>}
-          {canSwitch && row.status === 'formal' && <Button primary={false} disabled={busy} onClick={() => act(row.generation, 'disable')}>回到综合向量</Button>}
-          {rebuild && row.status === 'candidate' && <Button primary={false} disabled={busy} onClick={() => act(row.generation, 'cancel')}>取消构建</Button>}
+          {row.status === 'formal' && <Button primary={false} disabled={busy} onClick={() => act(row.generation, 'disable')}>回到综合向量</Button>}
+          {row.status === 'candidate' && <Button primary={false} disabled={busy} onClick={() => act(row.generation, 'cancel')}>取消构建</Button>}
         </div>
       </li>)}</ul>
     </>}

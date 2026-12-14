@@ -252,6 +252,11 @@ def apply_incremental(ai: AiService, fs: NasFs, root: str, plan: dict, *, actor_
                 reserve_identities(session, candidate.data)
                 if staged is not None:
                     embeddings.publish(ai, session, candidate.data, None, staged)
+                else:
+                    from app.services.search.field_index_jobs import publish_fields
+                    active_model = vectors.formal_model(ai, session)
+                    if active_model:
+                        publish_fields(ai, session, active_model, candidate.data, set())
                 checkpoint.clear(session)
                 OplogService(session).write(actor_id, "admin" if actor_id is not None else "system", "从 NAS 正式档案恢复资产",
                     "project", str(pid), None, {"asset_version": candidate.version, "manifest_sha256": candidate.sha}, "成功", host)

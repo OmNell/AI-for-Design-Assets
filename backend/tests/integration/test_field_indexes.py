@@ -180,7 +180,7 @@ def test_reviewed_retag_only_generates_changed_fields_void_restore_reuses(publis
 
 def test_unconfirmed_unknown_or_private_values_never_become_fields(published_search):
     from app.services.search.field_index import manifest_fields
-    from app.services.search.field_index_jobs import _redactor
+    from app.services.search.privacy import redactor_for
 
     app = published_search.client.app
     data = {"project": {"project_code": "P001", "company_id": None, "company_name": "甲公司",
@@ -194,6 +194,6 @@ def test_unconfirmed_unknown_or_private_values_never_become_fields(published_sea
                                                   ("material", "无法判断", "confirmed_value"),
                                                   ("color", "蓝色", "pending"))]}
     with app.state.database.session() as session:
-        groups = manifest_fields(app.state.ai, session, data, _redactor(app.state.ai, session))
+        groups = manifest_fields(app.state.ai, session, data, redactor_for(app.state.ai, session))
         assert groups[1].texts == {"display_name": "商品名称：运动杯", "free_text": "商品描述：超轻",
                                    "category": "商品主体品类：水杯", "usage_scene": "使用场景：户外运动"}

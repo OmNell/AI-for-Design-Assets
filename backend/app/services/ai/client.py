@@ -466,7 +466,8 @@ class AiClient:
     def _run(self, model: str, kind: str, action: Callable[[], _Result], batch_id: int | None = None,
              product_id: int | None = None, *, retries: int | None = None, deadline: float | None = None) -> str:
         budget = self.config.retries if retries is None else retries
-        if deadline is not None:
+        # 字段索引按限速逐条计费，失败记录留给显式重试；避免透明重试越过限速和预算。
+        if deadline is not None or (kind == "embed" and _search_usage.get() is not None):
             budget = 0
         for attempt in range(budget + 1):
             failure: _AttemptError | None = None
@@ -574,8 +575,8 @@ class AiClient:
             return list(cache[key])
         if deadline and any(call["kind"] == "embed" for call in _search_usage.get() or []):
             if not self.group_vector_available:
-                raise AiCallError("补充查询向量未启用或预算不足")
-            deadline = self._search_limit(reserve_verification=True)
+                raise AiCallError("补充查询向量已达到上限或剩余时间不足")
+            deadline = self._search_limit()
         elif deadline:
             deadline = self._recall_limit()
 
@@ -598,7 +599,7 @@ class AiClient:
         return deadline - min(4, timeout / 3) if reserve_verification else deadline
 
     def _recall_limit(self) -> float:
-        # 查询理解和首次向量都有本地替代。各自预留剩余时间的三分之一给后续核验，
+        # 查询理解和首次向量都有本地替代。各自给其他召回通道留出剩余时间的三分之一，
         # 最多留 4 秒。剩余不足 1.5 秒时不再切分，沿用原总时限。
         deadline = self._search_limit()
         remaining = deadline - time.monotonic()
@@ -611,7 +612,7 @@ class AiClient:
     @property
     def group_vector_available(self) -> bool:
         return (not isinstance(self, FakeAiClient)
-                and self._search_limit(reserve_verification=True) - time.monotonic() >= 0.5
+                and self._search_limit() - time.monotonic() >= 0.5
                 and 1 <= sum(call["kind"] == "embed" for call in _search_usage.get() or []) < 6)
 
     @property

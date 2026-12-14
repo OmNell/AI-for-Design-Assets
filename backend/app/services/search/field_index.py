@@ -16,13 +16,11 @@ from app.services.ai.field_catalog import FIXED_FIELDS
 from app.services.ai.orchestrator import AiService
 from app.services.ingest import vectors
 from app.tag_values import concrete_value
+from .privacy import Redactor
 
 LABELS = {"display_name": "商品名称", **FIXED_FIELDS, "category": "商品主体品类", "free_text": "商品描述"}
 UNKNOWN = {"无", "未知", "不明", "不详", "无信息", "不确定", "暂无", "暂无信息", "无法识别",
            "未提供", "不适用", "未填写", "未标注", "其他", "null", "none", "n/a", "unknown"}
-CONTACT = re.compile(r"(?i)(?:[\w.+-]+@[\w.-]+\.[a-z]+|(?<!\d)1[3-9]\d{9}(?!\d)|"
-                     r"(?:账号|用户名|联系人|负责人|电话|手机号|地址|项目名称|口令)\s*[=:：]\s*\S+|"
-                     r"(?<![\w])/(?:[^/\s]+/)+\S+)")
 PAGE = 40
 
 
@@ -44,7 +42,7 @@ class Fields:
     texts: dict[str, str]
 
 
-def manifest_fields(ai: AiService, session: Session, data: dict, redactor,
+def manifest_fields(ai: AiService, session: Session, data: dict, redactor: Redactor,
                     ids: set[int] | None = None) -> dict[int, Fields]:
     private = vectors.private_terms(ai, session, data)
     raw = vectors._inputs(data, private)
@@ -61,7 +59,7 @@ def manifest_fields(ai: AiService, session: Session, data: dict, redactor,
     for pid, values in rows.items():
         texts = {}
         for key, value in values.items():
-            clean = CONTACT.sub(" ", redactor.clean(value))
+            clean = redactor.clean(value)
             if pattern:
                 clean = pattern.sub(" ", clean)
             clean = " ".join(concrete_value(clean.replace("[已省略]", " ")).split())
@@ -72,7 +70,7 @@ def manifest_fields(ai: AiService, session: Session, data: dict, redactor,
     return result
 
 
-def data_rows(ai: AiService, session: Session, products: list[Product], redactor) -> dict[int, Fields]:
+def data_rows(ai: AiService, session: Session, products: list[Product], redactor: Redactor) -> dict[int, Fields]:
     from .indexes import product_manifests
     result = {}
     for data in product_manifests(session, products):

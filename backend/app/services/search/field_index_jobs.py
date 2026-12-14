@@ -1,7 +1,6 @@
 """分批构建、审计和切换字段索引。联网不持有数据库事务，候选不改变正式检索。"""
 from __future__ import annotations
 
-from collections.abc import Iterator
 import hashlib
 from pathlib import Path
 import struct
@@ -24,6 +23,7 @@ from app.services.oplog import OplogService
 from app.services.upload.service import UploadService
 from .field_index import PAGE, Fields, active_generation, data_rows, manifest_fields, valid
 from .indexes import active_products
+from .privacy import Redactor, redactor_for
 
 FIELD_JOB = "field_index"
 # 后台构建与在线发布共用一个请求通道，避免同时为同一内容付费。
@@ -64,22 +64,6 @@ class FieldStatus(BaseModel):
     estimated_calls: int
     estimated_input_tokens: int
     indexes: list[Progress]
-
-
-def _redactor(ai: AiService, session: Session):
-    from . import SearchService
-    from app.db.models import User
-    from . import Redactor
-
-    redactor = SearchService(ai, None, None)._redactor(session)
-    names = Redactor([name for name in session.scalars(select(User.display_name)) if name])
-
-    class Cleaner:
-        @staticmethod
-        def clean(value: str) -> str:
-            return names.clean(redactor.clean(value))
-
-    return Cleaner()
 
 
 def _new(model: vectors.Model, dimension: int, rate: int) -> FieldIndex:
@@ -143,7 +127,7 @@ def _progress(session: Session, index: FieldIndex) -> Progress:
                     running=running is not None)
 
 
-def _batch(session: Session, ai: AiService, cursor: int, redactor) -> dict[int, Fields]:
+def _batch(session: Session, ai: AiService, cursor: int, redactor: Redactor) -> dict[int, Fields]:
     products = list(session.scalars(active_products().where(Product.id > cursor).order_by(Product.id).limit(PAGE)))
     return data_rows(ai, session, products, redactor)
 
@@ -160,7 +144,7 @@ def _scan(session: Session, ai: AiService) -> FieldStatus:
     reports = [_progress(session, index) for index in indexes]
     result = FieldStatus(model_id=model.name, model_generation=model.generation, dimension=dim,
                          products=0, fields=0, estimated_calls=0, estimated_input_tokens=0, indexes=reports)
-    redactor = _redactor(ai, session)
+    redactor = redactor_for(ai, session)
     missing: set[str] = set()
     cursor = 0
     while rows := _batch(session, ai, cursor, redactor):
@@ -205,7 +189,7 @@ def _scan(session: Session, ai: AiService) -> FieldStatus:
         report.estimated_calls = result.estimated_calls
         report.estimated_input_tokens = result.estimated_input_tokens
         stored = session.scalar(select(func.count()).select_from(Link).where(Link.generation == index.id))
-        report.verified = bool(result.products and report.products_ready == result.products
+        report.verified = bool(result.fields and report.products_ready == result.products
                                and stored == result.fields == report.ready and _current(session, ai, index))
         if not report.verified and not report.running and not report.error:
             report.error = "商品或字段尚未全部校验，请继续构建"
@@ -272,7 +256,7 @@ def _generate(ai: AiService, index: FieldIndex, rows: dict[int, Fields], attempt
 def _build(ai: AiService, generation: int, *, max_calls: int | None = None) -> None:
     db = ai.auth.database
     with db.session() as session:
-        redactor = _redactor(ai, session)
+        redactor = redactor_for(ai, session)
     cursor = 0
     attempted: set[str] = set()
     while True:
@@ -363,7 +347,7 @@ def prepare_fields(ai: AiService, model: vectors.Model, data: dict, ids: set[int
         if generation is None:
             return
         index = session.get(FieldIndex, generation)
-        rows = manifest_fields(ai, session, data, _redactor(ai, session), ids)
+        rows = manifest_fields(ai, session, data, redactor_for(ai, session), ids)
     attempted: set[str] = set()
     keys = list(rows)
     for offset in range(0, len(keys), PAGE):
@@ -378,7 +362,7 @@ def publish_fields(ai: AiService, session: Session, model: vectors.Model, data: 
         FieldIndex.status.in_(("formal", "candidate", "rollback")))))
     if not indexes:
         return
-    rows = manifest_fields(ai, session, data, _redactor(ai, session), ids)
+    rows = manifest_fields(ai, session, data, redactor_for(ai, session), ids)
     keys = [row["id"] for row in data["products"]]
     for index in indexes:
         missing = False
@@ -389,7 +373,7 @@ def publish_fields(ai: AiService, session: Session, model: vectors.Model, data: 
             hashes = set(_texts(selected))
             missing |= len(_cache(session, index, hashes)) != len(hashes)
         # 管理员在发布过程中换代，或仅有候选索引时，由原队列补齐缺失部分。
-        if missing and not index.paused:
+        if missing and not index.paused and index.status != "rollback":
             _schedule(ai, session, index)
 
 
@@ -449,7 +433,7 @@ class FieldIndexService:
             index = session.get(FieldIndex, generation)
             if not index or index.status == "archived" or not _current(session, self.ai, index):
                 raise AppError("field_index_missing", "字段索引不存在或已切换综合模型", 404)
-            if action in ("switch", "rollback", "disable"):
+            if action == "switch":
                 self.auth.features.require(session, "ops.vector_switch")
             if action in ("resume", "retry"):
                 self.auth.features.require(session, "ops.vector_rebuild")
@@ -460,6 +444,7 @@ class FieldIndexService:
                 for previous in session.scalars(select(FieldIndex).where(
                         FieldIndex.model_generation == index.model_generation, FieldIndex.status == "rollback")):
                     previous.status = "archived"
+                index.paused = _progress(session, index).running
                 index.status = "rollback"
             elif action == "pause" and not index.paused:
                 index.paused = True
