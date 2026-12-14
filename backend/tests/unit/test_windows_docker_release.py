@@ -45,6 +45,7 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     (22, "0030_usage_dashboard"),
     (23, "0030_usage_dashboard"),
     (24, "0031_usage_upload_details"),
+    (25, "0031_usage_upload_details"),
 ])
 def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")

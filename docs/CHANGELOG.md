@@ -1,5 +1,22 @@
 # 开发与版本变更日志
 
+## V1.1.26 · 2026-12-14
+
+[v1.1.26 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.26) · [检索修复](https://github.com/OmNell/AI-for-Design-Assets/commit/34576a0986998314108d1cb41a40cb4049781282) · [验证记录](PROGRESS.md#v1126--2026-12-14) · [部署和回退](../deploy/README.md)
+
+### AI 检索
+
+- 搜索单品时同时展示含该商品的有效套装，并标出匹配成员。直接匹配、所属套装和相关设计可分别筛选。
+- 修复复合品类因标签顺序不同而漏搜的问题。专用包装、配件和核心部件单独列入相关设计。资料不足不再误报 AI 服务故障。
+- 指定颜色、材质等属性时，要求同一商品满足条件。支持「只要单品」「不要套装」和「包含指定单品的套装」。返回前复核成员及套装读取权限。
+
+### 部署
+
+从 v1.1.25 升级沿用数据库、标签和向量索引。请先备份配置、数据和密钥。Windows 原生服务包和 Windows Docker 离线包请按现有部署方式二选一。Docker 包适用于 Linux 容器，在新卷中升级，保留原卷和镜像供回退。
+
+- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-workbench-v1.1.26-windows.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-workbench-v1.1.26-windows.zip.sha256)。适用于 Windows x64，需 Python 3.12、NSSM 和 Python 依赖源。
+- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-design-workbench-v1.1.26-windows-docker-update.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-design-workbench-v1.1.26-windows-docker-update.zip.sha256)。内含 linux/amd64 镜像，支持首次安装和从 v1.1.17 至 v1.1.25 的工作台 Docker 实例升级。升级写入新卷，回退使用旧卷和旧镜像。
+
 ## V1.1.25 · 2026-12-14
 
 [v1.1.25 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.25) · [检索修复](https://github.com/OmNell/AI-for-Design-Assets/commit/cfe1c48b3bf39272499df98b99274485c6f8db31) · [验证记录](PROGRESS.md#v1125--2026-12-14) · [部署和回退](../deploy/README.md)
