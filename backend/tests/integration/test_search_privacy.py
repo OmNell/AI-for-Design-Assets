@@ -58,7 +58,7 @@ def test_cjk_adjacent_codes_and_credentials_are_hidden_in_queries_evidence_and_l
 
     mixed = search(flow, "陶瓷 找P001-002的背包，找P999-003的商品，看看sk-querySecret的配色 Authorization: Bearer shortDemoKey")
     simple = search(flow, "陶瓷")
-    assert {task for task, _ in captured} >= {"query", "embed", "rank"}
+    assert {task for task, _ in captured} == {"query", "embed"}
     assert any(row["name"] == "陶瓷红杯" for row in simple["products"])
     # 只有原始查询涉及编号。商品卡片本身带有可见编号，故只对传输数据与解释进行断言。
     observed = [captured, mixed["groups"], mixed["conditions"]]
@@ -120,14 +120,13 @@ def test_hidden_category_cannot_change_the_offline_interpretation(published_sear
         assert before[key] == after[key]
 
 
-def test_set_evidence_is_withdrawn_if_member_permission_changes_during_verification(published_search, monkeypatch):
+def test_set_evidence_is_withdrawn_if_member_permission_changes_after_first_page(published_search, monkeypatch):
     flow = published_search
     state = flow.client.app.state
     login = state.auth.context(flow.cookies["one"], "测试")
     fs = state.auth.pool.get(login.session_id)
     raw = fs._open_raw
     revoked = False
-    ranks = 0
 
     def restricted(path, mode):
         if revoked and path.endswith("陶瓷红杯.jpg"):
@@ -135,26 +134,24 @@ def test_set_evidence_is_withdrawn_if_member_permission_changes_during_verificat
         return raw(path, mode)
 
     def scripted(task, data):
-        nonlocal revoked, ranks
         if task == "query":
             return json.dumps({"groups": [{"id": 1, "must": [
                 {"id": 1, "field": "kind", "span": "套装"},
                 {"id": 2, "target": "member1", "field": "material", "span": "陶瓷"},
             ]}]})
-        assert task == "rank" and len(data["candidates"]) == 1
-        rows = list(data["candidates"][0]["evidence"].values())
-        owner = next(m for m, key, value in rows if m and key == "name" and value == "陶瓷红杯")
-        material = next(i for i, (m, key, text) in enumerate(rows, 1) if m == owner and key == "material" and "陶瓷" in text)
-        kind = rows.index([0, "kind", "套装"]) + 1
-        ranks += 1
-        revoked = ranks == 2
-        return json.dumps({"checks": [{"index": 1, "group": 1, "decision": "pass",
-                                      "support": [[1, kind], [2, material]]}], "order": [1]})
+        raise AssertionError("不允许向外部模型发送商品证据")
 
     monkeypatch.setattr(fs, "_open_raw", restricted)
     monkeypatch.setattr(state.ai.client(), "search_chat", scripted)
+    # 模拟识别器默认给每个商品相同材质。限定只有一个成员能证明陶瓷，撤权后没有替代证据。
+    with state.database.session() as session:
+        other = session.scalar(select(Product).filter_by(display_name="磨砂雨伞"))
+        session.scalar(select(ProductTag).filter_by(product_id=other.id, field_key="material")).value = "尼龙"
     first = search(flow, "含陶瓷的套装", include_candidates=True)
     assert [row["name"] for row in first["products"]] == ["商务礼盒"]
+    revoked = True
+    replay = flow.call("one", "POST", "/api/search/page", {"snapshot": first["snapshot"], "threshold": 30})
+    assert replay.status_code == 409 and "陶瓷红杯" not in replay.text
     second = search(flow, "含陶瓷的套装", include_candidates=True)
     assert revoked and second["permission_filtered"]
     for key in ("products", "candidate_codes", "keyword_candidate_codes", "vector_candidate_codes",

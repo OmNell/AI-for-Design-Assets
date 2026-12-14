@@ -1,4 +1,4 @@
-"""商品名不含检索词、向量完全相同时，依靠已确认资料核验商品与属性的归属。"""
+"""商品名不含检索词、向量完全相同时，依靠已确认资料判定商品与属性的归属。"""
 import json
 
 from fastapi.testclient import TestClient
@@ -56,7 +56,14 @@ def test_disjunction_preserves_pairings_and_edits_only_one_group(catalog):
     assert names(result) == RED_PACKS | {"夜雨"}
     assert result["vector_candidates"] > 0
     shown = {item["product_code"] for item in result["products"]}
-    assert shown <= set(result["verification_candidate_codes"]) <= set(result["candidate_codes"])
+    assert result["verification_candidate_codes"] is None
+    assert shown <= set(result["candidate_codes"]) and result["threshold"] == 90
+    assert result["tiers"] == {"90": 3, "70": 0, "50": 1, "30": 0}
+    expanded = catalog.call("one", "POST", "/api/search/page", {"snapshot": result["snapshot"], "threshold": 30})
+    assert expanded.status_code == 200
+    assert names(expanded.json()) == RED_PACKS | {"夜雨", "山野"}
+    missing = expanded.json()["products"][-1]
+    assert missing["name"] == "山野" and missing["score"] == 65 and missing["caps"]
     assert len(result["groups"]) == 2
     by_subject = {next(r["span"] for r in g["must"] if r["field"] == "category"): g for g in result["groups"]}
     assert set(by_subject) == {"背包", "雨伞"}
@@ -72,21 +79,16 @@ def test_disjunction_preserves_pairings_and_edits_only_one_group(catalog):
 
 def test_misplaced_subject_and_expansion_do_not_override_original_query(catalog, monkeypatch):
     model = catalog.client.app.state.ai.client()
-    original = model.search_chat
-    reviewed = []
+    requests = []
 
     def misleading(task, data):
-        if task == "query":
-            if data["query"] == "红色的背包":
-                return json.dumps({"fields": {"color": ["红色"], "material_name": ["背包"]},
-                                   "required_fields": ["color"]})
-            return json.dumps({"fields": {"color": ["红色"], "category": ["背包", "雨伞", "背包挂件"]},
-                               "required_fields": ["color", "category"]})
-        reviewed.append(data)
-        if data["query"] == "红色背包":
-            # 扩展词只用于召回。末轮断开时也不能变成证明商品身份的依据。
-            raise AiCallError("模拟核验不可用")
-        return original(task, data)
+        assert task == "query" and "candidates" not in data
+        requests.append(data["query"])
+        if data["query"] == "红色的背包":
+            return json.dumps({"fields": {"color": ["红色"], "material_name": ["背包"]},
+                               "required_fields": ["color"]})
+        return json.dumps({"fields": {"color": ["红色"], "category": ["背包", "雨伞", "背包挂件"]},
+                           "required_fields": ["color", "category"]})
 
     monkeypatch.setattr(model, "search_chat", misleading)
     for query in ("红色的背包", "红色的背包", "红色背包"):
@@ -97,12 +99,12 @@ def test_misplaced_subject_and_expansion_do_not_override_original_query(catalog,
         assert set(result["conditions"]["required_fields"]) == {"color", "category"}
         assert all("背包" in item["reason"] and item["tags"]["color"] in item["reason"]
                    for item in result["products"])
-    assert len(reviewed) == 3
-    for data in reviewed:
-        assert len(data["groups"]) == 1
-        assert {(rule["field"], rule["span"]) for rule in data["groups"][0]["must"]} == {
+        assert sum(result["tiers"].values()) == 3  # 2 件红色背包和 1 件未标颜色的背包。
+        assert len(result["groups"]) == 1
+        assert {(rule["field"], rule["span"]) for rule in result["groups"][0]["must"]} == {
             ("category", "背包"), ("color", "红色"),
         }
+    assert requests == ["红色的背包", "红色背包"]
 
 
 def test_attribute_only_preference_and_manual_removal_have_distinct_scopes(catalog, monkeypatch):
@@ -148,15 +150,17 @@ def test_offline_local_evidence_handles_postposed_and_excluded_colors(catalog, m
     ):
         attempts.clear()
         result = search(catalog, query)
-        assert {"query", "embed", "rank"} <= set(attempts)
+        assert set(attempts) == {"query", "embed"}
         assert result["degraded"] and result["verification_status"] == "local"
         assert names(result) == expected, query
 
 
-def test_bailian_http_contract_and_verified_alias_without_category_dictionary(settings, tmp_path, monkeypatch):
-    """实际走查询、向量和核验的 HTTP 序列化，传输层只接触本地模拟应答。"""
+def test_bailian_http_contract_and_confirmed_alias_without_remote_decisions(settings, tmp_path, monkeypatch):
+    """实际走查询和向量的 HTTP 序列化；传输层只接触本地模拟应答。"""
     import httpx
     from pydantic import SecretStr
+    from sqlalchemy import select
+    from app.db.models import Product, ProductTag
     from app.services.ai.client import AiClient
 
     settings.ai.model_text = "qwen3.7-plus"
@@ -179,33 +183,20 @@ def test_bailian_http_contract_and_verified_alias_without_category_dictionary(se
         data = json.loads(request.content)
         assert request.url.host == "example.invalid"
         if request.url.path.endswith("/embeddings"):
-            calls.append("vector")
-            assert data["input"] == query
+            calls.append(data["input"])
+            assert data["input"] in {query, "小 摆件 春节 客户"}
             return httpx.Response(200, json={"model": data["model"], "data": [{"embedding": [1, 0]}]})
         assert data["response_format"] == {"type": "json_object"}
         user = json.loads(data["messages"][1]["content"])
         assert user["query"] == query
-        if "candidates" not in user:
-            calls.append("query")
-            answer = {"groups": [{"id": 1, "must": [
-                {"id": 1, "field": "size", "span": "小"}, {"id": 2, "field": "category", "span": "摆件"}],
-                "prefer": [{"id": 3, "field": "festival", "span": "春节"},
-                           {"id": 4, "field": "audience", "span": "客户"}]}],
-                "fields": {"category": ["摆件", "不可信扩展词"]}}
-        else:
-            calls.append("verify")
-            assert "不可信扩展词" not in json.dumps(user, ensure_ascii=False)
-            assert len(user["candidates"]) == 2
-            checks, order = [], []
-            for row in user["candidates"]:
-                fields = {key: (int(ref), value) for ref, (owner, key, value) in row["evidence"].items()}
-                if fields["category"][1] == "桌面装饰品":
-                    checks.append({"decision": "pass", "index": row["index"], "group": 1, "equivalent": [2],
-                                   "support": [[1, fields["size"][0]], [2, fields["category"][0]]]})
-                    order.append(row["index"])
-                else:
-                    checks.append({"decision": "conflict", "index": row["index"]})
-            answer = {"checks": checks, "order": order}
+        assert "candidates" not in user
+        assert all(name not in request.content.decode() for name in ("山水", "云朵", "不可信扩展词"))
+        calls.append("query")
+        answer = {"groups": [{"id": 1, "must": [
+            {"id": 1, "field": "size", "span": "小"}, {"id": 2, "field": "category", "span": "摆件"}],
+            "prefer": [{"id": 3, "field": "festival", "span": "春节"},
+                       {"id": 4, "field": "audience", "span": "客户"}]}],
+            "fields": {"category": ["摆件", "不可信扩展词", "台灯"]}}
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(answer)}}]})
 
     monkeypatch.setattr(FakeAiClient, "generate", tag)
@@ -219,9 +210,17 @@ def test_bailian_http_contract_and_verified_alias_without_category_dictionary(se
         http = AiClient(config, app.state.database, app.state.cipher, httpx.MockTransport(handler))
         try:
             monkeypatch.setattr(app.state.ai, "client", lambda *_: http)
+            unverified = search(flow, query)
+            assert calls == ["query", query, "小 摆件 春节 客户"]
+            assert not unverified["products"]  # 不能只靠模型推断“装饰品”一定是摆件，更不能放行台灯。
+            with app.state.database.session() as session:
+                tag = session.scalar(select(ProductTag).join(Product).where(
+                    Product.display_name == "山水", ProductTag.field_key == "category"))
+                tag.value = "桌面装饰品、桌面摆件"
+                tag.terms = ["桌面装饰品", "桌面摆件"]
             result = search(flow, query)
-            assert calls == ["query", "vector", "verify"]
-            assert names(result) == {"山水"} and not result["degraded"]
+            assert names(result) == {"山水"} and result["verification_status"] == "local"
+            assert 30 <= result["products"][0]["score"] < 99
             assert "掌心大小" in result["products"][0]["reason"] and "桌面装饰品" in result["products"][0]["reason"]
         finally:
             http.close()

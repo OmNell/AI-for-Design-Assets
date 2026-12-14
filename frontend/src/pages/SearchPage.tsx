@@ -1,10 +1,14 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
-import { createSearchIntent, searchAssets, searchClick, searchModeLabels, type SearchFilters, type SearchHit, type SearchInput, type SearchMode, type SearchResult } from '../api/search'
+import { createSearchIntent, searchClick, searchModeLabels, type SearchEdit, type SearchFilters, type SearchFocus, type SearchInput, type SearchMode, type SearchResult } from '../api/search'
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { NoMatchingProducts, SearchConditions } from '../components/search/SearchConditions'
-import { MatchBadge, MatchFilters, type MatchFilter } from '../components/search/MatchTypes'
+import { SearchFocusFields } from '../components/search/SearchFocusFields'
+import { SearchScore, SearchUnderstanding } from '../components/search/SearchScore'
+import { TierActions, TierSummary } from '../components/search/SearchTiers'
+import { useSearchResults } from '../components/search/useSearchResults'
+import { MatchBadge, MatchFilters } from '../components/search/MatchTypes'
 import { getCatalogTree } from '../api/audit'
 import { thumbUrl } from '../api/catalog'
 import { ProductDetails } from '../components/catalog/AssetDetails'
@@ -34,15 +38,8 @@ export function SearchPage() {
   const [preferredMode, setMode] = useState<SearchMode>('quick')
   const [text, setText] = useState(entry)
   const [filters, setFilters] = useState(initialFilters)
-  const [input, setInput] = useState<SearchInput>()
-  const [result, setResult] = useState<SearchResult>()
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const [selected, setSelected] = useState<SearchHit>()
-  const [matchFilter, setMatchFilter] = useState<MatchFilter>('all')
+  const [focus, setFocus] = useState<SearchFocus[]>([])
   const [view, setView] = useState<'list' | 'grid'>('grid')
-  const sequence = useRef(0)
-  const pending = useRef<AbortController>()
   const available = useFeatureVisibility()
   const modes = (['quick', 'semantic'] as const).filter(value => available(`search.${value}`))
   const mode = modes.includes(preferredMode) ? preferredMode : modes[0] ?? 'quick'
@@ -56,39 +53,19 @@ export function SearchPage() {
   const chosen = industries.find(row => String(row.id) === filters.industry)
   const companies = chosen?.companies ?? industries.flatMap(row => row.companies)
 
-  const run = useCallback(async (data: SearchInput) => {
-    if (!data.query || !(data.mode === 'quick' ? quick : semantic)) return
-    const revision = ++sequence.current
-    pending.current?.abort()
-    const controller = new AbortController()
-    pending.current = controller
-    const request = { ...data, intent_id: data.intent_id ?? createSearchIntent() }
-    setInput(request)
-    setResult(undefined)
-    setBusy(true)
-    setError('')
-    setSelected(undefined)
-    setMatchFilter('all')
-    try {
-      const found = await searchAssets(request, controller.signal)
-      if (revision !== sequence.current) return
-      if (found.mode !== data.mode) throw new Error('返回的检索模式与请求不一致，请刷新工作台后重试')
-      setResult(found)
-    } catch (reason: unknown) {
-      if (revision === sequence.current) {
-        setResult(undefined)
-        setError(reason instanceof Error ? reason.message : '搜索暂不可用，请稍后重试')
-      }
-    } finally {
-      if (revision === sequence.current) {
-        pending.current = undefined
-        setBusy(false)
-      }
-    }
-  }, [quick, semantic])
+  const { input, result, error, pageError, busy, paging, selected, setSelected, matchFilter, setMatchFilter, reset, run, page } =
+    useSearchResults(quick, semantic)
+  const scored = result?.mode === 'semantic' && !result.exact && result.intent !== 'code' && Boolean(result.scoring_version)
+  const sameQuery = mode === 'semantic' && input?.mode === 'semantic' && input.query === text.trim()
+  const dirty = sameQuery && (focus.length !== (input.focus?.length ?? 0) ||
+    focus.some((item, index) => {
+      const saved = input.focus?.[index]
+      return !saved || item.field !== saved.field || item.value.trim() !== saved.value || item.required !== saved.required
+    }) || filters.won !== input.won || filters.industry !== input.industry || filters.company !== input.company)
+  useEffect(() => { if (!semantic) setFocus([]) }, [semantic])
   useEffect(() => {
     if (!entry) return
-    setText(entry); setFilters(initialFilters); setMode('quick')
+    setText(entry); setFilters(initialFilters); setMode('quick'); setFocus([])
     if (!quick) return
     const searchIntent = location.state?.searchIntent
     if (typeof searchIntent !== 'string' || !/^[0-9a-f]{32}$/.test(searchIntent)) {
@@ -100,36 +77,55 @@ export function SearchPage() {
     }
     void run({ ...initialFilters, query: entry, mode: 'quick', remove: [], intent_id: searchIntent })
   }, [entry, location.key, location.pathname, location.search, location.hash, location.state, navigate, quick, run])
-  useEffect(() => () => { sequence.current++; pending.current?.abort() }, [])
-  useEffect(() => {
-    if (input && !available(`search.${input.mode}`)) {
-      sequence.current++
-      pending.current?.abort()
-      pending.current = undefined
-      setInput(undefined); setResult(undefined); setError(''); setBusy(false); setSelected(undefined)
-    }
-  }, [available, input])
   const switchMode = (next: SearchMode) => {
     if (mode === next) return
-    sequence.current++
-    pending.current?.abort()
-    pending.current = undefined
-    setMode(next); setInput(undefined); setResult(undefined); setError(''); setBusy(false); setSelected(undefined)
+    reset(); setFocus([]); setMode(next)
   }
-  const submit = () => void run({ ...filters, query: text.trim(), mode, remove: [] })
-  const remove = (condition: string) => { if (input) void run({ ...input, intent_id: createSearchIntent(), remove: [...input.remove, condition] }) }
+  const changeQuery = (value: string) => {
+    if (input && input.query !== value.trim()) {
+      reset()
+      setFocus([])
+    }
+    setText(value)
+  }
+  // 同一次意图内重算保留原文、已改删的规则和其他筛选。空值由后端从原文提取。
+  const submit = (changes?: Pick<SearchInput, 'remove' | 'edits'>) => {
+    const data: SearchInput = { ...filters, query: text.trim(), mode, remove: [] }
+    if (mode === 'semantic') {
+      if (sameQuery) {
+        data.intent_id = input.intent_id
+        data.remove = changes?.remove ?? input.remove
+        const edits = changes?.edits ?? input.edits
+        if (edits?.length) data.edits = edits
+      }
+      if (focus.length) data.focus = focus.map(item => ({ ...item, value: item.value.trim() }))
+    }
+    void run(data)
+  }
+  const remove = (condition: string) => {
+    if (!input) return
+    const remove = [...input.remove, condition]
+    if (!scored) return void run({ ...input, intent_id: createSearchIntent(), remove })
+    const edits = input.edits?.filter(edit => `rule:${edit.group_id}:${edit.rule_id}` !== condition)
+    submit({ remove, edits: edits ?? [] })
+  }
+  const edit = (change: SearchEdit) => {
+    if (!input) return
+    const retained = input.edits?.filter(row => row.group_id !== change.group_id || row.rule_id !== change.rule_id) ?? []
+    submit({ remove: input.remove, edits: [...retained, change] })
+  }
   const track = (kind: 'product' | 'project', id: number) => {
     if (result) void searchClick(result.search_id, kind, id).catch(() => undefined)
   }
   const sections = result && splitMatches(result)
   const grouped = result?.mode === 'semantic' && !result.exact &&
     result.products.some(row => row.match_type === 'containing_set' || row.match_type === 'related')
-  const status = result?.mode === 'semantic' && result.verification_status
+  const status = !scored && result?.mode === 'semantic' && result.verification_status
   const { unknown = 0, unreviewed = 0 } = result?.verification_counts ?? {}
   const retry = result?.mode === 'semantic' && result.degraded
   const useOriginalQuery = () => {
     if (!input || !semantic) return
-    setMode('semantic')
+    setFocus([]); setMode('semantic')
     void run({ ...filters, query: input.query, mode: 'semantic', remove: [] })
   }
 
@@ -138,32 +134,44 @@ export function SearchPage() {
   return <div className="min-w-0 space-y-4">
     <header><h1 className="text-2xl font-semibold tracking-tight">智能检索</h1></header>
     <Panel>
-      <div role="group" aria-label="检索模式" className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
-        {modes.map(value => <button key={value} type="button"
-          aria-pressed={mode === value} onClick={() => switchMode(value)}
-          className={'rounded-md px-3 py-2 text-sm font-medium focus-visible:outline-blue-600 ' +
-            (mode === value ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900')}>
-          {searchModeLabels[value]}
-        </button>)}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <div role="group" aria-label="检索模式" className="inline-flex flex-wrap gap-1 rounded-lg bg-slate-100 p-1">
+          {modes.map(value => <button key={value} type="button"
+            aria-pressed={mode === value} onClick={() => switchMode(value)}
+            className={'rounded-md px-3 py-2 text-sm font-medium focus-visible:outline-blue-600 ' +
+              (mode === value ? 'bg-white text-blue-700 shadow-sm' : 'text-slate-600 hover:text-slate-900')}>
+            {searchModeLabels[value]}
+          </button>)}
+        </div>
+        {mode === 'semantic' && <p className="text-sm text-slate-600">描述想找的商品、场景和偏好，按匹配度从高到低查看结果。</p>}
       </div>
-      <form className="mt-4 max-w-4xl space-y-3" onSubmit={event => { event.preventDefault(); submit() }}>
-        <h2 className="text-lg font-semibold">{searchModeLabels[mode]}</h2>
-        <p className="text-sm text-slate-600">{mode === 'quick'
-          ? '按名称、编号或标签查找。用空格分隔多个关键词，部分命中会单独列出。'
-          : '用一句话描述想找的商品、必要条件和偏好。AI 会根据商品资料核对你的要求。'}</p>
+      <form className={'mt-3 space-y-3 ' + (mode === 'quick' ? 'max-w-4xl' : 'max-w-6xl')}
+        onSubmit={event => { event.preventDefault(); submit() }}>
+        {mode === 'quick' && <>
+          <h2 className="text-lg font-semibold">{searchModeLabels[mode]}</h2>
+          <p className="text-sm text-slate-600">按名称、编号或标签查找。用空格分隔多个关键词，部分命中会单独列出。</p>
+        </>}
         <div className="flex flex-wrap items-end gap-3 sm:flex-nowrap">
           {mode === 'quick'
             ? <Input type="search" aria-label="搜索词" maxLength={250} required
                 placeholder="输入商品名称、项目编号或关键词，例如：陶瓷茶具" value={text} onChange={event => setText(event.target.value)} />
             : <Textarea aria-label="搜索词" maxLength={250} rows={3} required
                 placeholder="例如：寻找适合银行高净值客户、具有中式文化元素、适合商务赠礼的产品"
-                value={text} onChange={event => setText(event.target.value)} />}
+                value={text} onChange={event => changeQuery(event.target.value)} />}
           <Button type="submit" loading={busy} disabled={!text.trim()} className="shrink-0">
-            {!busy && <Icon name="search" />}{busy ? '搜索中…' : mode === 'quick' ? '快速搜索' : '开始 AI 搜索'}
+            {!busy && <Icon name="search" />}{busy ? '搜索中…' : mode === 'quick' ? '快速搜索' : dirty ? '应用调整' : '开始 AI 搜索'}
           </Button>
         </div>
-        <p className="text-xs text-slate-500">{mode === 'quick' ? '本地匹配，不调用 AI。' : 'AI 搜索需要调用模型，响应时间可能较长。'}</p>
+        {mode === 'quick' ? <p className="text-xs text-slate-500">本地匹配，不调用 AI。</p>
+          : <SearchFocusFields focus={focus} terms={result?.terms} change={setFocus} disabled={busy} />}
+        {dirty && <p role="status" className="text-xs text-blue-700">筛选或重点已调整，点击“应用调整”重新计算匹配度。</p>}
       </form>
+      {sameQuery && (!!input.edits?.length || !!input.remove.length) &&
+        <Button primary={false} className="mt-3" disabled={busy} onClick={() => submit({ remove: [], edits: [] })}>恢复原句条件</Button>}
+      {scored && result && <div className="mt-4 space-y-2 border-t border-slate-100 pt-3">
+        <SearchUnderstanding result={result} />
+        <SearchConditions result={result} remove={remove} edit={edit} />
+      </div>}
     </Panel>
     <div className="browse-layout" data-context={Boolean(selected)}>
       <Panel className="min-w-0 space-y-4 !p-4">
@@ -184,14 +192,14 @@ export function SearchPage() {
         {catalog.isError && <p role="status" className="text-xs text-amber-800">分类暂不可用，仍可按搜索词检索。</p>}
       </Panel>
       <div className="min-w-0 space-y-4">
-        {error && <ErrorState retry={input ? () => void run(input) : undefined}>{error}</ErrorState>}
+        {error && <ErrorState retry={input ? () => dirty ? submit() : void run(input) : undefined}>{error}</ErrorState>}
         {!result && !error && <Panel><EmptyState title={busy ? '正在查找资产…' : '输入搜索词开始查找'} /></Panel>}
         {result && sections && input && <>
           <Panel className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-sm font-semibold" aria-live="polite">
                 <Badge tone="info">{searchModeLabels[result.mode]}</Badge>
-                <span>{sections.length > 1 && '全部关键词命中 · '}商品 {sections[0].products.length} 项 · 项目 {sections[0].projects.length} 项</span>
+                <span>{sections.length > 1 && '全部关键词命中 · '}商品 {scored ? result.total : sections[0].products.length} 项 · 项目 {sections[0].projects.length} 项</span>
                 {status && verificationLabels[status] &&
                   <Badge tone={status === 'verified' ? 'success' : result.degraded ? 'warning' : 'neutral'}>
                     {status === 'partial' && !result.degraded ? '部分商品未能确认' : verificationLabels[status]}
@@ -200,17 +208,17 @@ export function SearchPage() {
               <div className="flex flex-wrap items-center gap-3">
                 {result.mode === 'quick' && !result.exact && semantic && text.trim() === input.query &&
                   <Button primary={false} onClick={useOriginalQuery}>用原句进行 AI 搜索</Button>}
-                {retry && <Button primary={false} onClick={() => void run({ ...input, intent_id: createSearchIntent() })}>重试 AI 搜索</Button>}
+                {retry && <Button primary={false} onClick={() => scored ? submit() : void run({ ...input, intent_id: createSearchIntent() })}>重试 AI 搜索</Button>}
                 <ViewSwitch view={view} onChange={setView} />
               </div>
             </div>
-            <SearchConditions result={result} remove={remove} />
+            {scored ? <TierSummary result={result} /> : <SearchConditions result={result} remove={remove} />}
             {(result.degraded || result.warnings.length > 0) && <ul role="status" className={result.mode === 'semantic' && !result.degraded
               ? 'space-y-1 text-sm text-slate-600' : 'space-y-1 rounded-lg bg-amber-50 p-3 text-sm text-amber-900'}>
               {result.degraded && result.mode === 'semantic' && <li className="font-medium">AI 搜索部分能力不可用</li>}
               {result.warnings.map(message => <li key={message}>{message}</li>)}</ul>}
             <div className="space-y-1 text-xs text-slate-500 empty:hidden">
-              {result.mode === 'semantic' && (unknown > 0 || unreviewed > 0) && <p>
+              {!scored && result.mode === 'semantic' && (unknown > 0 || unreviewed > 0) && <p>
                 {[unknown > 0 && `${unknown} 件商品资料不足`, unreviewed > 0 && `${unreviewed} 件商品${result.degraded ? '未核验' : '未能确认'}`]
                   .filter(Boolean).join('，')}，未计入匹配结果。
               </p>}
@@ -245,7 +253,7 @@ export function SearchPage() {
                   if (grouped && matchFilter !== 'all' && matchFilter !== (row.match_type ?? 'direct')) return null
                   const path = links ? permanentLinkPath(row.url) : undefined
                   const evidence = <p className="mt-2 break-words text-sm">
-                    {status && status !== 'not_applicable' && <span className="font-medium text-blue-800">入选依据 · </span>}
+                    {(scored || (status && status !== 'not_applicable')) && <span className="font-medium text-blue-800">入选依据 · </span>}
                     {row.reason}
                   </p>
                   return <article key={row.id} className={`min-w-0 p-3 ${view === 'grid' ? 'ui-panel' : 'flex gap-3'} ${selected?.id === row.id ? '!border-blue-300 !bg-blue-50' : ''}`}>
@@ -256,15 +264,19 @@ export function SearchPage() {
                   <div className="min-w-0">
                     <button type="button" className="block break-words text-left font-semibold hover:text-blue-700" onClick={() => { setSelected(row); track('product', row.id) }}
                       onDoubleClick={browse ? () => navigate(`/products/${row.id}`) : undefined}>{row.name}</button>
-                    {grouped && <><div className="mt-1"><MatchBadge hit={row} /></div>{evidence}</>}
+                    {(grouped || scored) && <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      {grouped && <MatchBadge hit={row} />}
+                      {scored && <SearchScore query={input.query} result={result} hit={row} />}
+                    </div>}
+                    {(grouped || scored) && evidence}
                     <p className="mt-1 text-xs text-slate-500">{row.product_code} · {row.kind === 'set' ? '套装' : '单品'}</p>
                     {row.file_id > 0 && <div className="mt-2 empty:hidden"><RemixEntry key={row.file_id} product={row.id} file={row.file_id} /></div>}
                     {browse ? <Link to={projectOpenPath({ id: row.project_id, link_url: row.project_url }, links)} onClick={() => track('project', row.project_id)} className="ui-link mt-2 block break-words text-xs">{row.project_code} · {row.project_name}</Link> : <span className="mt-2 block text-xs">{row.project_code} · {row.project_name}</span>}
                     <p className="mt-1 text-xs text-slate-500">{row.company_name} · {row.won ? '已中标' : '未中标'}</p>
                     <ul className="tag-list mt-2 flex flex-wrap gap-1">{Object.entries(row.tags).slice(0, 5).map(([key, value]) => <li key={key}><Badge>{result.field_labels[key]} · {value}</Badge></li>)}</ul>
                     {!!row.related.length && <p className="mt-2 break-words text-xs text-slate-500">{row.kind === 'set' ? '包含' : '所属套装'} · {row.related.join('、')}</p>}
-                    {!grouped && evidence}
-                    {!!row.matches.length && <p className="mt-1 text-xs text-slate-500">命中 · {row.matches.map(key => result.field_labels[key]).join('、')}</p>}
+                    {!grouped && !scored && evidence}
+                    {!scored && !!row.matches.length && <p className="mt-1 text-xs text-slate-500">命中 · {row.matches.map(key => result.field_labels[key]).join('、')}</p>}
                     <div className="mt-2 flex flex-wrap items-center gap-2">
                       {browse && <Link to={`/products/${row.id}`} onClick={() => track('product', row.id)} className="ui-link text-xs">打开商品</Link>}
                       {path && <Link className="ui-link text-xs" to={path} onClick={() => track('product', row.id)}>商品永久链接</Link>}
@@ -273,6 +285,7 @@ export function SearchPage() {
                 </article>})}
               </section>}
           </Fragment>)}
+          {scored && <TierActions result={result} page={page} paging={paging} error={pageError} />}
           {!result.products.length && <NoMatchingProducts result={result} remove={remove} />}
         </>}
       </div>

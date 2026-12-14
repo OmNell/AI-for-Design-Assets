@@ -1,5 +1,5 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
-import { Button, Panel } from '../components/ui'
+import { Badge, Button, Panel } from '../components/ui'
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
@@ -11,6 +11,7 @@ const modelLabels: Record<string, string> = {
   vision: '识图模型', text: '文本模型', embed: '向量模型',
   search_query: '查询理解', search_verify: '商品核验', search_review: '分歧复核', search_rerank: '专用排序',
 }
+const legacySearchTests = new Set(['search_verify', 'search_review', 'search_rerank'])
 const editable = (value: AiSettings): AiSettingsInput => ({ base_url: value.base_url, model_vision: value.model_vision, model_text: value.model_text, model_embed: value.model_embed, concurrency: value.concurrency, timeout_s: value.timeout_s, retries: value.retries, stall_alert_min: value.stall_alert_min, api_key: '' })
 
 function SettingsForm({ initial }: { initial: AiSettings }) {
@@ -57,14 +58,22 @@ function SettingsForm({ initial }: { initial: AiSettings }) {
       <label className="text-sm">停滞提醒（分钟）<input className="field mt-2" type="number" min={1} required {...register('stall_alert_min', { valueAsNumber: true })} /></label>
     </div>
     </fieldset>
-    <div className="flex items-center gap-4">
+    <p className="text-sm text-slate-600">AI 检索 V2.1 使用模型理解查询和生成向量，商品评分与排序由工作台本地完成。</p>
+    <div className="flex flex-wrap items-center gap-4">
       {canEdit && <Button type="submit" disabled={isSubmitting || testing}>保存设置</Button>}
       {canTest && <><Button primary={false} onClick={() => void test()} disabled={isSubmitting || testing}>{testing ? '正在测试…' : '测试连接'}</Button>
         <span className="text-xs text-slate-500">测试连接使用已保存的配置</span></>}
     </div>
     {message && <p role="status" className="text-sm text-emerald-800">{message}</p>}
     {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
-    {!!results.length && <ul className="space-y-3 text-sm">{results.map(result => <li key={result.kind} className="rounded-xl bg-slate-50 p-4"><p className={result.success ? 'text-emerald-800' : 'text-red-800'}>{modelLabels[result.kind] ?? result.kind} · {result.model || '未配置模型'} · {result.success ? '连接成功' : '测试未通过'}</p>{result.error && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-red-800">{result.error}</p>}</li>)}</ul>}
+    {!!results.length && <ul className="space-y-3 text-sm">{results.map(result =>
+      <li key={result.kind} className="rounded-xl bg-slate-50 p-4">
+        {legacySearchTests.has(result.kind) && <Badge>兼容旧配置 · V2.1 检索不使用</Badge>}
+        <p className={result.success ? 'text-emerald-800' : 'text-red-800'}>
+          {modelLabels[result.kind] ?? result.kind} · {result.model || '未配置模型'} · {result.success ? '连接成功' : '测试未通过'}
+        </p>
+        {result.error && <p className="mt-2 whitespace-pre-wrap break-words text-xs text-red-800">{result.error}</p>}
+      </li>)}</ul>}
   </form>
 }
 

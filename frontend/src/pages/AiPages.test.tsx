@@ -82,6 +82,8 @@ it('测试连接逐项展示成功和厂商错误，并显示停滞批次入口'
   expect(host.textContent).toContain('识图模型 · vision · 连接成功')
   expect(host.textContent).toContain('向量模型 · embed · 连接成功')
   for (const label of ['查询理解', '商品核验', '分歧复核', '专用排序']) expect(host.textContent).toContain(`${label} · demo · 连接成功`)
+  expect([...host.querySelectorAll('form li')].filter(item => item.textContent?.includes('兼容旧配置')).map(item => item.querySelector('p')?.textContent?.split(' · ')[0]))
+    .toEqual(['商品核验', '分歧复核', '专用排序'])
   expect(host.querySelector('a[href="/batches/2"]')).not.toBeNull()
 })
 

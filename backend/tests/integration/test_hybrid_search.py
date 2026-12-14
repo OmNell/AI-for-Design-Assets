@@ -80,7 +80,7 @@ def test_query_cache_hint_and_model_revision(published_search):
     assert any(call["kind"] == "search_query" for call in search(flow, "瓷器")["usage"])
 
 
-def test_hybrid_rank_filters_permissions_and_invalid_ids(published_search, monkeypatch):
+def test_local_ranking_filters_permissions_without_disclosing_candidates(published_search, monkeypatch):
     flow = published_search
     app = flow.client.app
     login = app.state.auth.context(flow.cookies["one"], "测试")
@@ -114,8 +114,7 @@ def test_hybrid_rank_filters_permissions_and_invalid_ids(published_search, monke
     assert found["keyword_candidates"] >= 1 and found["vector_candidates"] >= 1
     assert found["degraded"] and found["permission_filtered"]
     assert len(found["candidate_codes"]) == len(set(found["candidate_codes"]))
-    assert calls and "商务礼盒" not in json.dumps(calls, ensure_ascii=False)
-    assert all(set(row) == {"index", "evidence"} for row in calls)
+    assert not calls  # 即使模型能返回伪造编号，也不再发送候选、请求裁决。
     assert found["verification_status"] == "local"
     assert all("商务礼盒" not in row["related"] for row in found["products"])
     assert found["products"][0]["matches"]
@@ -165,11 +164,10 @@ def test_concrete_product_query_keeps_uncertain_candidates_for_verification_and_
         assert set(exact["conditions"]["required_fields"]) == {"category", "color"}
         assert [item["name"] for item in exact["products"]] == ["蓝色毛巾"]
         codes = [exact["products"][0]["product_code"]]
-        # 主色明确冲突时两路都排除。异名和同色干扰可入围，只能放行满足整组条件的商品。
-        assert set(exact["vector_candidate_codes"]) == set(exact["keyword_candidate_codes"])
-        assert len(exact["vector_candidate_codes"]) == 3
-        assert set(codes) < set(exact["verification_candidate_codes"]) == set(exact["candidate_codes"])
-        assert exact["verification_counts"]["pass"] == 1 and exact["verification_status"] == "verified"
+        # 向量完全相同不能推翻明确冲突。不得通过调试列表透露 <30 分的商品。
+        assert exact["vector_candidate_codes"] == exact["keyword_candidate_codes"] == codes
+        assert exact["candidate_codes"] == codes and exact["tiers"]["90"] == 1
+        assert exact["products"][0]["score"] == 100
 
         relaxed = search(flow, "蓝色的毛巾", remove=["color"])
         assert relaxed["conditions"]["required_fields"] == ["category"]
@@ -225,25 +223,21 @@ def test_paper_size_survives_redaction_and_constrains_both_lanes(settings, tmp_p
         assert search(flow, "ZZ99")["usage"] == []
 
 
-def test_ranker_can_return_fewer_or_no_products(published_search, monkeypatch):
+def test_model_cannot_remove_confirmed_matches_or_insert_invented_products(published_search, monkeypatch):
     flow = published_search
     model = flow.client.app.state.ai.client()
-    selected = [1]
+    calls = []
 
-    def rank(task, payload):
-        if task == "query":
-            return json.dumps({"fields": {}, "keywords": ["陶瓷", "磨砂", "商务"], "required_fields": []})
-        assert len(payload["candidates"]) > 1
-        checks = [{"index": row["index"], "decision": "pass", "group": 1, "support": [[1, 2]]}
-                  if row["index"] in selected else {"index": row["index"], "decision": "conflict"}
-                  for row in payload["candidates"]]
-        return json.dumps({"checks": checks, "order": selected})
+    def query(task, payload):
+        calls.append(task)
+        assert task == "query" and "candidates" not in payload
+        return json.dumps({"fields": {"material": ["陶瓷"]}, "keywords": ["虚构商品"]})
 
-    monkeypatch.setattr(model, "search_chat", rank)
-    assert len(search(flow, "找设计参考")["products"]) == 1
-    selected.clear()
-    empty = search(flow, "找设计参考")
-    assert empty["products"] == [] and empty["verification_status"] == "verified"
+    monkeypatch.setattr(model, "search_chat", query)
+    found = search(flow, "陶瓷")
+    assert calls == ["query"]
+    assert "陶瓷红杯" in {p["name"] for p in found["products"]}
+    assert "虚构商品" not in {p["name"] for p in found["products"]}
 
 
 def publish_followup(flow):
@@ -447,7 +441,7 @@ def test_required_size_filtered_as_identifier_warns_on_every_request(published_s
         assert result["degraded"] and any("必选条件「尺寸」" in note for note in result["warnings"])
 
 
-def test_verifier_disagreement_evicts_intent_and_never_fills_from_candidates(published_search, monkeypatch):
+def test_no_candidate_verifier_and_safe_reuse_of_parsed_query(published_search, monkeypatch):
     flow = published_search
     model = flow.client.app.state.ai.client()
     original = model.search_chat
@@ -462,9 +456,9 @@ def test_verifier_disagreement_evicts_intent_and_never_fills_from_candidates(pub
     monkeypatch.setattr(model, "search_chat", disagree)
     for _ in range(2):
         found = search(flow, "陶瓷")
-        assert found["candidate_codes"] and not found["products"]
-        assert found["degraded"] and found["verification_status"] == "uncertain"
-    assert calls == ["query", "rank", "query", "rank"]
+        assert found["products"] and found["verification_status"] == "local"
+        assert all(p["score"] >= 30 for p in found["products"])
+    assert calls == ["query"]
 
 
 def test_mixed_codes_stay_local_and_do_not_search_outside_the_selected_item(published_search, monkeypatch):

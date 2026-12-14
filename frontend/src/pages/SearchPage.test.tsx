@@ -8,6 +8,7 @@ import { VectorIndexPanel } from '../components/VectorIndexPanel'
 import { FeatureAvailability } from '../components/FeatureVisibility'
 import { ProjectDetails } from '../components/catalog/AssetDetails'
 import { SearchPage } from './SearchPage'
+import type { SearchInput, SearchPageInput } from '../api/search'
 
 let root: Root
 let host: HTMLDivElement
@@ -495,4 +496,244 @@ it.each([
   expect(requests[1]).toMatchObject({ mode: 'semantic', query: '蓝色蓝牙音箱' })
   expect(requests[1].intent_id).not.toBe(requests[0].intent_id)
   expect(host.textContent).not.toContain('核验超时')
+})
+
+// V2.1 检索接口交互。分数、档位及权重均来自服务端响应。
+const searchSnapshot = {
+  ...base, field_labels: searchLabels, scoring_version: '2.1', intent: 'attribute', core: '蓝牙音箱',
+  terms: { color: '蓝色', category: '蓝牙音箱' }, weights: { category: 40, color: 60 },
+  base_weights: { category: 80, color: 20 }, tiers: { 90: 0, 70: 2, 50: 1, 30: 1 }, threshold: 70,
+  total: 2, has_more: true, snapshot: 'a'.repeat(32),
+  groups: [{ id: 2, must: [{ id: 4, field: 'color', target: 'member1', span: '蓝色' }], prefer: [], exclude: [] }],
+  products: [{ ...sampleHit, score: 85, similarity: 0.41, caps: ['套装成员资料不完整，最高 85 分'],
+    details: [{ field: 'color', target: 'member1', term: '蓝色', score: 100, weight: 60, evidence: '音箱主色为深蓝色' },
+      { field: 'style', target: 'product', term: '简约', score: 0, weight: 0, evidence: '' }] }],
+}
+function clickButton(text: string) {
+  const button = buttonByText(text)
+  expect(button, text).toBeDefined()
+  act(() => button!.click())
+}
+function clickLabel(label: string) {
+  const button = host.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')
+  expect(button, label).not.toBeNull()
+  act(() => button!.click())
+}
+function stubDialog() {
+  HTMLDialogElement.prototype.showModal ??= function () { this.open = true }
+  HTMLDialogElement.prototype.close ??= function () { this.open = false }
+}
+
+it('可多选重点字段、选择权限范围内建议、修改强度、自动填入原句内容并恢复自动权重', async () => {
+  const calls: SearchInput[] = []
+  const suggestions: unknown[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (path === '/api/catalog/tree') return Response.json([])
+    if (path === '/api/search/suggestions') {
+      suggestions.push({ method: init.method, ...JSON.parse(String(init.body)) })
+      return Response.json({ values: ['高韧树脂'] })
+    }
+    calls.push(JSON.parse(String(init.body)))
+    return Response.json(searchSnapshot)
+  }))
+  mount(<SearchPage />)
+  clickButton('AI 自然语言搜索')
+  expect(buttonByText('自动判断')?.getAttribute('aria-pressed')).toBe('true')
+  expect(buttonByText('结构')).toBeUndefined()
+  set(host.querySelector('textarea')!, '蓝色蓝牙音箱')
+  set(host.querySelector('select[aria-label=中标状态]')!, 'true')
+  clickButton('主色'); clickButton('更多字段'); clickButton('材质'); clickButton('结构'); clickButton('结构')
+  for (const name of ['商品名称', '尺寸', '工艺', '物料名称', '商品描述']) expect(buttonByText(name)).toBeDefined()
+  clickLabel('选择已有材质')
+  await until(() => !!buttonByText('高韧树脂'))
+  expect(suggestions).toEqual([{ method: 'POST', field: 'material', q: '' }])
+  clickButton('高韧树脂')
+  set(host.querySelector('select[aria-label=材质条件强度]')!, 'must')
+  clickButton('开始 AI 搜索')
+  const color = () => host.querySelector<HTMLInputElement>('input[aria-label=主色内容]')!
+  await until(() => color().value === '蓝色')
+  expect(calls[0].focus).toEqual([
+    { field: 'color', value: '', required: false }, { field: 'material', value: '高韧树脂', required: true },
+  ])
+  set(color(), '深蓝色')
+  clickButton('应用调整')
+  await until(() => !!host.querySelector('article'))
+  expect(calls[1]).toMatchObject({ query: calls[0].query, won: true, intent_id: calls[0].intent_id,
+    focus: [{ field: 'color', value: '深蓝色' }, { field: 'material', value: '高韧树脂' }] })
+  clickButton('自动判断')
+  expect(color()).toBeNull()
+  clickButton('应用调整')
+  await until(() => !!host.querySelector('article'))
+  expect(calls[2].focus).toBeUndefined()
+  expect(calls[2].intent_id).toBe(calls[0].intent_id)
+  clickButton('主色')
+  set(host.querySelector('textarea')!, '登山手杖')
+  expect(buttonByText('自动判断')?.getAttribute('aria-pressed')).toBe('true')
+  expect(host.querySelector('article')).toBeNull()
+  clickButton('开始 AI 搜索')
+  await until(() => !!host.querySelector('article'))
+  expect(calls[3].focus).toBeUndefined()
+  expect(calls[3].intent_id).not.toBe(calls[0].intent_id)
+  expect(calls[3].won).toBe(true)
+})
+
+it('同一意图修改指定组成员条件、删除和恢复，保留自然语言及其他筛选', async () => {
+  stubDialog()
+  const calls: SearchInput[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (path === '/api/catalog/tree') return Response.json([])
+    const body = JSON.parse(String(init.body))
+    calls.push(body)
+    return Response.json({ ...searchSnapshot, groups: body.remove.length ? [] : searchSnapshot.groups.map(group => ({
+      ...group, must: group.must.map(rule => ({ ...rule, span: body.edits?.[0]?.value ?? rule.span })),
+    })) })
+  }))
+  mount(<SearchPage />)
+  submitSearch('含蓝色音箱的礼盒', true)
+  await until(() => !!host.querySelector('article'))
+  clickLabel('修改 必须有 · 成员 1 · 主色 · 蓝色')
+  set(document.querySelector('dialog input')!, '黑色')
+  act(() => document.querySelector<HTMLButtonElement>('dialog button[type=submit]')!.click())
+  await until(() => host.textContent!.includes('成员 1 · 主色 · 黑色'))
+  expect(calls[1].edits).toEqual([{ group_id: 2, rule_id: 4, value: '黑色' }])
+  clickLabel('移除 必须有 · 成员 1 · 主色 · 黑色')
+  await until(() => !!host.querySelector('article'))
+  expect(calls[2].edits).toBeUndefined()
+  expect(calls[2].remove).toEqual(['rule:2:4'])
+  clickButton('恢复原句条件')
+  await until(() => host.textContent!.includes('成员 1 · 主色 · 蓝色'))
+  expect(calls[3].remove).toEqual([])
+  expect(calls.every(c => c.intent_id === calls[0].intent_id && c.query === '含蓝色音箱的礼盒')).toBe(true)
+})
+
+it('匹配度取服务端评分，详情展示原句、各项得分、自动与人工权重、证据、未确认项和上限', async () => {
+  stubDialog()
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => Response.json(path === '/api/catalog/tree' ? [] : searchSnapshot)))
+  mount(<SearchPage />)
+  submitSearch('想送蓝牙音箱', true)
+  await until(() => !!host.querySelector('article'))
+  expect(host.querySelector('details')?.open).toBe(false)
+  expect(host.querySelector('article')?.textContent).not.toContain('41%')
+  clickLabel('蓝色蓝牙音箱 匹配度 85%，查看评分详情')
+  const dialog = document.querySelector('dialog')!
+  for (const expected of ['想送蓝牙音箱', '成员 1 · 主色', '自动权重', '本次权重', '80%', '60%', '100 分',
+    '音箱主色为深蓝色', '未能确认', '最高 85 分', '计算结果 · 85%']) expect(dialog.textContent).toContain(expected)
+  act(() => dialog.querySelector('button')!.click())
+  clickLabel('列表视图')
+  expect(host.querySelector('article')?.textContent).toContain('匹配度 85%')
+})
+
+it('跳过空档，同档加载、连续展开、收起和返回最高档只请求原快照，失效后清除全部旧数据', async () => {
+  const pages: SearchPageInput[] = []
+  let searches = 0
+  let expired = false
+  const hits = [85, 70, 50, 30].map((score, i) => ({ ...sampleHit, id: i + 1, name: '商品' + score, score }))
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (path === '/api/catalog/tree') return Response.json([])
+    if (path === '/api/search') {
+      searches++
+      return Response.json({ ...searchSnapshot, products: hits.slice(0, 1) })
+    }
+    if (path !== '/api/search/page') throw new Error(path)
+    const body = JSON.parse(String(init.body))
+    pages.push(body)
+    if (expired) return Response.json({ message: '权限已变更' }, { status: 409 })
+    const all = hits.filter(hit => hit.score >= body.threshold)
+    return Response.json({ ...searchSnapshot, threshold: body.threshold, total: all.length, has_more: false, products: all.slice(body.offset) })
+  }))
+  mount(<SearchPage />)
+  submitSearch('产品', true)
+  const cards = () => [...host.querySelectorAll('article')].map(row => row.querySelector(':scope > div > button')?.textContent)
+  await until(() => host.textContent!.includes('当前匹配度 ≥ 70%'))
+  clickButton('加载更多 · 本档还剩1件')
+  await until(() => cards().length === 2)
+  clickButton('展开至50% · 再看1件')
+  await until(() => cards().length === 3)
+  clickButton('展开至30% · 再看1件')
+  await until(() => cards().length === 4)
+  expect(cards()).toEqual(['商品85', '商品70', '商品50', '商品30'])
+  clickButton('收起至50%')
+  await until(() => cards().length === 3)
+  clickButton('展开至30% · 再看1件')
+  await until(() => cards().length === 4)
+  clickButton('返回最高档 · 70%')
+  await until(() => cards().length === 2)
+  expect(pages).toEqual([[70, 1], [50, 2], [30, 3], [50, 0], [30, 3], [70, 0]].map(([threshold, offset]) => ({
+    snapshot: searchSnapshot.snapshot, threshold, offset,
+  })))
+  expired = true
+  clickButton('展开至50% · 再看1件')
+  await until(() => host.textContent!.includes('请重新搜索'))
+  expect(host.textContent).not.toContain('商品85')
+  expect(host.querySelector('[aria-label="各匹配档位商品数量"]')).toBeNull()
+  expect(searches).toBe(1)
+})
+
+it('必要条件冲突时展示服务器提示并允许修改，切换为快速检索不带人工条件', async () => {
+  const calls: SearchInput[] = []
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (path === '/api/catalog/tree') return Response.json([])
+    const body = JSON.parse(String(init.body))
+    calls.push(body)
+    return body.focus?.[0]?.value === '金属' ? Response.json({ message: '材质与原句中必须使用软木的条件冲突' }, { status: 422 })
+      : Response.json(body.mode === 'quick' ? { ...base, mode: 'quick' } : searchSnapshot)
+  }))
+  mount(<SearchPage />)
+  clickButton('AI 自然语言搜索'); clickButton('更多字段'); clickButton('材质')
+  set(host.querySelector('textarea')!, '必须使用软木的杯垫')
+  set(host.querySelector('input[aria-label=材质内容]')!, '金属')
+  clickButton('开始 AI 搜索')
+  await until(() => host.textContent!.includes('条件冲突'))
+  expect(host.querySelector('article')).toBeNull()
+  set(host.querySelector('input[aria-label=材质内容]')!, '软木')
+  clickButton('应用调整')
+  await until(() => !!host.querySelector('article'))
+  clickButton('快速匹配'); clickButton('快速搜索')
+  await until(() => !!host.textContent?.includes('没有找到匹配商品'))
+  expect(calls[2].focus).toBeUndefined()
+  expect(host.querySelector('fieldset')).toBeNull()
+})
+
+it.each([
+  [0, false, '暂无匹配度达到 30% 的商品'],
+  [1, false, '商品资料不足'],
+  [0, true, '本次搜索能力受限'],
+] as const)('区分资料不足和降级空态，所有档位为空时不高亮任何一档（缺失 %d，降级 %s）', async (unknown, degraded, notice) => {
+  vi.stubGlobal('fetch', vi.fn(async (path: string) => Response.json(path === '/api/catalog/tree' ? [] :
+    { ...searchSnapshot, products: [], tiers: { 90: 0, 70: 0, 50: 0, 30: 0 }, threshold: 90, total: 0,
+      has_more: false, snapshot: null, degraded, verification_counts: { unknown },
+      warnings: degraded ? ['查询理解不可用，已启用本地解析'] : [] })))
+  mount(<SearchPage />)
+  submitSearch('适合出差的清洁用品', true)
+  await until(() => host.textContent!.includes(notice))
+  expect(host.querySelector('[aria-current=step]')).toBeNull()
+  expect(host.textContent).not.toContain('当前匹配度 ≥')
+  expect(!!buttonByText('重试 AI 搜索')).toBe(degraded)
+})
+
+it('新搜索取消旧分页，即使旧响应延迟到达也不能恢复上一轮商品或项目', async () => {
+  let resolve: (response: Response) => void
+  let signal: AbortSignal
+  vi.stubGlobal('fetch', vi.fn(async (path: string, init: RequestInit) => {
+    if (path === '/api/catalog/tree') return Response.json([])
+    if (path === '/api/search/page') return new Promise<Response>(finish => {
+      resolve = finish; signal = init.signal!
+    })
+    return Response.json(JSON.parse(String(init.body)).query === '新查询'
+      ? { ...searchSnapshot, snapshot: 'b'.repeat(32), products: [{ ...sampleHit, score: 82, id: 205, name: '新商品', project_id: 88, project_name: '新项目' }] }
+      : { ...searchSnapshot, projects: [project] })
+  }))
+  mount(<SearchPage />)
+  submitSearch('旧查询', true)
+  await until(() => !!buttonByText('加载更多 · 本档还剩1件'))
+  expect(host.textContent).toContain('匹配项目')
+  clickButton('加载更多 · 本档还剩1件')
+  submitSearch('新查询', true)
+  await until(() => !!buttonByText('新商品'))
+  expect(signal!.aborted).toBe(true)
+  await act(async () => resolve!(Response.json({ ...searchSnapshot, projects: [project] })))
+  expect(buttonByText('新商品')).toBeDefined()
+  expect(buttonByText(sampleHit.name)).toBeUndefined()
+  expect(host.textContent).not.toContain(project.project_name)
+  expect(host.textContent).not.toContain('匹配项目')
 })

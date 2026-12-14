@@ -1,4 +1,4 @@
-"""多值品类经过入库、权限过滤和离线核验后，仍能按通用品类词搜索。"""
+"""多值品类经过入库、权限过滤和离线评分后，仍能按通用品类词搜索。"""
 import json
 
 from fastapi.testclient import TestClient
@@ -71,16 +71,16 @@ def test_invalid_model_output_is_reported_without_leaking_content(offline_catalo
     state = offline_catalog.client.app.state
 
     def invalid_output(task, payload):
-        if task == "query":
-            raise AiResponseFormatError("私有响应内容")
-        return '{"checks":[{"decision":"私有响应内容"}],"order":[1]}'
+        assert task == "query" and "candidates" not in payload
+        raise AiResponseFormatError("私有响应内容")
 
     monkeypatch.setattr(state.ai.client(), "search_chat", invalid_output)
     result = search(offline_catalog, "蓝色的毛巾")
     assert result["verification_status"] == "local"
     assert [p["name"] for p in result["products"]] == ["轻风"]
     assert any("查询条件未通过校验" in msg for msg in result["warnings"])
-    assert any("商品核验结果无效" in msg for msg in result["warnings"])
+    assert result["products"][0]["score"] == 99
+    assert all("核验" not in msg for msg in result["warnings"])
     assert "私有响应内容" not in json.dumps(result, ensure_ascii=False)
     with state.database.session() as session:
         assert session.get(SearchLog, result["search_id"]).warnings == result["warnings"]
@@ -99,8 +99,11 @@ def test_hidden_compound_category_cannot_change_offline_query(offline_catalog, m
         return open_raw(path, mode)
 
     monkeypatch.setattr(fs, "_open_raw", restricted)
-    before = search(flow, "毛巾")
-    assert not before["products"]
+    before = search(flow, "毛巾", include_candidates=True)
+    # 仅剩可见配件，不能把配件升级成主体或带出无权读取的商品。
+    assert [(p["name"], p["match_type"]) for p in before["products"]] == [("壁挂毛巾架", "related")]
+    assert before["candidate_codes"] == [before["products"][0]["product_code"]]
+    assert before["products"][0]["score"] < 75 and "轻风" not in json.dumps(before, ensure_ascii=False)
     assert [item["name"] for item in search(flow, "毛巾", actor="other")["products"]] == ["轻风"]
     # 改变无权读取的复合品类，不能影响当前账号对同一查询的理解和可见结果。
     with state.database.session() as session:
@@ -108,6 +111,6 @@ def test_hidden_compound_category_cannot_change_offline_query(offline_catalog, m
             Product.display_name == "轻风", ProductTag.field_key == "category"))
         tag.value = "户外雨伞、折叠伞"
         tag.terms = ["户外雨伞", "折叠伞"]
-    after = search(flow, "毛巾")
-    for field in ("groups", "conditions", "candidate_codes", "products"):
+    after = search(flow, "毛巾", include_candidates=True)
+    for field in ("groups", "conditions", "candidate_codes", "products", "tiers", "terms"):
         assert before[field] == after[field]

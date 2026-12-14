@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, feature_access, require_login_context
-from app.schemas.search import BuildIndex, ClickRequest, IndexStatus, SearchRequest, SearchResult
+from app.schemas.search import BuildIndex, ClickRequest, IndexStatus, SearchPage, SearchRequest, SearchResult, SearchSuggestions, SuggestionQuery
 from app.services.auth.service import LoginContext
 
 router = APIRouter(prefix="/api", route_class=ActionRoute)
@@ -15,6 +15,17 @@ Login = Annotated[LoginContext, Depends(require_login_context)]
 @router.post("/search", response_model=SearchResult)
 def search(body: SearchRequest, request: Request, login: Login) -> SearchResult:
     return request.app.state.search.search(body, login, client_host(request))
+
+
+@router.post("/search/page", response_model=SearchResult)
+def page(body: SearchPage, request: Request, login: Login) -> SearchResult:
+    return request.app.state.search.page(body, login, client_host(request))
+
+
+@router.post("/search/suggestions", response_model=SearchSuggestions)
+def suggestions(body: SuggestionQuery, request: Request, response: Response, login: Login) -> SearchSuggestions:
+    response.headers["Cache-Control"] = "private, no-store"
+    return request.app.state.search.suggestions(login, body.field, body.q.strip())
 
 
 @router.post("/search/click", status_code=204)

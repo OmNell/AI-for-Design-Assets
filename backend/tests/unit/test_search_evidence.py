@@ -145,40 +145,19 @@ def test_missing_or_invented_group_text_is_untrusted():
             build_plan("防水门锁，适合户外", Plan(groups=[group]), set())
 
 
-def test_dedicated_rerank_and_one_disputed_verification_do_not_bypass_original_rules():
-    from types import SimpleNamespace
-    from app.services.search import Redactor, SearchService
+def test_vector_order_does_not_override_confirmed_category_or_color():
+    from app.services.search import engine
 
-    ids = list(range(1, 31))
-    pool = Pool(keywords=ids[:25], vectors=ids[25:], best_group={i: 1 for i in ids}, shortlist=ids)
-    catalog = {i: Candidate(i, f"样品 {i}", "", {"category": "花瓶", "color": "绿色"}, {}) for i in ids}
-    products = {i: SimpleNamespace(kind="item") for i in ids}
-    plan, _ = build_plan("绿色花瓶", None, set())
-    calls = []
-
-    class Client:
-        rerank_available = review_available = True
-
-        def search_rerank(self, query, documents):
-            calls.append(("rerank", len(documents)))
-            assert query == "绿色花瓶" and all("category 花瓶" in text for text in documents)
-            return list(reversed(ids))
-
-        def search_chat(self, task, data):
-            calls.append((task, len(data["candidates"])))
-            first = data["candidates"][0]
-            assert first["index"] == 1 and [0, "name", "样品 30"] in first["evidence"].values()
-            assert data["groups"] == [g.model_dump() for g in plan.groups]
-            check = passed((1, 4), (2, 3)).model_dump() if task == "review" else passed((1, 4)).model_dump()
-            other = [{"index": row["index"], "decision": "conflict"} for row in data["candidates"][1:]]
-            return json.dumps({"order": [1], "checks": [check, *other]})
-
-    service = SearchService(SimpleNamespace(client=Client, auth=None), None, None)
-    selected, review = service._rank(pool, catalog, products, {}, "绿色花瓶", "绿色花瓶", plan,
-                                     plan.groups, Redactor([]), [], list)
-    assert len(selected) == 20 and list(review.reasons) == [30]
-    assert review.status == "verified" and review.counts["pass"] == 1
-    assert calls == [("rerank", 30), ("rank", 20), ("review", 1)]
+    query = "绿色花瓶"
+    plan, _ = build_plan(query, None, set())
+    profile = engine.prepare(query, plan, [])
+    for i in range(1, 81):
+        item = Candidate(i, f"样品 {i}", "", {"category": "花瓶", "color": "绿色" if i == 80 else "红色"}, {})
+        hit = engine.score(profile, item, "item", [], {i: {"combined": (80 - i) / 79}})
+        if i == 80:
+            assert hit and hit.score == 100
+        else:
+            assert hit is None
 
 
 def test_custom_project_and_product_codes_are_local_but_product_specs_are_retained():

@@ -157,13 +157,13 @@ def test_quick_has_no_ai_or_vector_dependency(assets, monkeypatch):
         attempted.append("AI")
         raise AssertionError("快速匹配触发了 AI 或向量组件")
     assert not app.state.settings.ai.api_key_enc.get_secret_value()
-    for owner, attrs in ((service, ("_understand", "_vectors", "_rank", "_semantic_snapshot")),
+    for owner, attrs in ((service, ("_understand", "_semantic_search")),
                          (app.state.ai, ("client",)), (app.state.ai.settings, ("_effective",)),
                          (AiClient, ("search_chat", "embed")), (vectors, ("formal_model", "dimension_for", "text_hash")),
                          (service.store, ("top", "backend")), (httpx.Client, ("stream",))):
         for name in attrs:
             monkeypatch.setattr(owner, name, forbidden)
-    monkeypatch.setattr("app.services.search.inputs_for", forbidden)
+    monkeypatch.setattr("app.services.search.channels.inputs_for", forbidden)
     with app.state.database.session() as session:
         before = session.scalar(select(func.count()).select_from(AiCall))
     statements = []

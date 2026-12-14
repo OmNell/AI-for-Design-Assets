@@ -76,19 +76,19 @@ def test_two_matching_members_return_one_set_and_inactive_link_cannot_expand(pub
     assert all(row["match_type"] == "direct" for row in direct["products"])
     state = flow.client.app.state
     model = state.ai.client()
-    chat = model.search_chat
+    chat = model.embed
 
     def deactivate(task, data):
         answer = chat(task, data)
-        if task == "rank":
+        if task == "水杯":
             with state.database.session() as session:
                 cup = session.scalar(select(Product).filter_by(display_name="陶瓷红杯"))
                 session.scalar(select(ProductRelation).filter_by(item_product_id=cup.id)).status = "inactive"
         return answer
 
-    monkeypatch.setattr(model, "search_chat", deactivate)
+    monkeypatch.setattr(model, "embed", deactivate)
     assert names(search(flow, "水杯")) == ["陶瓷红杯"]
-    monkeypatch.setattr(model, "search_chat", chat)
+    monkeypatch.setattr(model, "embed", chat)
     assert names(search(flow, "水杯")) == ["陶瓷红杯"]
     assert names(search(flow, "雨伞")) == ["磨砂雨伞", "商务礼盒"]
 
@@ -105,7 +105,7 @@ def test_locally_verified_member_still_brings_its_confirmed_set(published_search
 
 
 @pytest.mark.parametrize("revoked_name", ["陶瓷红杯", "商务礼盒"])
-def test_member_and_set_access_rechecked_after_rank(published_search, monkeypatch, revoked_name):
+def test_member_and_set_access_rechecked_after_query(published_search, monkeypatch, revoked_name):
     flow = published_search
     state = flow.client.app.state
     login = state.auth.context(flow.cookies["one"], "测试")
@@ -123,7 +123,7 @@ def test_member_and_set_access_rechecked_after_rank(published_search, monkeypatc
     def revoke(task, payload):
         nonlocal revoked
         answer = chat(task, payload)
-        if task == "rank":
+        if task == "query":
             revoked = True
         return answer
 
@@ -152,13 +152,13 @@ def test_explicit_member_scope_uses_one_item_even_when_offline(published_search,
 
 
 def test_permission_revoked_during_final_assembly_hides_member_evidence(published_search, monkeypatch):
-    from app.services.search import SearchService
+    from app.services.search.pages import Snapshot
 
     flow = published_search
     state = flow.client.app.state
     login = state.auth.context(flow.cookies["one"], "测试")
     fs = state.auth.pool.get(login.session_id)
-    original, assemble = fs._open_raw, SearchService._hits
+    original, assemble = fs._open_raw, Snapshot.render
 
     def restricted(path, mode):
         if path.endswith("陶瓷红杯.jpg"):
@@ -169,16 +169,14 @@ def test_permission_revoked_during_final_assembly_hides_member_evidence(publishe
         monkeypatch.setattr(fs, "_open_raw", restricted)
         return assemble(*args, **kwargs)
 
-    monkeypatch.setattr(SearchService, "_hits", revoke)
-    result = search(flow, "含水杯的套装", include_candidates=True)
-    assert result["permission_filtered"] and not result["products"]
-    assert not result["verification_counts"]
-    assert not result["candidate_codes"] and not result["verification_candidate_codes"]
+    monkeypatch.setattr(Snapshot, "render", revoke)
+    reply = flow.call("one", "POST", "/api/search", {"query": "含水杯的套装", "include_candidates": True})
+    assert reply.status_code == 409 and "陶瓷红杯" not in reply.text
     with state.database.session() as session:
-        assert not session.get(SearchLog, result["search_id"]).targets["product"]
+        assert not session.scalar(select(SearchLog).where(SearchLog.query == "含水杯的套装"))
 
 
-def test_catalog_subject_goes_straight_to_verification_and_related_never_expands(published_search, monkeypatch):
+def test_catalog_subject_uses_local_evidence_and_related_never_expands(published_search, monkeypatch):
     from app.db.models import ProductTag
 
     flow = published_search
@@ -189,44 +187,16 @@ def test_catalog_subject_goes_straight_to_verification_and_related_never_expands
         row.value = "水杯包装盒"
     calls = []
 
-    def verify(task, payload):
+    def query(task, payload):
         calls.append(task)
-        assert task == "rank"
-        assert payload["groups"][0]["must"][0]["span"] == "水杯包装盒"
-        checks, order = [], []
-        for candidate in payload["candidates"]:
-            index = candidate["index"]
-            ref = next((k for k, row in candidate["evidence"].items()
-                        if row == [0, "category", "水杯包装盒"]), None)
-            if ref:
-                checks.append({"index": index, "decision": "pass", "group": 1, "support": [[1, ref]]})
-                order.append(index)
-            else:
-                checks.append({"index": index, "decision": "conflict"})
-        return json.dumps({"checks": checks, "order": order})
+        assert task == "query" and "candidates" not in payload
+        return json.dumps({"groups": [{"id": 1, "must": [{"id": 1, "field": "category", "span": "水杯"}]}]})
 
-    monkeypatch.setattr(state.ai.client(), "search_chat", verify)
+    monkeypatch.setattr(state.ai.client(), "search_chat", query)
     result = search(flow, "水杯包装盒")
-    assert calls == ["rank"] and not result["degraded"]
+    assert not calls and result["groups"][0]["must"][0]["span"] == "水杯包装盒"
     assert names(result) == ["陶瓷红杯", "商务礼盒"]
-
-    def related(task, payload):
-        if task == "query":
-            return json.dumps({"groups": [{"id": 1, "must": [{"id": 1, "field": "category", "span": "水杯"}]}]})
-        assert payload["related_group"] == 1
-        checks, order = [], []
-        for candidate in payload["candidates"]:
-            index = candidate["index"]
-            refs = payload["related_refs"].get(index)
-            if refs:
-                checks.append({"index": index, "decision": "related", "relation": "packaging",
-                               "group": 1, "support": [[1, refs[0]]]})
-                order.append(index)
-            else:
-                checks.append({"index": index, "decision": "conflict"})
-        return json.dumps({"checks": checks, "order": order})
-
-    monkeypatch.setattr(state.ai.client(), "search_chat", related)
     result = search(flow, "水杯")
     assert result["verification_counts"]["related"] == 1
     assert [(p["match_type"], p["name"]) for p in result["products"]] == [("related", "陶瓷红杯")]
+    assert result["products"][0]["score"] <= 74

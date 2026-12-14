@@ -1,14 +1,13 @@
 """核验结论和证据完备、仅漏报品类等价时的恢复边界。"""
 import json
-from types import SimpleNamespace
 
 import pytest
 
 from app.schemas.search import Requirement, SearchGroup
-from app.services.search import Redactor, SearchService
+from app.services.search import engine
 from app.services.search.evidence import direct_check, evaluate
 from app.services.search.plan import Plan
-from app.services.search.recall import Pool, collect
+from app.services.search.recall import collect
 from app.services.search.scoring import Candidate, spoken_category
 
 
@@ -74,36 +73,10 @@ def test_category_followup_rejects_ambiguous_or_extra_claims(checks):
     assert review.disputed == [87] and not review.reasons
 
 
-@pytest.mark.parametrize(("reply", "outcome"), [
-    ("same", "pass"), ("subtype", "pass"), ("unknown", "unknown"), ("different", "conflict"),
-    ("invalid", "unreviewed"),
-])
-def test_category_followup_rechecks_visibility_and_only_receives_category_pairs(reply, outcome):
-    plan = Plan(groups=[group_for("充电宝")])
-    calls, warnings = [], []
-    ids = [37, 51, 89]
-    catalog = {i: Candidate(i, "样品", "", {"category": "移动电源", "color": "蓝色"}, {}) for i in ids}
-
-    class Client:
-        review_available = False
-        category_check_available = True
-
-        def search_chat(self, task, data):
-            calls.append(task)
-            if task == "rank":
-                return json.dumps({"order": [1, 2], "checks": [
-                    {"index": i, "group": 1, "decision": "pass", "support": [[1, 4], [2, 3]]}
-                    for i in (1, 2)] + [{"index": 3, "decision": "conflict"}]})
-            assert data == {"pairs": [{"index": 1, "requested": "充电宝", "actual": "移动电源"}]}
-            return json.dumps({"checks": [{"index": 1, "relation": reply}]})
-
-    service = SearchService(SimpleNamespace(client=Client, auth=None), None, None)
-    products = {i: SimpleNamespace(kind="item") for i in ids}
-    _, review = service._rank(Pool(shortlist=ids), catalog, products, {}, "蓝色充电宝", "蓝色充电宝",
-                              plan, plan.groups, Redactor([]), warnings,
-                              lambda selected: [i for i in selected if not calls or i != 37])
-    assert calls == ["rank", "category"]
-    assert bool(warnings) == (reply == "invalid")
-    assert review.outcomes == {37: "unreviewed", 51: outcome, 89: "conflict"}
-    assert list(review.reasons) == ([51] if outcome == "pass" else [])
-    assert review.disputed == ([37, 51] if reply == "invalid" else [37])
+@pytest.mark.parametrize("alias", ["同类", "未知", "不同", "移动电源", "其他"])
+def test_model_alias_is_not_a_verified_equivalence(alias):
+    plan = Plan(groups=[group_for("充电宝")], fields={"category": ["充电宝", alias]})
+    profile = engine.prepare("蓝色充电宝", plan, [])
+    candidate = Candidate(37, "样品", "", {"category": "移动电源", "color": "蓝色"}, {})
+    hit = engine.score(profile, candidate, "item", [], {37: {"combined": 1.0, "category": 1.0}})
+    assert hit is None or hit.score <= 49
