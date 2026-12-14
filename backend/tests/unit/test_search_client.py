@@ -247,3 +247,49 @@ def test_supplemental_embedding_is_opt_in_and_limited_to_one(tmp_path, database)
                 with pytest.raises(AiCallError, match="补充查询向量"):
                     client.embed("第三次", None)
                 assert len(usage) == 1 + int(enabled)
+
+
+def test_category_check_uses_verifier_once_within_remaining_budget(tmp_path, database):
+    seen = []
+
+    def handler(request):
+        payload = json.loads(request.content)
+        seen.append(payload["model"])
+        assert "subtype" in payload["messages"][0]["content"]
+        return reply(request)
+
+    pairs = {"pairs": [{"index": 1, "requested": "音响", "actual": "蓝牙音箱"}]}
+    with search_client(tmp_path, database, handler, verify_model="verifier") as client:
+        with collect_search_usage(1):
+            assert not client.category_check_available
+        with collect_search_usage() as usage:
+            assert client.category_check_available and client.search_chat("category", pairs) == "{}"
+            assert not client.category_check_available
+            with pytest.raises(AiCallError):
+                client.search_chat("category", pairs)
+        assert seen == ["verifier"] and [row["kind"] for row in usage] == ["search_category"]
+
+    with search_client(tmp_path, database, handler, review_model="reviewer") as client:
+        assert client.review_available and not client.category_check_available
+    with search_client(tmp_path, database, handler, fake=True) as client:
+        assert not client.category_check_available
+
+
+@pytest.mark.parametrize("slow_stage", ["query", "embed"])
+def test_slow_recall_cannot_consume_verification_budget(tmp_path, database, slow_stage):
+    async def handler(request):
+        if json.loads(request.content)["model"] == slow_stage:
+            await asyncio.sleep(5)
+            pytest.fail("慢请求没有及时取消")
+        return reply(request)
+
+    with search_client(tmp_path, database, handler, query_model="query", verify_model="rank") as client:
+        with collect_search_usage(2.1) as usage:
+            with pytest.raises(AiCallError, match="超时"):
+                if slow_stage == "query":
+                    client.search_chat("query", {"query": "含蓝色杯子的套装"})
+                else:
+                    client.embed("含蓝色杯子的套装", None)
+            assert client.search_chat("rank", {"query": "含蓝色杯子的套装"}) == "{}"
+        assert [row["success"] for row in usage] == [False, True]
+        assert usage[-1]["kind"] == "search_rank"

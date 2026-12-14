@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from app.schemas.search import SearchGroup
 from .evidence import conflict, exact
 from .plan import Plan
-from .scoring import Candidate, _has, fuse
+from .scoring import Candidate, _has, fuse, spoken_category
 
 Score = tuple[float, list[str], float]
 
@@ -98,13 +98,18 @@ def _score(group: SearchGroup, candidate: Candidate, kind: str, members: list[Ca
             if exact(rule.field, rule.span, value):
                 score += weight
                 matched.append(rule.field)
+            elif rule.field == "category" and spoken_category(rule.span, value, candidate.name):
+                # 只有召回加分，口语线索本身不算已命中。
+                score += weight / 2
             elif _has([rule.span], value) or _has([rule.span], candidate.name):
                 score += weight / 2
             elif _has([rule.span], corpus):
                 relaxed += 1
             elif _has(plan.fields.get(rule.field, []), value):
                 score += weight / 3
-        elif any(_has([rule.span], row.tags.get(rule.field, "") + " " + row.name) for row in members):
+        elif any(_has([rule.span], row.tags.get(rule.field, "") + " " + row.name)
+                 or (rule.field == "category" and spoken_category(
+                     rule.span, row.tags.get("category", ""), row.name)) for row in members):
             score += weight / 2
     relaxed += sum(1 for term in plan.keywords if _has([term], corpus))
     return float(score), matched, float(relaxed)

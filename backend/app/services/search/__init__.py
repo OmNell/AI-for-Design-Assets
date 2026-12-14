@@ -404,7 +404,8 @@ class SearchService:
                 subject = plan.groups[0].must[0]
                 request["related_refs"] = {i: refs for i, pid in enumerate(batch, 1)
                                            if (refs := related_refs(subject, rows[pid]))}
-            return evaluate(client.search_chat(task, request), payload, plan.groups, compact, batch, allow_related)
+            return evaluate(client.search_chat(task, request), payload, plan.groups, compact, batch, allow_related,
+                            category_hints=tuple(plan.fields.get("category", [])))
 
         try:
             review = verify("rank", selected)
@@ -437,6 +438,14 @@ class SearchService:
                     review.status = "uncertain" if review.counts["unknown"] and not review.reasons else "verified"
             except (ValueError, AiCallError):
                 warnings.append("额外复核未完成，已保留通过首次核验的结果")
+        elif review.questions and client.category_check_available and (batch := current(list(review.questions))):
+            # 只发送脱敏后的品类对。模型无法补造颜色、成员、证据行号或重新选入已拒绝的商品。
+            pairs = [{"index": i, "requested": review.questions[pid].subject,
+                      "actual": review.questions[pid].category} for i, pid in enumerate(batch, 1)]
+            try:
+                review.apply_categories(batch, client.search_chat("category", {"pairs": pairs}))
+            except (ValueError, AiCallError):
+                warnings.append("部分品类关系未能核实，已保留其他通过核验的结果")
         if len(selected) < len(ids):
             for pid in ids:
                 review.outcomes.setdefault(pid, "unreviewed")

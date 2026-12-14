@@ -14,7 +14,7 @@ from app.schemas.search import Requirement, SearchGroup, VerificationStatus
 from app.services.ai.field_catalog import FIXED_FIELDS
 from app.tag_values import split_terms
 from .intent import PAPER_SIZE, STRICT_SCOPE
-from .scoring import Candidate, KNOWN_COLORS, _confirmed_match, category_terms, color_values
+from .scoring import Candidate, KNOWN_COLORS, _confirmed_match, category_terms, color_values, spoken_category
 
 LABELS = {**FIXED_FIELDS, "name": "名称", "kind": "类型", "description": "描述"}
 IDENTITY = {"category", "name", "material_name"}
@@ -105,6 +105,26 @@ class Verdict(BaseModel):
     order: list[int] = Field(max_length=10)
 
 
+@dataclass(frozen=True)
+class CategoryQuestion:
+    subject: str
+    category: str
+    name: str
+    group_id: int
+    reason: str
+
+
+class CategoryCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    index: int = Field(ge=1, le=10)
+    relation: Literal["same", "subtype", "different", "unknown"]
+
+
+class CategoryVerdict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    checks: list[CategoryCheck] = Field(max_length=10)
+
+
 @dataclass
 class Review:
     reasons: dict[int, str] = field(default_factory=dict)
@@ -112,11 +132,30 @@ class Review:
     outcomes: dict[int, str] = field(default_factory=dict)
     status: VerificationStatus = "verified"
     disputed: list[int] = field(default_factory=list)
+    questions: dict[int, CategoryQuestion] = field(default_factory=dict)
     intent_issue: bool = False
 
     @property
     def counts(self) -> Counter:
         return Counter(self.outcomes.values())
+
+    def apply_categories(self, batch: list[int], raw: str) -> None:
+        checks = CategoryVerdict.model_validate_json(raw).checks
+        if sorted(c.index for c in checks) != list(range(1, len(batch) + 1)):
+            raise ValueError("补判品类的序号不完整或重复")
+        decisions = {c.index: c.relation for c in checks}
+        for index, pid in enumerate(batch, 1):
+            question = self.questions.pop(pid)
+            relation = decisions[index]
+            if relation in ("same", "subtype"):
+                self.reasons[pid] = question.reason
+                self.groups[pid] = question.group_id
+                self.outcomes[pid] = "pass"
+            else:
+                self.outcomes[pid] = "unknown" if relation == "unknown" else "conflict"
+        self.disputed = [pid for pid in self.disputed if pid not in batch]
+        if not self.counts["unreviewed"]:
+            self.status = "uncertain" if self.counts["unknown"] and not self.reasons else "verified"
 
 
 def expandable(group: SearchGroup) -> bool:
@@ -135,6 +174,7 @@ def related_group(groups: list[SearchGroup], query: str) -> int | None:
 
 _RELATIONS = {"component": "核心部件", "packaging": "专用包装", "accessory": "专用配件"}
 _INCIDENTAL = re.compile(r"不含|不带|不适用|不包括|不提供|仅供|除外|附赠|赠品|背景|图案|印花|说明书|说明卡|吊牌|保养卡|标签")
+_ACCESSORY = re.compile(r"包装|配件|附件|保护|收纳|专用|[套盖架座垫托盒袋罩壳]$")
 
 
 def related_refs(rule: Requirement, rows: list[list]) -> list[int]:
@@ -180,6 +220,11 @@ def _category_identity(term: str, value: str, facts: dict[str, str], equivalent:
             return True
     if not equivalent:
         return False
+    if subject.endswith("子") and len(subject) > 1:
+        stem = subject[:-1]
+        # 不能让「杯子」匹配「水杯包装盒」，也不能仅凭词根在词中就否决「篮子」与「竹编篮筐」。
+        if any(stem in t and (_INCIDENTAL.search(t) or _ACCESSORY.search(t.partition(stem)[2])) for t in terms):
+            return False
     for label in terms:
         before, sep, after = label.partition(subject)
         # 主体后面还有另一个品名时只能按关联证据核验，不可冒充单品带出上级。
@@ -249,13 +294,34 @@ def proof(check: Check, group: SearchGroup, rows: list[list]) -> str | None:
     if (root["kind"] == "套装" and subject and len(product_rules) > 1 and len(bindings) == 1
             and not subject.endswith("套装") and not any(r.field == "kind" for r in group.must)
             and (len(split_terms(root.get("category", ""))) > 1
-                 or subject.casefold() + "套装" in category_terms(root.get("category", "")))):
+                 or any(label.endswith("套装") for label in category_terms(root.get("category", ""))))):
         return None
     return " · ".join(dict.fromkeys(reasons))
 
 
+def _missing_category(check: Check, group: SearchGroup, rows: list[list]) -> CategoryQuestion | None:
+    """仅当补齐一个品类声明就能通过原有整组核验时，才允许进一步判别。"""
+    if check.decision != "pass" or any(len(pair) != 2 for pair in check.support):
+        return None
+    subjects = [r for r in group.must if r.field == "category" and r.id not in check.equivalent]
+    if len(subjects) != 1:
+        return None
+    rule = subjects[0]
+    ref = dict(check.support).get(rule.id, 0)
+    if not 1 <= ref <= len(rows):
+        return None
+    owner, key, value = rows[ref - 1]
+    if key != "category" or _INCIDENTAL.search(value) or re.search(r"适配|适用|用于|搭配|附带", value):
+        return None
+    proposed = check.model_copy(update={"equivalent": [*check.equivalent, rule.id]})
+    reason = proof(proposed, group, rows)
+    name = next((v for source, k, v in rows if source == owner and k == "name"), "")
+    return CategoryQuestion(rule.span, value, name, group.id, reason) if reason else None
+
+
 def evaluate(raw: str, payload: list[dict], groups: list[SearchGroup], compact: bool,
-             batch: list[int] | None = None, allow_related: int | None = None) -> Review:
+             batch: list[int] | None = None, allow_related: int | None = None,
+             category_hints: tuple[str, ...] = ()) -> Review:
     verdict = Verdict.model_validate_json(raw)
     result = Review()
     ids = batch if batch is not None else list(range(1, len(payload) + 1))
@@ -269,6 +335,8 @@ def evaluate(raw: str, payload: list[dict], groups: list[SearchGroup], compact: 
             or set(verdict.order) != {i for i, c in checks.items() if c.decision in ("pass", "related")}):
         raise ValueError("候选序号或通过名单无效")
     by_id = {group.id: group for group in groups}
+    if len(groups) != 1 or sum(r.field == "category" for r in groups[0].rules) != 1:
+        category_hints = ()
     result.outcomes = {pid: checks[i].decision if i in checks else "not_selected" if compact else "unreviewed"
                        for i, pid in enumerate(ids, 1)}
     for index in verdict.order:
@@ -283,6 +351,14 @@ def evaluate(raw: str, payload: list[dict], groups: list[SearchGroup], compact: 
             reason = _related_proof(check, group, rows)
             if reason:
                 result.outcomes[pid] = "related"
+        if not reason and group and (question := _missing_category(check, group, rows)):
+            # 首轮扩展不传给核验模型。只有它独立判为 pass、逐项引用正确且
+            # 原品类完整命中唯一主体的扩展词，或该行有相互印证的口语词尾，才补认。
+            if (any(len(term) >= 2 and exact("category", term, question.category) for term in category_hints)
+                    or spoken_category(question.subject, question.category, question.name)):
+                reason = question.reason
+            else:
+                result.questions[pid] = question
         if reason:
             result.reasons[pid] = reason
             result.groups[pid] = group.id

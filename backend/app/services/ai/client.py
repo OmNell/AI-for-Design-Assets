@@ -28,7 +28,7 @@ from .prompts import build_prompt
 logger = logging.getLogger("nas_workbench")
 
 _TEST_TOKENS = 256
-_SEARCH_TOKENS = {"query": 2048, "rank": 3072, "review": 3072}
+_SEARCH_TOKENS = {"query": 2048, "rank": 3072, "review": 3072, "category": 512}
 _OMNI_TEXT_MODEL = "qwen3.8-omni-flash"
 _PROVIDER_ERRORS = {
     "AccessDenied": "账号无调用权限",
@@ -558,6 +558,8 @@ class AiClient:
             if not self.group_vector_available:
                 raise AiCallError("补充查询向量未启用或预算不足")
             deadline = self._search_limit(reserve_verification=True)
+        elif deadline:
+            deadline = self._recall_limit()
 
         def action() -> _Result:
             body = self._post("/embeddings", model, {"model": model, "input": text}, deadline=deadline)
@@ -574,6 +576,13 @@ class AiClient:
         # 可选排序不能占用最后核验所需的时间。
         return deadline - min(4, timeout / 3) if reserve_verification else deadline
 
+    def _recall_limit(self) -> float:
+        # 查询理解和首次向量都有本地替代。各自预留剩余时间的三分之一给后续核验，
+        # 最多留 4 秒。剩余不足 1.5 秒时不再切分，沿用原总时限。
+        deadline = self._search_limit()
+        remaining = deadline - time.monotonic()
+        return deadline - min(4, remaining / 3) if remaining >= 1.5 else deadline
+
     def _optional_search(self, kind: str, deadline: float) -> bool:
         return (not isinstance(self, FakeAiClient) and deadline - time.monotonic() >= 0.5
                 and not any(row["kind"] == kind for row in _search_usage.get() or []))
@@ -587,6 +596,11 @@ class AiClient:
     @property
     def review_available(self) -> bool:
         return bool(self.config.search.review_model) and self._optional_search("search_review", self._search_limit())
+
+    @property
+    def category_check_available(self) -> bool:
+        # 已单独配置复核模型时沿用原复核通道。默认只补判一次，沿用原核验模型和总时限。
+        return not self.config.search.review_model and self._optional_search("search_category", self._search_limit() - 1)
 
     @property
     def rerank_available(self) -> bool:
@@ -619,10 +633,13 @@ class AiClient:
     def search_chat(self, task: str, data: dict[str, object]) -> str:
         if task == "review" and not self.review_available:
             raise AiCallError("本次检索未启用额外复核或可用预算不足")
-        deadline = self._search_limit()
-        path = "query_understanding.txt" if task == "query" else "ranking.txt"
+        if task == "category" and not self.category_check_available:
+            raise AiCallError("本次检索无法追加品类判别")
+        deadline = self._recall_limit() if task == "query" else self._search_limit()
+        path = {"query": "query_understanding.txt", "category": "category_check.txt"}.get(task, "ranking.txt")
         instruction = files("app").joinpath("prompts", path).read_text(encoding="utf-8")
         model = {"query": self.config.search_query_model, "rank": self.config.search_verify_model,
+                 "category": self.config.search_verify_model,
                  "review": self.config.search.review_model}[task]
         payload = {"model": model, "temperature": 0, **_search_text_options(model, _SEARCH_TOKENS[task]), "messages": [
             {"role": "system", "content": instruction},

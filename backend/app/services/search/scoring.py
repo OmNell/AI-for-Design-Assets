@@ -98,6 +98,16 @@ def category_terms(value: str) -> set[str]:
     return terms
 
 
+def spoken_category(term: str, value: str, name: str) -> bool:
+    """口语名词的词尾线索。只认独立品类词，不把拆掉修饰语的同一个词重复计数。"""
+    if not re.fullmatch(r"[\u3400-\u9fff]+子", term):
+        return False
+    head = term[:-1]
+    labels = {part.strip() for part in _FIELD_SEPARATOR.split(value)
+              if len(part.strip()) >= 2 and part.strip().endswith(head)}
+    return len(labels) >= 2 or any(name.strip().endswith(label) for label in labels)
+
+
 def _confirmed_match(key: str, terms: list[str], value: str) -> bool:
     if key == "color":
         colors = color_values(value)
