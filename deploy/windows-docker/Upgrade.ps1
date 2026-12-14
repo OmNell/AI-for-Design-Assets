@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
 $project = 'nas-design-workbench'
 $originalVolume = 'nas-design-workbench-state'
-$tag = 'nas-design-workbench:1.1.26'
+$tag = 'nas-design-workbench:1.1.27'
 $previousTag = 'nas-design-workbench:1.1.18'
 $legacy = 'nas-design-workbench:1.1.17'
 $hotfix = 'nas-design-workbench:1.1.17-reviewfix-20261207'
@@ -124,9 +124,9 @@ try {
     $files = @(Get-ComposeFiles $web)
     if ($Action -eq 'Rollback') {
         if ($web.Config.Image -ne $tag -or $files.Count -lt 2 -or
-            $volume -notmatch '^nas-design-workbench-state-v126-[0-9a-f]{32}$' -or
+            $volume -notmatch '^nas-design-workbench-state-v127-[0-9a-f]{32}$' -or
             [IO.Path]::GetFileName($files[-1]) -ne "compose-$volume.yml") {
-            throw 'This container does not have a v1.1.26 rollback configuration.'
+            throw 'This container does not have a v1.1.27 rollback configuration.'
         }
         $previous = @(Get-ComposeArgs $folder $files[0..($files.Count - 2)])
         $model = Invoke-Docker @previous config --format json | Out-String | ConvertFrom-Json
@@ -158,9 +158,9 @@ try {
     Test-Package
     Invoke-Docker image load --input (Join-Path $PSScriptRoot 'workbench-image.tar.gz') | Out-Host
     if ((Invoke-Docker image inspect --format '{{.Os}}/{{.Architecture}}' $tag) -ne 'linux/amd64') { throw 'Image verification failed.' }
-    $next = "nas-design-workbench-state-v126-$([Guid]::NewGuid().ToString('N'))"
+    $next = "nas-design-workbench-state-v127-$([Guid]::NewGuid().ToString('N'))"
     $override = Join-Path $PSScriptRoot ("compose-" + $next + ".yml")
-    $health = "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert r['mode']=='prod' and r['version'].lstrip('v')=='1.1.26' and r['database_available']"
+    $health = "import json,urllib.request; r=json.load(urllib.request.urlopen('http://127.0.0.1:8080/api/health',timeout=3)); assert r['mode']=='prod' and r['version'].lstrip('v')=='1.1.27' and r['database_available']"
     $healthYaml = ConvertTo-Json -Compress -InputObject @('CMD','python','-c',$health)
     @("services:","  web:","    image: $tag","    healthcheck:","      test: $healthYaml","volumes:","  state:","    name: $next","    external: true") | Set-Content -LiteralPath $override -Encoding Ascii
     $updated = $base + @('-f',$override)

@@ -24,7 +24,7 @@ def initialize(root: Path, source: Path) -> None:
     raw["paths"] = {**raw.get("paths", {}), "data_dir": "/state/data"}
     content = yaml.safe_dump(raw, allow_unicode=True, sort_keys=False).encode()
 
-    marker = root / ".workbench-fresh-v126"
+    marker = root / ".workbench-fresh-v127"
     config_dir = root / "configuration"
     destination = config_dir / "config.yaml"
     staging = marker / "config.tmp"
@@ -52,7 +52,7 @@ def initialize(root: Path, source: Path) -> None:
     staging.unlink(missing_ok=True)
     if not migration.exists():
         with migration.open("x", encoding="utf-8") as stream:
-            stream.write("Clean Windows Docker installation v1.1.26\n")
+            stream.write("Clean Windows Docker installation v1.1.27\n")
 
 
 if __name__ == "__main__":

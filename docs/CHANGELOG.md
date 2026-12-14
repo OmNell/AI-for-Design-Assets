@@ -1,12 +1,24 @@
 # 开发与版本变更日志
 
-## 未发布 · AI Search V2.1 · 2026-12-14
+## V1.1.27 · 2026-12-14
+
+[v1.1.27 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.27) · [完整提交差异](https://github.com/OmNell/AI-for-Design-Assets/compare/v1.1.26...v1.1.27) · [验证记录](PROGRESS.md#v1127--2026-12-14) · [部署和回退](../deploy/README.md)
+
+### AI Search V2.1
 
 - 增加独立字段向量、去重、增量同步、后台限速、暂停续建、失败重试、校验、切换及回滚。迁移 `0032_search_fields` 保留现有综合向量和业务表，不自动发起全库付费任务。
 - 百炼只理解查询，移除搜索链路中的逐件审核、模型重排及统一余弦门槛。新增按对象和成员归属的本地证据评分、动态权重、字段重点选择与条件编辑。
 - 商品按 90、70、50、30 四档展示。每轮独立快照支持分页、展开、收起、重验登录和 NAS 权限。商品与项目分开，包装与被包装物分别判定。
 - 管理员看板按检索意图聚合用量和效果。更新独立题库、指标计算、Windows Docker 升级兼容及交接说明。[验收报告](AI检索-V2.1验收.md)列出实际数据、对照条件、限制和代码提交。
-- 未迭代应用版本、未发布安装包、未修改生产数据或正式索引。
+
+### 升级与部署
+
+升级前请备份配置、加密密钥和数据库。升级后可直接沿用综合向量和本地字段匹配。要为历史商品启用独立字段语义，请管理员在「AI 设置 → 向量索引 → 独立字段向量」核对费用估算，确认构建并在校验通过后切换。无需重新上传或识图。详见[字段索引升级与回滚](AI检索-字段索引升级.md)。
+
+请按现有部署方式选择一个安装包，先核对 SHA-256。Docker 首次安装使用 `Install.ps1`，升级使用 `Upgrade.ps1 -Action Apply`。回退前请备份新卷，升级后新写入的数据不会自动同步到旧卷。
+
+- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip.sha256)。适用于 Windows x64，需 Python 3.12、NSSM 和 Python 依赖源。
+- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip) · [SHA-256](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip.sha256)。内含 linux/amd64 镜像，支持首次安装和从 v1.1.17 至 v1.1.26 的工作台 Docker 实例升级。升级写入新卷，回退使用旧卷和旧镜像。
 
 ## V1.1.26 · 2026-12-14
 

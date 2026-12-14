@@ -1,6 +1,6 @@
 # AI 检索的字段索引升级与运维
 
-2026-12-14 · 本地验收稿 · Alembic `0032_search_fields`
+2026-12-14 · V1.1.27 · Alembic `0032_search_fields`
 
 ## 升级后会发生什么
 
@@ -47,7 +47,7 @@
 
 ## Windows 和 Docker
 
-当前源码保留 1.1.26 标识，正式发布版本仍使用 `0031_usage_upload_details`。本轮只做升级兼容准备。Windows 原生包与 Docker 都依赖同一套 Alembic 迁移，无需部署新的向量数据库或新增在线依赖。Windows Docker 脚本区分旧版来源和 `0032_search_fields` 目标，禁止以同一镜像标签覆盖现有部署。验收后正式发布前需要更新目标版本、镜像及卷名，见 [部署说明](../deploy/README.md) 和 [Windows Docker 升级说明](../deploy/windows-docker/升级说明.txt)。
+V1.1.27 的 Windows 原生包与 Docker 离线包使用同一套 Alembic 迁移。已有综合向量保留，无需额外部署向量数据库。Windows Docker 升级脚本支持 v1.1.17 至 v1.1.26，先核验源卷，再在副本上迁移至 `0032_search_fields` 并检查健康状态。旧镜像和旧卷保留用于回退。参见[部署说明](../deploy/README.md)和 [Windows Docker 升级说明](../deploy/windows-docker/升级说明.txt)。
 
 正式升级前应核对备份、配置及加密密钥。应用回退必须使用与旧应用匹配的数据库副本和密钥。升级后的新增记录会留在新版卷，回退前应先备份并核对。仅需停用字段语义时使用管理页的检索回退功能即可。
 

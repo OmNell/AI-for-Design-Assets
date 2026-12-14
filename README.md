@@ -1,13 +1,13 @@
 # NAS 设计资产工作台
 
-公司内网设计资产工作台。当前源码版本为 **V1.1.26**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
+公司内网设计资产工作台。当前源码版本为 **V1.1.27**，涵盖 WP00–WP14。业务流程从项目文件夹预检和分片上传开始，经主图预描述、AI 打标、人工核对和两级审核，完成正式入库后可浏览、检索与下载。
 
-V1.1.26 将 AI 搜索结果分为直接匹配、含匹配单品的套装和相关设计。支持只查单品、排除套装和按同一成员的属性核验套装。[变更日志](docs/CHANGELOG.md#v1126--2026-12-14) · [部署手册](deploy/README.md)
+V1.1.27 引入 AI Search V2.1。搜索支持自动理解和手动指定重点字段，按匹配度分档展示商品、套装和相关设计，可查看每项评分依据。[变更日志](docs/CHANGELOG.md#v1127--2026-12-14) · [部署手册](deploy/README.md)
 
-[v1.1.26 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.26)
+[v1.1.27 发布页](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.27)
 
-- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-workbench-v1.1.26-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-workbench-v1.1.26-windows.zip.sha256)
-- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-design-workbench-v1.1.26-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.26/nas-design-workbench-v1.1.26-windows-docker-update.zip.sha256)
+- [Windows 原生服务包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-workbench-v1.1.27-windows.zip.sha256)
+- [Windows Docker 离线部署包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.27/nas-design-workbench-v1.1.27-windows-docker-update.zip.sha256)
 
 「库内产品二创」新安装时默认关闭。需要启用时，由绑定的开关负责人在「管理 → 功能开关 → WP10」开启。业务人员可选择已入库图片，与模型讨论设计方向，确认方案后生成提示词，导出原图与提示词。将参考图发送给视觉模型另由 `remix.allow_images` 控制，默认关闭。[试用说明与业务验收步骤](docs/库内产品二创-试用与验收.md)
 
@@ -22,7 +22,7 @@ git clone https://github.com/OmNell/AI-for-Design-Assets.git
 cd AI-for-Design-Assets
 ```
 
-已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。需要检出固定版本时使用标签 `v1.1.26`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
+已有副本可切换到 `main` 后执行 `git pull --ff-only origin main`。需要检出固定版本时使用标签 `v1.1.27`。前后端版本可分别在 `backend/pyproject.toml` 和 `frontend/package.json` 中核对。
 
 ## 开发环境
 
@@ -129,7 +129,7 @@ python -m alembic -c backend/alembic.ini current
 curl http://localhost:8080/api/health
 ```
 
-成功示例为 `{"version":"1.1.26","mode":"dev","database_available":true}`。数据库不可用时返回 503。API 错误采用 `{code,message,detail}`，敏感内部信息留在服务端。非 `/api` 页面路由回退到 `index.html`。未知 API 和缺失的 `/assets/` 资源返回结构化 404。前端未构建时首页返回 404，health 仍可用。
+成功示例为 `{"version":"1.1.27","mode":"dev","database_available":true}`。数据库不可用时返回 503。API 错误采用 `{code,message,detail}`，敏感内部信息留在服务端。非 `/api` 页面路由回退到 `index.html`。未知 API 和缺失的 `/assets/` 资源返回结构化 404。前端未构建时首页返回 404，health 仍可用。
 
 重建验收：停止后端，将开发环境的 `data/` 移至临时备份位置或删除，再启动；应自动生成新数据库及新密钥，health 恢复正常。此操作仅针对可丢弃的开发数据。
 
@@ -477,7 +477,7 @@ python -m pytest backend/tests/bailian -m bailian -q -s --tb=short
 
 搜索页默认使用快速匹配，在本地按关键词搜索，部分命中单列。可带原句切换到 AI 自然语言搜索。两种模式均支持行业、企业和中标状态筛选。完整商品编号或立项编号在本地直达，纸张规格如 A4 可作尺寸查询。
 
-当前工作区含 **AI Search V2.1 本地验收版**，软件版本继续保留 V1.1.26。上方已发布的下载包不含本次改造。
+**AI Search V2.1** 随 V1.1.27 发布。旧库升级后可直接使用综合向量和本地字段匹配。管理员可按需[构建独立字段向量](docs/AI检索-字段索引升级.md)。
 
 ### AI 自然语言检索
 
@@ -541,12 +541,12 @@ python scripts/rebuild_catalog.py --config 恢复目录/config.yaml \
 
 ## Windows 发布与上线验收
 
-从干净的 Git 工作区构建原生服务 ZIP，请使用 Python 3.12、与锁文件兼容的 Node 22.12+ 及 npm 10+，运行 `scripts/build_release.ps1` 或 `python scripts/build_release.py`。默认生成正式版，指定 `--version v1.1.26-rc.1` 可构建候选版。构建前会核对前端、锁文件、后端与版本号。包内包含 Vite 产物，目标 Windows 主机无需 Node。
+从干净的 Git 工作区构建原生服务 ZIP，请使用 Python 3.12、与锁文件兼容的 Node 22.12+ 及 npm 10+，运行 `scripts/build_release.ps1` 或 `python scripts/build_release.py`。默认生成正式版，指定 `--version v1.1.27-rc.1` 可构建候选版。构建前会核对前端、锁文件、后端与版本号。包内包含 Vite 产物，目标 Windows 主机无需 Node。
 
-本版 Docker 离线包复用 v1.1.25 已校验的运行环境。先在同一提交构建 Windows 原生包，将上一版 Docker ZIP 放入 `dist/`，确保本地已有 Git 标签 `v1.1.25`，再从仓库根目录运行以下命令。脚本会校验基础包摘要、后端依赖和提交编号，并从 Windows 包提取相同的前端文件。
+本版 Docker 离线包复用 v1.1.26 已校验的运行环境。先在同一提交构建 Windows 原生包，将上一版 Docker ZIP 放入 `dist/`，确保本地已有 Git 标签 `v1.1.26`，再从仓库根目录运行以下命令。脚本会校验基础包摘要、后端依赖和提交编号，并从 Windows 包提取相同的前端文件。
 
 ```sh
-python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.25-windows-docker-update.zip --base-sha 0ebbf11952616917d35a850db786266f53b1ec56a4a93a4b3511ba8ee1925e24 --windows dist/nas-workbench-v1.1.26-windows.zip
+python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.26-windows-docker-update.zip --base-sha 19464c32f229fc64194f90f84acf51e8fed576f68d649b8d0b84a089054d8404 --windows dist/nas-workbench-v1.1.27-windows.zip
 ```
 
 部署、升级、回滚、自检和两类恢复操作详见 [Windows 部署运维手册](deploy/README.md)。自动化范围、性能和现场待验项见 [V1 候选验收报告](docs/V1-验收报告.md) 与 [50 项确认规则覆盖矩阵](docs/V1-规则覆盖矩阵.md)。

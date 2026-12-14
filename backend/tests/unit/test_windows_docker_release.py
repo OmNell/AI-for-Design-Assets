@@ -32,6 +32,7 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert f"$tag = '{image}'" in install and f"$tag = '{image}'" in upgrade
     assert f"$volume = '{prefix}clean'" in install
     assert f"fresh-version={VERSION}" in install
+    assert f"'io.nas-workbench.fresh-version' -ne '{VERSION}'" in install
     assert f"Workbench {VERSION} is healthy" in install
     assert health in upgrade and f'$next = "{prefix}' in upgrade
     assert f"$volume -notmatch '^{prefix}[0-9a-f]{{32}}$'" in upgrade
@@ -39,10 +40,13 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert f"('{STAGE['TARGET_SCHEMA']}',)" in upgrade
     assert "select revision from search_revision" in upgrade
     assert upgrade.index("if ($web.Config.Image -eq $tag) { throw") < upgrade.index("Invoke-Docker image load")
+    assert f"$ImageName -eq '{image}'" not in upgrade
     notes = (DEPLOY / "升级说明.txt").read_text(encoding="utf-8")
     assert "0031_usage_upload_details" in notes and STAGE["TARGET_SCHEMA"] in notes
-    assert "同版本覆盖会被阻止" in notes and "version 为新发布版本" in notes
-    assert prefix + "clean" in (DEPLOY / "INSTALL.md").read_text(encoding="utf-8")
+    assert "同版本覆盖会被阻止" in notes and f"version 为 {VERSION}" in notes
+    assert f"离线升级 v{VERSION}" in notes and "{{REVISION}}" in notes
+    guide = (DEPLOY / "INSTALL.md").read_text(encoding="utf-8")
+    assert prefix + "clean" in guide and f"Workbench {VERSION} is healthy" in guide
 
 
 @pytest.mark.parametrize(("patch", "schema"), [
@@ -156,6 +160,9 @@ def test_v126_volume_migrates_without_rewriting_assets_or_triggering_embedding(t
     try:
         target.migrate()
         target.migrate()
+        with closing(sqlite3.connect(new / "data/app.db")) as db:
+            assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [(STAGE["TARGET_SCHEMA"],)]
+            assert not db.execute("PRAGMA foreign_key_check").fetchall()
         upgraded = inventory(new / "data/app.db")
         assert all(upgraded[name] == data for name, data in original.items())
         assert upgraded["field_vectors"]["count"] == 0
