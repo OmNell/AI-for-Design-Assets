@@ -153,6 +153,11 @@ def topical_terms(head: str) -> dict[str, list[str]]:
         return {}
     if match := re.fullmatch(r"(?:已确认|已审核|已入库)?的?([\u3400-\u9fffA-Za-z]{1,18})类(?:的)?(?:商品|产品|设计)?", head):
         return {"category": [match[1]]}
+    # “某物包装”可以直接是检索主体。含属性和复合修饰时继续按完整条件解析。
+    package = re.fullmatch(r"(.{1,16}?)(包装(?:盒|袋)?)(?:设计)?", head)
+    if (package and not _COMPLEX_HEAD.search(package[1]) and not _ATTRIBUTE.search(package[1])
+            and package[1] not in FESTIVALS and not re.search(_STYLE, package[1])):
+        return {"category": [package[1] + package[2]]}
     if re.fullmatch(rf".{{0,24}}(?:{_SCENE})", head):
         return {"usage_scene": [head]}
     if head in FESTIVALS or re.fullmatch(r".{1,20}节", head):

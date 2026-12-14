@@ -180,6 +180,14 @@ def score(profile: Profile, candidate: Candidate, kind: str, members: list[Candi
         # 已正式登记的套装可能带有“礼盒”字样，不应按单独的包装设计限分。
         incidental = (kind == "item" and not subjects and not member_query and profile.intent in {"scene", "audience", "festival"}
                       and facts.role in {"auxiliary", "incidental", "packaging"})
+        if incidental:
+            # 例如“骑行头盔包装”只能证明所包物品，不能证明包装本身适合骑行。
+            # 开放主题至少要有完整主题词或互补标签，手动强调的风格也不能替代主题。
+            themes = [c for c in checks if c.demand.role in {"must", "prefer"}
+                      and c.demand.field in {"usage_scene", "festival", "audience"}]
+            if themes and not any(c.hit.status != "semantic" and c.hit.points >= EVIDENCE["contains"]
+                                  for c in themes):
+                continue
         result = _result(branch, checks, ids, incidental)
         if result:
             results.append(result)

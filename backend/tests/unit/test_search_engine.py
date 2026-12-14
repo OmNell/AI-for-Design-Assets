@@ -222,3 +222,11 @@ def test_open_theme_distinguishes_registered_set_and_packaging():
     collection = search(query, item("骑行礼盒套装", usage_scene="城市骑行"), kind="set")
     assert design.match_type == "related" and design.score <= 49
     assert collection.match_type == "direct" and collection.score == 100
+
+
+def test_open_scene_does_not_inherit_the_use_of_the_packaged_product():
+    query = "有关城市骑行的产品"
+    box = item("头盔包装", usage_scene="骑行头盔包装、赠品包装", audience="骑行爱好者", style="复古")
+    assert search(query, box, vectors={"usage_scene": 1., "style": 1., "combined": 1.}) is None
+    assert search(query, box, FocusField(field="style", value="复古")) is None
+    assert search("头盔包装", box).score == 100

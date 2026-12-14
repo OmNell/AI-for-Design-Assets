@@ -1,0 +1,51 @@
+# 业务回归题库。保留匿名代号，连接实际服务前在隔离副本中替换为已授权商品编号。
+# cup 和 towel 为已确认蓝色单品，sport-set 同时包含这两件，wrap 是杯子专用包装。
+# game 为棋具套装，stone、board、jar、edition 为棋子、棋盘、棋罐与收藏棋子设计。
+# levels 只指定需要守住的档位。before 为成对的严格顺序。场景题使用偏严的人工业务标准。
+dataset: search-v21-anonymous
+cases:
+  - query: 蓝色的杯子
+    category: 饮具
+    products: [cup, sport-set]
+    forbidden_products: [towel, wrap]
+    levels: {cup: 90, sport-set: 90}
+    before: [[cup, sport-set]]
+  - query: 蓝色的毛巾
+    category: 纺织品
+    products: [towel, sport-set]
+    forbidden_products: [cup, wrap]
+    levels: {towel: 90}
+    before: [[towel, sport-set]]
+  - query: 红色的杯子
+    category: 饮具
+    empty: true
+    forbidden_products: [cup, towel, wrap, sport-set]
+  - query: 水杯
+    category: 饮具
+    products: [cup, sport-set]
+    allowed_products: [wrap]
+    forbidden_products: [towel]
+    before: [[cup, sport-set]]
+  - query: 含蓝色杯子的套装
+    category: 套装
+    products: [sport-set]
+    forbidden_products: [cup, towel, wrap]
+    levels: {sport-set: 90}
+  - query: 有关户外运动的产品
+    category: 使用场景
+    products: [cup, towel]
+    allowed_products: [sport-set]
+    forbidden_products: [wrap, board, jar]
+    before: [[cup, towel]]
+  - query: 围棋
+    category: 棋具
+    products: [game, stone, board]
+    allowed_products: [jar, edition]
+    product_groups: [[game], [stone, board]]
+    levels: {game: 90}
+    before: [[game, stone], [game, board]]
+  - query: 只要蓝色的杯子单品
+    category: 饮具
+    products: [cup]
+    forbidden_products: [sport-set, towel, wrap]
+    levels: {cup: 90}
