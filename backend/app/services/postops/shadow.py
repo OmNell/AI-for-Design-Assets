@@ -14,6 +14,7 @@ from app.services.jobs import JobFailure
 from app.services.nas import NasFs, Region, safe_join
 from app.services.nas.paths import NasPaths
 from app.services.postops import drift
+from app.services.preflight import PROCESS_FOLDER
 from app.services.upload.fingerprint import fingerprint
 
 WORKSPACE = "_工作台准备"
@@ -137,6 +138,9 @@ class ShadowTree:
             self.verify(self.target)
             return
         directories = self._empty_directories() | {*archive.PRODUCT_DIR.values(), archive.HISTORY_DIR}
+        # 旧项目下次发布时补齐目录，保留历史上允许的同名散文件。
+        if PROCESS_FOLDER not in self.plan.sources:
+            directories.add(PROCESS_FOLDER)
         if not destination_fits(self.target, unc_prefix_length, self.plan.manifest, directories | self.plan.sources.keys()):
             raise JobFailure("正式目标路径超过 200 字符，请核对项目位置、名称及项目内路径", retryable=False)
         self._claim_stage()

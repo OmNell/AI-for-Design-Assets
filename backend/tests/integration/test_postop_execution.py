@@ -398,6 +398,10 @@ def test_move_preserves_identity_and_reuses_vectors(settings, tmp_path, monkeypa
     app = app_for(settings, tmp_path)
     with TestClient(app) as client:
         flow, project, product, link = initialized(client)
+        paths = create_paths(settings)
+        fs = next(fs for fs in app.state.auth.pool._sessions.values() if fs.permissions.get(Region.FORMAL) == "write")
+        # 模拟升级前尚未包含过程目录的项目。
+        fs.rmdir(paths.join(Region.FORMAL, project.current_path, "中间过程文件"))
         calls: list[str] = []
         embed = FakeAiClient.embed
 
@@ -423,6 +427,7 @@ def test_move_preserves_identity_and_reuses_vectors(settings, tmp_path, monkeypa
             moved = session.get(Project, project.id)
             assert moved.current_path.startswith("02未中标项目/") and moved.won is False
             assert moved.folder_name == project.folder_name == "P001-企业-项目"
+            assert fs.stat(paths.join(Region.FORMAL, moved.current_path, "中间过程文件")).is_dir
             assert session.get(Product, product.id).file_id == product.file_id
         assert flow.call("other", "GET", "/l/" + link).json()["target_id"] == product.id
         assert calls == []

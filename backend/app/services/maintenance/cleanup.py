@@ -147,7 +147,7 @@ class CleanupService:
         return batch
 
     def preview(self, key: str, login: LoginContext, host: str) -> CleanupPlan:
-        with self.auth.database.session() as session:
+        with self.auth.compute.foreground("清理前指纹校验"), self.auth.database.session() as session:
             fs = self._actor(session, login)
             candidate = next(((path, batch) for path, batch in self._targets(session, fs) if self._key(path) == key), None)
             if candidate is None:
@@ -244,19 +244,30 @@ class CleanupService:
                 message += "批次目录仍在。"
         return AppError(code, message, status, {**asdict(result), "reason": reason})
 
+    def _checked_plan(self, session: Session, plan_id: int, confirmation: str, login: LoginContext) -> CleanupPlan:
+        self._actor(session, login)
+        row = session.get(CleanupPlan, plan_id)
+        if row is None or (row.user_id, row.session_id) != (login.user.id, login.session_id):
+            raise AppError("cleanup_not_found", "本设备没有该清理清单", 404)
+        self.auth.features.require(session, "ops.cleanup_execute")
+        if row.confirmed_at is not None or utcnow() - timedelta(minutes=15) > row.created_at.replace(tzinfo=utcnow().tzinfo):
+            raise AppError("cleanup_stale", "清理清单已使用或过期，请重新预览", 409)
+        if confirmation != row.target:
+            raise AppError("cleanup_confirmation_required", "输入的名称与清单不一致", 422)
+        self._eligible_target(session, row.target, row.batch_id)
+        return row
+
     def execute(self, plan_id: int, confirmation: str, login: LoginContext, host: str) -> CleanupPlan:
+        # 先拒绝无效和重复确认；排队超时不消耗清单，拿到席位后再在写事务内复核。
+        with self.auth.database.session() as session:
+            self._checked_plan(session, plan_id, confirmation, login)
+        with self.auth.compute.foreground("临时区清理与校验"):
+            return self._execute(plan_id, confirmation, login, host)
+
+    def _execute(self, plan_id: int, confirmation: str, login: LoginContext, host: str) -> CleanupPlan:
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
-            self._actor(session, login)
-            row = session.get(CleanupPlan, plan_id)
-            if row is None or (row.user_id, row.session_id) != (login.user.id, login.session_id):
-                raise AppError("cleanup_not_found", "本设备没有该清理清单", 404)
-            self.auth.features.require(session, "ops.cleanup_execute")
-            if row.confirmed_at is not None or utcnow() - timedelta(minutes=15) > row.created_at.replace(tzinfo=utcnow().tzinfo):
-                raise AppError("cleanup_stale", "清理清单已使用或过期，请重新预览", 409)
-            if confirmation != row.target:
-                raise AppError("cleanup_confirmation_required", "输入的名称与清单不一致", 422)
-            self._eligible_target(session, row.target, row.batch_id)
+            row = self._checked_plan(session, plan_id, confirmation, login)
             row.confirmed_at = utcnow()
             self._log(session, login, "确认临时区清理", row, "成功", host)
 

@@ -4,7 +4,7 @@ export interface Issue { rule_code: string; level: Level; path: string; message:
 export interface ManifestEntry { rel_path: string; size: number; mtime: number; is_dir: boolean }
 export interface Context { folder: string; entries: ManifestEntry[]; exists?: boolean; prefix_length?: number }
 interface Rule { code: string; level: Level | null; message: string; detect: (context: Context) => string[] }
-export const requiredDirectories = ['01大货打样稿定稿', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页']
+export const requiredDirectories = ['01大货打样稿定稿', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页', '中间过程文件']
 export const projectFolderPattern = '立项编号-企业名称-项目名称'
 
 export function parseProjectFolder(folder: string) {

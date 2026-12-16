@@ -1,8 +1,9 @@
+import { type ProjectCategory, type CategoryKey } from '../lib/projectCategory'
 import { request, requestResponse } from './client'
 
 export interface ProjectRow {
   id: number; project_code: string; project_name: string; company_name: string; source_company?: string | null; industry_name: string
-  won: boolean; status: string; ingested_at: string | null; link_url: string | null; products: number; files: number
+  won: ProjectCategory; status: string; ingested_at: string | null; link_url: string | null; products: number; files: number
 }
 
 export interface ProductBrief {
@@ -17,7 +18,7 @@ export interface ProjectDetail {
   logs: { id?: number; ts: string; user: string; action: string; result: string }[]
 }
 
-export interface ProjectQuery { only_with_products?: boolean; q: string; won: '' | 'true' | 'false'; industry: string; company: string; page: number; sort: string }
+export interface ProjectQuery { only_with_products?: boolean; q: string; won: '' | CategoryKey; industry: string; company: string; page: number; sort: string }
 export interface ProjectPage { items: ProjectRow[]; total: number; page: number; page_size: number }
 export interface FileRow {
   id: number; name: string; rel_path: string; size: number; mtime: number; status: string; category: string

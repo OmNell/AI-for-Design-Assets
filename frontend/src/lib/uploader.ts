@@ -27,29 +27,44 @@ export function uploadOrder(a: UploadFile, b: UploadFile): number {
   const main = (value: UploadFile) => /^(套装|单品)\//.test(value.rel_path) ? 0 : 1
   return main(a) - main(b) || a.size - b.size || a.rel_path.localeCompare(b.rel_path)
 }
+
+async function retryUpload<T>(signal: AbortSignal, action: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt++) {
+    signal.throwIfAborted()
+    try { return await action() }
+    catch (error: unknown) {
+      if (signal.aborted || error instanceof ApiError && error.status >= 400 && error.status < 500 || attempt >= 3) throw error
+      await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
+    }
+  }
+}
+
+// 只轮询排队信息。清单、文件和上传凭据均保留在本页面内存中。
+export async function waitForTurn(batch: Batch, signal: AbortSignal, update: (batch: Batch) => void): Promise<Batch> {
+  const resuming = Boolean(batch.resume_pending)
+  while (batch.queued) {
+    signal.throwIfAborted()
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    const turn = await retryUpload(signal, () => getUploadState(batch.id, batch.upload_token))
+    signal.throwIfAborted()
+    batch = { ...batch, ...turn, upload_token: batch.upload_token }
+    update(batch)
+    if (batch.status !== '上传中' || Boolean(batch.resume_pending) !== resuming) {
+      throw new Error('上传已中断或已在其他页面操作，请重新打开批次查看进度')
+    }
+    if (resuming && batch.queue_ahead === 0) break
+  }
+  return batch
+}
+
 export class Uploader {
   private controller = new AbortController()
   stop() { this.controller.abort() }
   get stopped() { return this.controller.signal.aborted }
   constructor(private batch: Batch, private entries: LocalEntry[], private update: (batch: Batch) => void) { this.originalToken = batch.upload_token ?? '' }
-  private async retry<T>(action: () => Promise<T>): Promise<T> {
-    for (let attempt = 0; ; attempt++) {
-      if (this.stopped) throw new DOMException('已暂停', 'AbortError')
-      try { return await action() }
-      catch (error: unknown) {
-        if (this.stopped || error instanceof ApiError && error.status >= 400 && error.status < 500 || attempt >= 3) throw error
-        await new Promise(resolve => setTimeout(resolve, 300 * (attempt + 1)))
-      }
-    }
-  }
   async run(): Promise<Batch> {
-    while (this.batch.queued && !this.stopped) {
-      await new Promise(resolve => setTimeout(resolve, 1000))
-      this.batch = await this.retry(() => getUploadState(this.batch.id, this.batch.upload_token))
-      // 状态响应不重发令牌，仍只保留创建/续传时的内存凭据。
-      this.batch.upload_token = this.token
-      this.update(this.batch)
-    }
+    if (this.batch.resume_pending) throw new Error('请先核对续传清单')
+    if (this.batch.queued) this.batch = await waitForTurn(this.batch, this.controller.signal, this.update)
     if (this.stopped) throw new DOMException('已暂停', 'AbortError')
     const files = [...this.batch.files].sort(uploadOrder)
     let cursor = 0
@@ -63,7 +78,7 @@ export class Uploader {
         while (record.bytes_received < record.size) {
           const offset = record.bytes_received
           try {
-            const result = await this.retry(() => sendChunk(this.batch.id, record.id, Math.floor(offset / this.batch.chunk_bytes), local.slice(offset, Math.min(offset + this.batch.chunk_bytes, local.size)), this.token, this.controller.signal))
+            const result = await retryUpload(this.controller.signal, () => sendChunk(this.batch.id, record.id, Math.floor(offset / this.batch.chunk_bytes), local.slice(offset, Math.min(offset + this.batch.chunk_bytes, local.size)), this.token, this.controller.signal))
             record.bytes_received = result.bytes_received
             conflicts = 0
             record.upload_status = 'partial'
@@ -77,7 +92,7 @@ export class Uploader {
             } else throw error
           }
         }
-        const done = await this.retry(() => completeFile(this.batch.id, record.id, this.token))
+        const done = await retryUpload(this.controller.signal, () => completeFile(this.batch.id, record.id, this.token))
         // 并行请求的快照可能较旧；只合并该文件，不回退其他文件的字节进度。
         const completed = done.files.find(item => item.id === record.id)!
         Object.assign(record, completed)

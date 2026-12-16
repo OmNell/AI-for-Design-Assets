@@ -234,11 +234,15 @@ with TestClient(create_app()) as client:
     time.sleep(60)
 '''
     environment = {**os.environ, 'NASWB_CONFIG': str(config), 'WP05_SOURCE': str(source), 'WP05_MARKER': str(marker)}
-    process = subprocess.Popen([sys.executable, '-c', child], env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    # 子进程不继承 pytest.ini 中的 pythonpath，从本次检出的 backend 加载 app。
+    process = subprocess.Popen([sys.executable, '-c', child], cwd=Path(__file__).resolve().parents[2],
+                               env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     try:
         deadline = time.monotonic() + 8
         while not marker.exists() and time.monotonic() < deadline and process.poll() is None:
             time.sleep(.02)
+        if not marker.exists() and process.poll() is not None:
+            pytest.fail(f'缩略图子进程提前退出：{process.communicate()[1].decode(errors="replace")}')
         assert marker.exists(), '子进程任务没有进入执行状态'
         process.kill()
         process.wait(timeout=5)

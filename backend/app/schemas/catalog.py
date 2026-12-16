@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.project_category import ProjectCategory
+
 
 class ProjectRow(BaseModel):
     id: int
@@ -14,7 +16,7 @@ class ProjectRow(BaseModel):
     company_name: str
     source_company: str | None = None
     industry_name: str
-    won: bool
+    won: ProjectCategory
     link_url: str | None
     status: str
     ingested_at: datetime | None
@@ -156,7 +158,7 @@ class ProjectFilters(BaseModel):
     q: str = Field(default="", max_length=120)
     company: str = Field(default="", max_length=120)
     industry: str = Field(default="", max_length=120)
-    won: bool | None = None
+    won: ProjectCategory | None = None
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=100)
     sort: Literal["newest", "oldest", "code", "name"] = "newest"

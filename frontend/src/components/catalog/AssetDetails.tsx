@@ -1,3 +1,4 @@
+import { categoryLabel } from '../../lib/projectCategory'
 import { UnderConstruction, useFeatureVisibility } from '../FeatureVisibility'
 import { useState } from 'react'
 import { Link } from 'react-router'
@@ -19,7 +20,7 @@ export function useAssetOperations() {
 export function ProjectDetails({ row }: { row: ProjectRow }) {
   const permanentLinks = useFeatureVisibility()('catalog.permanent_links')
   return <div className="space-y-4"><h3 className="break-words text-base font-semibold">{row.project_name}</h3>
-    <div className="flex flex-wrap gap-2"><Badge tone={row.won ? 'success' : 'neutral'}>{row.won ? '已中标' : '未中标'}</Badge><Badge>{row.project_code}</Badge></div>
+    <div className="flex flex-wrap gap-2"><Badge tone={row.won === true ? 'success' : 'neutral'}>{categoryLabel(row.won)}</Badge><Badge>{row.project_code}</Badge></div>
     <dl className="space-y-3 border-t border-slate-200 pt-4 text-sm">
       <div><dt className="text-xs text-slate-500">归属企业</dt><dd className="mt-1 break-words">{row.company_name}</dd></div>
       {row.source_company && row.source_company !== row.company_name && <div><dt className="text-xs text-slate-500">上传时的名称</dt>

@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.project_category import CATEGORY_FOLDERS, CATEGORY_LABELS, valid_category
 from app.db.models import CatalogFile, CompanyIndustryMap, HistoryVersion, Link, Product, ProductRelation, ProductTag, Project
 from app.services.nas import NasAlreadyExists, NasFs, NasNotFound, NasPermissionDenied, safe_join
 from app.services.upload.fingerprint import fingerprint
@@ -99,6 +100,8 @@ def _canonical(data: Manifest) -> Manifest:
 def validate(data: Manifest) -> None:
     try:
         project = data["project"]
+        if not valid_category(project["won"]):
+            raise ArchiveError("项目分类无效")
         files = {row["id"]: row for row in data["files"]}
         products = {row["id"]: row for row in data["products"]}
         if data["version"] != 2 or len(files) != len(data["files"]) or len(products) != len(data["products"]):
@@ -166,8 +169,11 @@ def documents(data: Manifest) -> dict[str, str]:
             doc["生命周期"] = {key: row[key] for key in LIFECYCLE_FIELDS if key in row}
         docs[row["archive_rel_path"]] = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
     audit = project["archive_review"] or {}
+    # 旧档案文本参与一致性核对，继续沿用原有格式。
+    category = project["won"]
+    heading = ("中标：是" if category else "中标：否") if isinstance(category, bool) else "项目分类：" + CATEGORY_LABELS[category]
     readable = [f"立项编号：{project['project_code']}  项目ID：{project['id']}  编号来源：{project['code_source']}",
-                f"项目名称：{project['project_name']}  企业：{project['company_name']}  行业：{audit.get('industry', '')}  中标：{'是' if project['won'] else '否'}",
+                f"项目名称：{project['project_name']}  企业：{project['company_name']}  行业：{audit.get('industry', '')}  {heading}",
                 f"正式位置：{project['current_path']}  档案生成：{project['archive_updated_at']}",
                 f"审核轮次：{audit.get('round', '')}  快照 SHA-256：{audit.get('snapshot_sha256', '')}", "", "【文件清单】"]
     readable.extend(f"{f['rel_path']}  {f['size']} 字节  {f['fingerprint']}" for f in files.values())
@@ -284,7 +290,7 @@ def restored_company_fields(session: Session, data: dict) -> dict:
     has_directory = False
     for field in ("restore_path", "canonical_path", "current_path"):
         parts = str(data.get(field) or "").strip("/").split("/")
-        if len(parts) == 4 and parts[0] in ("01已中标项目", "02未中标项目") and all(
+        if len(parts) == 4 and parts[0] in CATEGORY_FOLDERS.values() and all(
                 re.match(r"^[0-9]{2}.", segment) for segment in parts[1:3]):
             has_directory = True
             company = next((row for row in candidates if (row.industry_seq, row.company_seq) ==

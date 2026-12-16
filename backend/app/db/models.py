@@ -6,6 +6,8 @@ from datetime import date, datetime, timezone
 from sqlalchemy import LargeBinary, Computed, text, JSON, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint, Index
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
+from app.project_category import CategoryColumn, ProjectCategory
+
 
 def utcnow() -> datetime:
     return datetime.now(timezone.utc)
@@ -106,7 +108,7 @@ class Project(Record, Lifecycle, Base):
     company_id: Mapped[int | None] = mapped_column(ForeignKey("company_industry_map.id"))
     archived_company_id: Mapped[int | None] = mapped_column(Integer)
     industry_id: Mapped[int | None] = mapped_column(Integer)
-    won: Mapped[bool] = mapped_column(Boolean)
+    won: Mapped[ProjectCategory] = mapped_column(CategoryColumn())
     project_name: Mapped[str] = mapped_column(String)
     folder_name: Mapped[str] = mapped_column(String)
     current_path: Mapped[str] = mapped_column(String, default="")
@@ -146,7 +148,7 @@ class Batch(Record, Base):
     final_reviewer_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     round: Mapped[int] = mapped_column(Integer, default=1)
     temp_path: Mapped[str] = mapped_column(String)
-    won: Mapped[bool] = mapped_column(Boolean)
+    won: Mapped[ProjectCategory] = mapped_column(CategoryColumn())
     recommended_path: Mapped[str | None] = mapped_column(String)
     final_path: Mapped[str | None] = mapped_column(String)
     review_snapshot_hash: Mapped[str | None] = mapped_column(String(64))

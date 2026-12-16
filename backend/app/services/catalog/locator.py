@@ -8,6 +8,7 @@ from typing import BinaryIO, Iterator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.project_category import CATEGORY_FOLDERS
 from app.db.models import CatalogFile, HistoryVersion, InspectionFinding, Project
 from app.errors import AppError
 from app.services.auth.service import AuthService, LoginContext
@@ -118,7 +119,7 @@ def _roots(fs: NasFs, paths: NasPaths, code: str) -> Iterator[str]:
     def belongs(name: str) -> bool:
         return folder_code(name).casefold() == code.casefold()
 
-    for branch in ("01已中标项目", "02未中标项目"):
+    for branch in CATEGORY_FOLDERS.values():
         for industry in _directories(fs, paths.join(Region.FORMAL, branch)):
             for company in _directories(fs, paths.join(Region.FORMAL, branch, industry)):
                 parent = safe_join(branch, industry, company)
@@ -214,13 +215,15 @@ class AssetLocator:
                         return None
         return matched[0] if matched else None
 
-    def open(self, fs: NasFs, ref: Reference, login: LoginContext, host: str) -> ReadAsset:
+    def open(self, fs: NasFs, ref: Reference, login: LoginContext, host: str, *, relocate: bool = True) -> ReadAsset:
         if ref.file.fingerprint_kind != "full":
             raise AppError("invalid_fingerprint", "文件缺少完整指纹，请联系管理员", 409)
         path = self.paths.join(Region.FORMAL, ref.project.current_path, ref.relative)
         try:
             opened = _open(fs, path, ref)
         except NasNotFound:
+            if not relocate:
+                raise AppError("file_missing", "登记位置未找到文件，请核对后重试", 404) from None
             try:
                 found = self._relocated(fs, ref)
             except NasNotFound:

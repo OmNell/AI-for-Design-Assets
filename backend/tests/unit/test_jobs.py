@@ -11,6 +11,7 @@ from sqlalchemy import select
 from app.db.database import Database
 from app.db.models import Job, Oplog, User, UserSession, utcnow
 from app.errors import AppError
+from app.services.compute import ComputeQueue
 from app.services.jobs import JobContext, JobFailure, JobQueue
 from app.services.nas import Access, LocalFs, Region, SessionPool
 
@@ -23,6 +24,90 @@ def make_pool(tmp_path: Path) -> SessionPool:
 def job_state(database: Database, job_id: int) -> Job:
     with database.session() as session:
         return session.get(Job, job_id)
+
+
+def test_compute_queue_serializes_uploads_vectors_and_ingest_but_allows_light_jobs(database: Database, tmp_path: Path) -> None:
+    compute = ComputeQueue()
+    started, finish = threading.Event(), threading.Event()
+    calls = []
+    with make_pool(tmp_path) as pool:
+        queue = JobQueue(database, pool, workers=3, compute=compute)
+
+        def vectors(context: JobContext) -> None:
+            with compute.foreground("嵌套校验", timeout=0):
+                calls.append(context.job.kind)
+                started.set()
+                assert finish.wait(5)
+
+        queue.register("embed_index", vectors)
+        queue.register("ingest", lambda context: calls.append(context.job.kind))
+        queue.register("light", lambda context: calls.append(context.job.kind))
+        assert compute.request(1, "上传")
+        indexing = queue.enqueue("embed_index", {})
+        ingest = queue.enqueue("ingest", {})
+        queue.enqueue("light", {})
+        assert queue.run_once() and calls == ["light"]
+        assert not queue.run_once() and job_state(database, indexing.id).attempts == 0
+        assert not compute.request(2, "上传") and compute.ahead(2) == (2, "上传")
+        compute.release(1)
+        with ThreadPoolExecutor(max_workers=1) as workers:
+            active = workers.submit(queue.run_once)
+            try:
+                assert started.wait(3) and compute.ahead(2) == (1, "向量化")
+                assert not queue.run_once() and job_state(database, ingest.id).status == "queued"
+            finally:
+                finish.set()
+            assert active.result(timeout=3)
+        assert compute.owns(2) and not queue.run_once()
+        compute.release(2)
+        assert queue.run_once() and calls == ["light", "embed_index", "ingest"]
+        assert compute.request(3, "上传")
+
+
+def test_single_worker_does_not_reserve_compute_for_a_later_job(database: Database, tmp_path: Path) -> None:
+    compute = ComputeQueue()
+    calls = []
+    with make_pool(tmp_path) as pool:
+        queue = JobQueue(database, pool, workers=1, compute=compute)
+
+        def light(context: JobContext) -> None:
+            with compute.foreground("短时校验", timeout=0):
+                calls.append(context.job.kind)
+
+        queue.register("light", light)
+        queue.register("field_index", lambda context: calls.append(context.job.kind))
+        queue.enqueue("light", {})
+        queue.enqueue("field_index", {})
+        assert queue.run_once() and calls == ["light"]
+        assert queue.run_once() and calls == ["light", "field_index"]
+
+
+def test_compute_timeout_failed_job_retry_and_cancellation_release_slots(database: Database, tmp_path: Path) -> None:
+    compute = ComputeQueue()
+    with make_pool(tmp_path) as pool:
+        queue = JobQueue(database, pool, compute=compute, retry_delay_seconds=0)
+
+        def fail(context: JobContext) -> None:
+            raise JobFailure("稍后重试")
+
+        queue.register("field_index", fail, retries=1)
+        assert compute.request(1, "上传")
+        with pytest.raises(AppError) as error, compute.foreground("下载校验", timeout=0):
+            pytest.fail("上传期间不能并发核验")
+        assert error.value.code == "compute_busy"
+        job = queue.enqueue("field_index", {})
+        assert not queue.run_once()
+        assert not compute.request(2, "上传") and compute.ahead(2) == (2, "上传")
+        compute.release(1)
+        assert queue.run_once() and job_state(database, job.id).status == "queued"
+        assert compute.owns(2) and not queue.run_once()
+        assert not compute.request(3, "上传") and compute.ahead(3) == (2, "上传")
+        with database.session() as session:
+            session.get(Job, job.id).status = "failed"
+        assert not queue.run_once()
+        assert compute.ahead(3) == (1, "上传")
+        compute.release(2)
+        assert compute.owns(3)
 
 
 def test_concurrent_claims_execute_each_job_once(database: Database, tmp_path: Path) -> None:

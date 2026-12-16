@@ -1,3 +1,4 @@
+import { categories } from '../../lib/projectCategory'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -69,10 +70,9 @@ export function DirectoryTree({ value, onChange, active }: { value: Classificati
       className="mb-1 flex w-full items-center gap-2 rounded-md px-2 py-2 text-left font-medium text-slate-700 hover:bg-slate-50 aria-pressed:bg-blue-50 aria-pressed:text-blue-700"><Icon name="folder" />全部资产</button>
     <div className="max-h-[calc(100dvh-17rem)] min-h-0 overflow-y-auto">
       {tree.isPending ? <LoadingState /> : tree.isError ? <ErrorState retry={() => void tree.refetch()}>{tree.error.message}</ErrorState> :
-        ([true, false] as const).map(won => {
+        categories.map(({ value: won, key, label }) => {
           const root = tree.data.find(row => row.won === won)
-          const key = String(won) as 'true' | 'false'
-          return <div key={key}><Branch label={won ? '已中标' : '未中标'} depth={0} open={expanded.includes(key)} selected={current === key}
+          return <div key={key}><Branch label={label} depth={0} open={expanded.includes(key)} selected={current === key}
             onExpand={() => expand(key)} onSelect={() => select({ ...allClasses, won: key }, key)} />
             {expanded.includes(key) && root?.industries.map(industry => {
               const branch = `${key}/${industry.id}`, next = { ...allClasses, won: key, industry: String(industry.id) }

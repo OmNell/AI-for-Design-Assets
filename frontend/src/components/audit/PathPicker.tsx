@@ -1,11 +1,12 @@
+import { type ProjectCategory } from '../../lib/projectCategory'
 import { Button } from '../ui'
 import { CompanySelect } from '../CompanySelect'
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getCatalogTree } from '../../api/audit'
 
-/** 终审修改存放位置：中标状态、行业、企业都只能从对照表生成的目录树里选。 */
-export function PathPicker({ won, busy, rawName, onSave, onCancel }: { won: boolean; rawName?: string; busy: boolean; onSave: (won: boolean, companyId: number) => void; onCancel: () => void }) {
+/** 终审修改存放位置：项目分类、行业、企业都只能从对照表生成的目录树里选。 */
+export function PathPicker({ won, busy, rawName, onSave, onCancel }: { won: ProjectCategory; rawName?: string; busy: boolean; onSave: (won: ProjectCategory, companyId: number) => void; onCancel: () => void }) {
   const tree = useQuery({ queryKey: ['catalog-tree'], queryFn: getCatalogTree, retry: false })
   const [chosenWon, setChosenWon] = useState(won)
   const [industry, setIndustry] = useState<number | ''>('')
@@ -18,7 +19,7 @@ export function PathPicker({ won, busy, rawName, onSave, onCancel }: { won: bool
   const visibleIndustries = currentIndustry ? [currentIndustry] : industries
   const choiceExists = visibleIndustries.some(item => item.companies.some(row => row.id === company))
   return <div data-testid="path-picker" className="mt-2 space-y-2 rounded-xl bg-slate-50 p-3 text-sm">
-    <div className="flex gap-4">{tree.data.map(item => <label key={item.folder} className="flex items-center gap-1.5"><input type="radio" name="path-won" checked={chosenWon === item.won} onChange={() => { setChosenWon(item.won); setIndustry(''); setCompany(null) }} />{item.folder}</label>)}</div>
+    <div className="flex flex-wrap gap-x-4 gap-y-2">{tree.data.map(item => <label key={item.folder} className="flex items-center gap-1.5"><input type="radio" name="path-won" checked={chosenWon === item.won} onChange={() => { setChosenWon(item.won); setIndustry(''); setCompany(null) }} />{item.folder}</label>)}</div>
     <select aria-label="行业" className="field !rounded-xl !px-3 !py-2 text-sm" value={currentIndustry?.id ?? ''} onChange={event => { setIndustry(event.target.value ? Number(event.target.value) : ''); setCompany(null) }}>
       <option value="">全部行业</option>{industries.map(item => <option key={item.id} value={item.id}>{item.folder}</option>)}</select>
     <CompanySelect industries={visibleIndustries} rawName={rawName} companyId={company} onChange={setCompany} disabled={busy}

@@ -76,7 +76,7 @@ def test_catalog_search_filters_and_detail(published):
     assert any(pid != fid for pid, fid in main_files.items())
     assert {p["id"]: p["file_id"] for p in detail["products_list"]} == main_files
     assert {f["name"]:f["count"] for f in detail["folders"]} == {
-        "01定稿文件": 1, "02设计方案": 0, "03拍摄照片及视频": 0, "04授权文件": 0, "05 详情页": 1}
+        "01定稿文件": 1, "02设计方案": 0, "03拍摄照片及视频": 0, "04授权文件": 0, "05 详情页": 1, "中间过程文件": 0}
     listing = flow.call("one", "GET", base + "/files?category=01定稿文件").json()
     assert [row["name"] for row in listing] == ["中文设计.ai"]
     assert flow.call("one", "GET", base + "/files?category=不存在").status_code == 422

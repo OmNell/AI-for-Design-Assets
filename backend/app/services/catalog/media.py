@@ -1,11 +1,12 @@
 """单文件流、Range 与预览授权。"""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 from functools import lru_cache
 from io import BytesIO
+from itertools import batched
 from pathlib import Path
 import re
 import secrets
@@ -13,7 +14,7 @@ from typing import BinaryIO, Iterator, Literal
 from urllib.parse import quote, urlencode
 
 from PIL import Image, ImageDraw
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.db.models import AccessLog, CatalogFile, IngestPlan, Product, Project, User, utcnow
@@ -28,6 +29,7 @@ from .locator import AssetLocator, CHUNK_SIZE, ReadAsset, reference
 
 NO_CACHE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+LARGE_PREVIEW_BYTES = 16 * 1024 * 1024
 
 
 @lru_cache(maxsize=len(VARIANT_SIZES))
@@ -119,20 +121,31 @@ class MediaService:
             raise AppError("login_required", "账号已停用，请重新登录", 401)
 
     @contextmanager
-    def open(self, file_id: int, login: LoginContext, host: str, *, feature: str | None = None) -> Iterator[ReadAsset]:
+    def open(self, file_id: int, login: LoginContext, host: str, *, feature: str | None = None,
+             bundle: bool = False) -> Iterator[ReadAsset]:
         with self.auth.lock, self.auth.database.session() as session:
             self._check_login(session, login)
-            ref = reference(session, file_id)
+            # 整包按登记清单读取，不为每个成员重新装载整项目或扫描其他目录。
+            ref = reference(session, file_id, for_relocation=not bundle)
             fs = self.auth.pool.pin(login.session_id)
         asset = None
         try:
-            asset = self.locator.open(fs, ref, login, host)
+            # 全部下载和大文件的指纹校验使用计算队列。小图浏览及网络发送不占用席位。
+            queued = bundle or feature == "catalog.download" or ref.file.size >= LARGE_PREVIEW_BYTES
+            with self.auth.compute.foreground("下载校验") if queued else nullcontext():
+                asset = self.locator.open(fs, ref, login, host, relocate=not bundle)
             with self.auth.lock, self.auth.database.session() as session:
                 self._check_login(session, login)
-                current = reference(session, file_id)
+                current = reference(session, file_id, for_relocation=False)
                 if current.file.fingerprint != ref.file.fingerprint or current.project.status != ref.project.status:
                     raise AppError("asset_changed", "文件状态已变化，请重试", 409)
-                if feature:
+                if bundle:
+                    if (current.file.status != "active" or current.project.status != "active" or
+                            current.file.rel_path != ref.file.rel_path or current.relative != ref.relative or
+                            current.project.current_path != ref.project.current_path):
+                        raise AppError("asset_changed", "项目内容已更新，请重新下载", 409)
+                    self.auth.features.require(session, "catalog.browse", "catalog.download", business=True)
+                elif feature:
                     self.auth.features.require(session, feature, business=True)
             yield asset
         finally:
@@ -204,6 +217,17 @@ class MediaService:
                 AccessLog.outcome.in_(("allowed", "warning"))).order_by(AccessLog.id.desc()).limit(1))
             if row is not None:
                 row.delivery, row.delivery_at = ("sent" if complete else "interrupted"), utcnow()
+
+    def bundle_delivered(self, session_id: int, file_ids: list[int], transfer: str, complete: bool) -> None:
+        # 整包共享交付结果；分段更新，避免大型项目为每个文件再开启一次事务。
+        with self.auth.database.session() as session:
+            timestamp = utcnow()
+            for ids in batched(file_ids, 500):
+                session.execute(update(AccessLog).where(
+                    AccessLog.session_id == session_id, AccessLog.kind == "download",
+                    AccessLog.logical_id == transfer + ".allowed", AccessLog.target_id.in_(ids),
+                    AccessLog.delivery == "sending"
+                ).values(delivery="sent" if complete else "interrupted", delivery_at=timestamp))
 
     def interrupted(self, login: LoginContext, file_id: int, host: str) -> None:
         with self.auth.database.session() as session:

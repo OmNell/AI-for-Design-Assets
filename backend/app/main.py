@@ -143,7 +143,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             application.state.nas_browser = NasBrowser(application.state.auth)
             application.state.roles = RoleService(application.state.auth)
             jobs = JobQueue(database, pool, workers=config.jobs.workers, auth_lock=application.state.auth.lock,
-                            features=application.state.auth.features)
+                            features=application.state.auth.features, compute=application.state.auth.compute)
             application.state.jobs = jobs
             application.state.nas_settings = NasSettingsService(source, application.state.auth, application.state.cipher, jobs, nas_gate)
             system = SystemService(application.state.auth, jobs)

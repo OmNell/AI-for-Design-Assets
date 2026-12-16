@@ -219,7 +219,7 @@ def _location(session: Session, batch: Batch, baseline: Row, params: Row, *, rev
     selection = (final.path_change or {}).get("after") if final else None
     explicit_path = (selection if selection and (final.path_change.get("before") is not None or batch.kind == "move") else None)
     if explicit_path and batch.kind not in {"move", "rename", "restore"}:
-        raise _error("operation_path_unapproved", "该操作不能更改项目分类或中标状态")
+        raise _error("operation_path_unapproved", "该操作不能更改项目分类或归属目录")
     if batch.kind == "restore" and whole_project:
         restored_path = baseline.get("restore_path")
         if restored_path:

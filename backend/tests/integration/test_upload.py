@@ -356,6 +356,55 @@ def test_queue_fifo_and_restart_does_not_leave_unreachable_queue(upload_client: 
         assert all(row["status"] == "上传中断" and not row["queued"] for row in rows)
 
 
+def test_resume_joins_tail_and_cannot_bypass_prefix_verification(upload_client: TestClient, monkeypatch) -> None:
+    client = upload_client
+    old = create(client, body(size=8))
+    assert chunk(client, old, 0, b"abcd").status_code == 200
+    base = f'/api/batches/{old["id"]}'
+    assert client.post(base + "/pause", headers=headers(old)).status_code == 200
+    first, second = [create(client, body(f"P{n}_企业_项目")) for n in (2, 3)]
+    upload = client.app.state.upload
+    original = upload._read_prefix
+    reads = []
+
+    def observe(*args):
+        reads.append(args[-1])
+        return original(*args)
+
+    monkeypatch.setattr(upload, "_read_prefix", observe)
+    request = {**body(size=8), **prefix(b"abcd")}
+    for _ in range(2):
+        waiting = client.post(base + "/resume", json=request).json()
+        assert waiting["queued"] and waiting["resume_pending"] and waiting["queue_ahead"] == 2
+        assert not waiting["upload_token"] and not reads
+    assert client.post(f'/api/batches/{second["id"]}/pause', headers=headers(second)).status_code == 200
+    status_url = base + "/upload-state?compact=true"
+    state = client.get(status_url).json()
+    assert state["queue_ahead"] == 1 and "files" not in state
+    upload._activity[first["id"]] -= 65
+    upload.expire_idle()
+    state = client.get(status_url).json()
+    assert state["queue_ahead"] == 0 and state["resume_pending"] and state["queued"]
+    assert not reads and chunk(client, old, 1, b"efgh").status_code == 409
+    resumed = client.post(base + "/resume", json=request).json()
+    assert reads == [4] and not resumed["queued"] and not resumed["resume_pending"]
+    assert chunk(client, resumed, 1, b"efgh").status_code == 200
+    assert finish(client, resumed).json()["files"][0]["fingerprint"] == hashlib.sha256(b"abcdefgh").hexdigest()
+
+
+def test_queued_client_disconnect_drops_turn_without_creating_nas_folder(upload_client: TestClient) -> None:
+    client = upload_client
+    first, idle, next_batch = [create(client, body(f"P{n}_企业_项目")) for n in (1, 2, 3)]
+    assert next_batch["queue_ahead"] == 2
+    client.app.state.upload._activity[idle["id"]] -= 61
+    client.app.state.upload.expire_idle()
+    status = client.get(f'/api/batches/{idle["id"]}/upload-state').json()
+    assert status["status"] == "上传中断" and not status["queued"]
+    assert not file_path(client, idle).parent.parent.exists()
+    assert client.post(f'/api/batches/{first["id"]}/pause', headers=headers(first)).status_code == 200
+    assert not client.get(f'/api/batches/{next_batch["id"]}/upload-state').json()["queued"]
+
+
 def test_resume_added_missing_and_done_files_are_preserved(upload_client: TestClient) -> None:
     client = upload_client
     payload = body(size=4)
@@ -364,6 +413,7 @@ def test_resume_added_missing_and_done_files_are_preserved(upload_client: TestCl
     assert chunk(client, batch, 0, b"abcd").status_code == 200
     assert finish(client, batch).json()["files"][0]["upload_status"] == "done"
     client.post(f'/api/batches/{batch["id"]}/pause', headers=headers(batch))
+    assert client.app.state.jobs.wait_idle()  # 等待已上传主图的缩略图任务完成
     changed = {**body(size=4), **prefix(b"abcd")}
     changed["files"].append({"rel_path": "02设计方案/新增.txt", "size": 1, "mtime": 2})
     preview = client.post(f'/api/batches/{batch["id"]}/resume', json=changed).json()
@@ -550,7 +600,7 @@ def slow_nas_write(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> tuple
     return started, release
 
 
-def test_other_batch_writes_while_slow_upload_is_active(upload_client: TestClient, monkeypatch) -> None:
+def test_other_user_can_log_in_and_queue_but_cannot_write_while_first_uploads(upload_client: TestClient, monkeypatch) -> None:
     client = upload_client
     batch = create(client, body(size=4))
     started, release = slow_nas_write(client, monkeypatch)
@@ -564,15 +614,25 @@ def test_other_batch_writes_while_slow_upload_is_active(upload_client: TestClien
                 other = TestClient(client.app)
                 assert other.post("/api/auth/login", json={"username": "two", "password": "fake"}).status_code == 200
                 another = create(other, body("P002_另一企业_项目", size=4))
-                assert chunk(other, another, 0, b"efgh").json()["bytes_received"] == 4
-                assert file_path(other, another).read_bytes() == b"efgh"
+                assert another["queued"] and another["queue_ahead"] == 1
+                assert another["queue_reason"] == "项目上传与指纹校验"
+                assert chunk(other, another, 0, b"efgh").status_code == 409
+                assert finish(other, another).status_code == 409
+                assert not file_path(other, another).parent.parent.exists()
+                return other, another
 
-            workers.submit(send_other_device).result(timeout=5)
+            other, another = workers.submit(send_other_device).result(timeout=5)
             assert not first.done()
         finally:
             release.set()
         assert first.result(timeout=5).json()["bytes_received"] == 4
     assert file_path(client, batch).read_bytes() == b"abcd"
+    state = f'/api/batches/{another["id"]}/upload-state'
+    assert other.get(state, headers=headers(another)).json()["queued"]
+    assert finish(client, batch).json()["status"] == "已暂存"
+    assert not other.get(state, headers=headers(another)).json()["queued"]
+    assert chunk(other, another, 0, b"efgh").json()["bytes_received"] == 4
+    assert file_path(other, another).read_bytes() == b"efgh"
 
 
 def test_terminate_waits_for_running_chunk_and_preserves_written_data(upload_client: TestClient, monkeypatch) -> None:
@@ -614,9 +674,16 @@ def test_logout_during_chunk_does_not_confirm_uncommitted_offset(upload_client: 
             assert started.wait(5)
             logout = workers.submit(client.post, "/api/auth/logout")
             assert logout.result(timeout=5).status_code == 200
+            # 会话已撤销，但底层 NAS 写入还未退出。此时仍不能提前放行下一位。
+            other = TestClient(client.app)
+            assert other.post("/api/auth/login", json={"username": "two", "password": "fake"}).status_code == 200
+            queued = create(other, body("P002_另一企业_项目"))
+            assert queued["queued"] and queued["queue_ahead"] == 1
         finally:
             release.set()
         assert receiving.result(timeout=5).status_code == 401
+    assert not other.get(f'/api/batches/{queued["id"]}/upload-state').json()["queued"]
+    assert other.post(f'/api/batches/{queued["id"]}/pause', headers=headers(queued)).status_code == 200
     assert client.post("/api/auth/login", json={"username": "one", "password": "fake"}).status_code == 200
     resumed = client.post(f'/api/batches/{batch["id"]}/resume', json={**body(size=8), **prefix(b"abcd")}).json()
     assert resumed["files"][0]["bytes_received"] == 4
@@ -637,6 +704,7 @@ def test_resume_changed_bytes_require_restart(upload_client: TestClient, finishe
     if finished:
         assert finish(client, batch).status_code == 200
     assert client.post(f'/api/batches/{batch["id"]}/pause', headers=headers(batch)).status_code == 200
+    assert client.app.state.jobs.wait_idle()
     url = f'/api/batches/{batch["id"]}/resume'
     request = {**payload, **(prefix(b"BBBB") if provide_proof else {})}
     preview = client.post(url, json=request).json()

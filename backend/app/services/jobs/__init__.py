@@ -18,6 +18,7 @@ from app.db.database import Database
 from app.db.models import Job, User, UserSession, utcnow
 from app.errors import AppError
 from app.services.auth.service import is_expired
+from app.services.compute import ComputeQueue
 from app.services.features import FeatureFlags, FeaturePaused
 from app.services.features.jobs import admin_retryable, job_features, runnable
 from app.services.features.registry import FEATURES
@@ -58,12 +59,20 @@ class Registration:
 AI_KINDS = frozenset({"ai_tag_batch", "ai_tag_product", "embed"})
 RECOVERABLE_KINDS = AI_KINDS | {"thumb"}
 DEFAULT_LIMITS = {"thumb": 2, "ingest": 1, "postop": 1, "inspection": 1, "backup": 1}
+# 外部模型的普通网络请求保留独立并发。批量计算、本地解码、全文件校验共用一个席位。
+HEAVY_JOBS = {
+    "thumb": "生成缩略图", "catalog_thumb": "重建缩略图", "review_submit": "提交核验",
+    "ingest": "入库与指纹校验", "postop": "入库后变更", "inspection": "文件巡检",
+    "backup": "数据备份", "embed_index": "向量化", "field_index": "字段向量化",
+    "asset_recovery": "资产恢复扫描", "asset_recovery_apply": "资产恢复",
+}
 
 
 class JobQueue:
     def __init__(self, database: Database, pool: SessionPool, workers: int = 4,
                  poll_seconds: float = 0.1, retry_delay_seconds: float = 0.1,
-                 auth_lock: ContextManager[object] | None = None, features: FeatureFlags | None = None) -> None:
+                 auth_lock: ContextManager[object] | None = None, features: FeatureFlags | None = None,
+                 compute: ComputeQueue | None = None) -> None:
         if workers <= 0 or poll_seconds <= 0 or retry_delay_seconds < 0:
             raise ValueError("任务线程数、轮询间隔必须为正数，重试延时不能为负数")
         self.features = features
@@ -73,6 +82,8 @@ class JobQueue:
         self.poll_seconds = poll_seconds
         self.retry_delay_seconds = retry_delay_seconds
         self._auth_lock = auth_lock or nullcontext()
+        self._compute = compute
+        self._ticket = object()
         self._registry: dict[str, Registration] = {}
         self._active: Counter[str] = Counter()
         self._lock = threading.RLock()
@@ -87,6 +98,8 @@ class JobQueue:
             if self._active.total():
                 return False
             self._paused = True
+            if self._compute:
+                self._compute.release(self._ticket)
             return True
 
     def resume_after_nas_change_failure(self) -> None:
@@ -199,7 +212,7 @@ class JobQueue:
                 # 条件更新是抢占的唯一依据；读出的候选不等于已获得执行权。
                 runnable_at = or_(Job.scheduled_at.is_(None), Job.scheduled_at <= utcnow())
                 eligible = runnable(self.features.unavailable(session) if self.features else {})
-                ready = select(Job.id).where(Job.status == "queued", Job.kind.in_(kinds), runnable_at, eligible)
+                ready = select(Job.id, Job.kind).where(Job.status == "queued", Job.kind.in_(kinds), runnable_at, eligible)
                 if running:
                     exclusive_kinds = [kind for kind, registration in self._registry.items() if registration.exclusive]
                     if exclusive_kinds:
@@ -207,8 +220,25 @@ class JobQueue:
                             Job.kind.in_(exclusive_kinds), runnable_at, eligible).order_by(Job.id).limit(1))
                         if next_exclusive is not None:
                             ready = ready.where(Job.id < next_exclusive)
-                candidates = list(session.scalars(ready.order_by(Job.id).limit(32)))
-                for job_id in candidates:
+                heavy_running = any(self._active[kind] for kind in HEAVY_JOBS)
+                if self._compute and heavy_running:
+                    ready = ready.where(Job.kind.not_in(HEAVY_JOBS))
+                ready = ready.order_by(Job.id).limit(32)
+                candidates = list(session.execute(ready))
+                if self._compute and not heavy_running:
+                    # 后台只预留下一件就绪任务的位置。后续任务重新排队，避免批量重建饿死上传。
+                    # 等待席位时 DB 仍为 queued，既不增加重试次数，也不占用工作线程。
+                    # 队首先执行轻任务时，不能替后面的重任务占位。单线程部署中，
+                    # 轻任务可能还要请求一次短时校验，否则会等待自己释放席位。
+                    label = HEAVY_JOBS.get(candidates[0].kind) if candidates else None
+                    if label is None:
+                        self._compute.release(self._ticket)
+                    elif not self._compute.request(self._ticket, label):
+                        light = [row for row in candidates if row.kind not in HEAVY_JOBS]
+                        if not light and len(candidates) == 32:
+                            light = list(session.execute(ready.where(Job.kind.not_in(HEAVY_JOBS))))
+                        candidates = light
+                for job_id, _ in candidates:
                     now = utcnow()
                     result = session.execute(update(Job).where(Job.id == job_id, Job.status == "queued").values(
                         status="running", attempts=Job.attempts + 1, started_at=now, finished_at=None,
@@ -244,7 +274,14 @@ class JobQueue:
             failure: JobFailure | FeaturePaused | None = None
             try:
                 with self._auth_lock:
-                    claimed = self._claim()
+                    try:
+                        claimed = self._claim()
+                    except Exception:
+                        # 领取事务或状态回调失败时不能遗留空席位。
+                        with self._lock:
+                            if self._compute and not any(self._active[kind] for kind in HEAVY_JOBS):
+                                self._compute.release(self._ticket)
+                        raise
                     if claimed is None:
                         return False
                     job, registration = claimed
@@ -253,7 +290,10 @@ class JobQueue:
                     except NasSessionExpired:
                         self._finish(job, registration, JobFailure("操作人会话已失效", retryable=False))
                         return True
-                registration.handler(JobContext(job, fs))
+                scope = (self._compute.executing(self._ticket)
+                         if self._compute and job.kind in HEAVY_JOBS else nullcontext())
+                with scope:
+                    registration.handler(JobContext(job, fs))
             except (JobFailure, FeaturePaused) as error:
                 failure = error
             except NasSessionExpired:
@@ -282,6 +322,8 @@ class JobQueue:
             if claimed is not None:
                 with self._lock:
                     self._active[claimed[0].kind] -= 1
+                    if self._compute and claimed[0].kind in HEAVY_JOBS:
+                        self._compute.release(self._ticket)
                 self.wake()
 
     def _finish(self, job: Job, registration: Registration, failure: JobFailure | FeaturePaused | None) -> None:
@@ -399,3 +441,5 @@ class JobQueue:
         self.wake()
         for thread in self._threads:
             thread.join()
+        if self._compute:
+            self._compute.release(self._ticket)

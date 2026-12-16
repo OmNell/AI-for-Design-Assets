@@ -33,12 +33,12 @@ def login(client: TestClient, user: str = 'one') -> None:
 
 
 def uploaded(client: TestClient, paths: list[str], company: str = '企业', project_code: str = 'P001',
-             *, company_id: int | None = None) -> dict:
+             *, company_id: int | None = None, won=True) -> dict:
     source = BytesIO()
     with Image.new('RGB', (1200, 800), 'blue') as image:
         image.save(source, 'JPEG')
     content = source.getvalue()
-    response = client.post('/api/batches', json={'folder_name': f'{project_code}-{company}-项目', 'won': True, 'acks': ['P08'],
+    response = client.post('/api/batches', json={'folder_name': f'{project_code}-{company}-项目', 'won': won, 'acks': ['P08'],
         **({'company_id': company_id} if company_id is not None else {}),
         'files': [{'rel_path': path, 'size': len(content), 'mtime': 1} for path in paths]})
     assert response.status_code == 200, response.text
@@ -156,6 +156,8 @@ def test_cancel_pending_and_running_ai_does_not_publish_late_result(client: Test
         return original(self, *args, **kwargs)
     monkeypatch.setattr(FakeAiClient, 'generate', delayed)
     batch = uploaded(client, [f'单品/{index}.jpg' for index in range(6)])
+    # 缩略图现为串行任务。先准备好所有送审图，确保本测试同时覆盖运行中和等待中的 AI 任务。
+    assert client.app.state.jobs.wait_idle()
     describe_all(client, f"/api/batches/{batch['id']}")
     assert client.post(f"/api/batches/{batch['id']}/confirm").status_code == 200
     try:

@@ -434,3 +434,52 @@ it('批量下载按后端发送状态逐个处理，保留独立失败原因', a
     '/api/files/3/download', '/api/files/3/downloads/abcdefghijkl'])
   expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ total: 3, sent: 2, failed: [{ name: '二', message: 'NAS 无权限' }] }))
 })
+
+it('项目可跨资料夹选择，下载所选或切换到商品页下载整个项目，一次只触发一个 ZIP', async () => {
+  const nested = { ...file, id: 73, name: '印刷说明.ai', rel_path: '02设计方案/内页/印刷说明.ai' }
+  const token = '123456789012345678901234'
+  const calls: unknown[] = []
+  const links: string[] = []
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+    links.push(this.pathname)
+  })
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url === '/api/download-bundles') {
+      calls.push(JSON.parse(String(init.body)))
+      return Response.json({ token, status: 'pending', total: 2 })
+    }
+    if (url === '/api/download-bundles/' + token + '/status') return Response.json({
+      token, status: 'sent', total: 2, processed: 2,
+    })
+    if (url === '/api/catalog/tree') return Response.json([])
+    if (url === '/api/projects/42/files') return Response.json([file, nested])
+    return Response.json({ project, products_list: [brief], folders: [], logs: [], history: [] })
+  }))
+  mount('/projects/42', <ProjectPage />)
+  await seen('02设计方案')
+  const checkbox = (name: string) => host.querySelector<HTMLInputElement>(`input[aria-label="选择 ${name}"]`)!
+  act(() => host.querySelector<HTMLInputElement>('input[aria-label="选择资料夹 02设计方案"]')!.click())
+  expect(host.querySelector<HTMLInputElement>('input[aria-label="选择全部文件"]')?.indeterminate).toBe(true)
+  act(() => projectButton('01定稿文件')!.click())
+  act(() => checkbox(file.name).click())
+  act(() => projectButton('下载所选文件（2）')!.click())
+  await seen('已发送 ZIP')
+  expect(calls).toEqual([{ kind: 'selection', project_id: 42, file_ids: [72, 73] }])
+  act(() => projectButton('清空选择')!.click())
+  expect(projectButton('下载所选文件')!.disabled).toBe(true)
+  act(() => projectButton('商品资产')!.click())
+  act(() => projectButton('下载整个项目')!.click())
+  await seen('已发送 ZIP')
+  expect(calls[1]).toEqual({ kind: 'project', project_id: 42 })
+  expect(links).toEqual(Array(2).fill('/api/download-bundles/' + token))
+})
+
+it('关闭正式下载后不展示整项目、资料夹与多选入口', async () => {
+  mockFetch(url => url === '/api/catalog/tree' ? [] : url.endsWith('/files') ? [file] :
+    { project, products_list: [brief], folders: [], logs: [], history: [] })
+  mount('/projects/42', <FeatureAvailability.Provider value={{ 'catalog.download': 'catalog.download' }}><ProjectPage /></FeatureAvailability.Provider>)
+  await seen('01定稿文件')
+  expect(host.textContent).not.toContain('下载整个项目')
+  expect(host.textContent).not.toContain('下载所选文件')
+  expect(host.querySelector('input[aria-label="选择资料夹 01定稿文件"]')).toBeNull()
+})

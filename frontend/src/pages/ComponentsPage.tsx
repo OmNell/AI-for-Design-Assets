@@ -1,3 +1,4 @@
+import { categories } from '../lib/projectCategory'
 import { useState } from 'react'
 import { Badge, Button, Card, Checkbox, Dialog, EmptyState, Input, Panel, Select, Table, Textarea } from '../components/ui'
 
@@ -11,7 +12,7 @@ export function ComponentsPage() {
     <div className="grid gap-4 lg:grid-cols-2">
       <Card><h2 className="mb-3 font-semibold">表单控件</h2><div className="space-y-3">
         <label className="block">项目名称 <Input placeholder="请输入项目名称" /></label>
-        <label className="block">中标状态 <Select><option>已中标</option><option>未中标</option></Select></label>
+        <label className="block">项目分类 <Select>{categories.map(item => <option key={item.key}>{item.label}</option>)}</Select></label>
         <label className="block">备注 <Textarea rows={2} /></label>
         <label className="flex items-center gap-2"><Checkbox />确认资料完整</label>
       </div></Card>

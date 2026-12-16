@@ -1,3 +1,4 @@
+import { type ProjectCategory } from '../lib/projectCategory'
 import { request, requestResponse } from './client'
 import type { FrozenOperation, OperationKind } from './operations'
 import type { ReviewData, RoundView, PinView } from './review'
@@ -6,7 +7,7 @@ export interface Industry { id?: number; name: string; seq?: number | null }
 export interface Company { id?: number; name: string; aliases: string[]; industry_id?: number | null; industry_name?: string | null; seq?: number | null }
 export interface CompanyMap { revision: string; industries: Industry[]; companies: Company[] }
 export interface CompanyMapUpdate extends CompanyMap { deleted_company_ids: number[]; deleted_industry_ids: number[] }
-export interface TreeRoot { won: boolean; folder: string; industries: { id: number; name: string; folder: string; companies: { id: number; name: string; folder: string; aliases?: string[] }[] }[] }
+export interface TreeRoot { won: ProjectCategory; folder: string; industries: { id: number; name: string; folder: string; companies: { id: number; name: string; folder: string; aliases?: string[] }[] }[] }
 export interface Person { id: number; name: string }
 export interface QueueItem { id: number; kind?: OperationKind | 'ingest'; batch_no: string; folder_name: string; round: number; uploader_name: string; products: number; files: number; total_size: number
   waiting_since: string; waiting_seconds: number; claimed_by: Person | null; claimed_by_me: boolean; blocked: boolean }
@@ -46,7 +47,7 @@ const write = (version: string, method: string, body: unknown): RequestInit => (
 export const claimAudit = (id: number, version: string): Promise<AuditData> => request(`/api/review/${id}/claim`, {...json('POST'), headers: {'X-Review-Version':version}})
 export const releaseAudit = (id: number, version: string): Promise<AuditData> => request(`/api/review/${id}/release`, {...json('POST'), headers: {'X-Review-Version':version}})
 export const savePins = (id: number, version: string, pins: PinInput[]): Promise<AuditData> => request(`/api/review/${id}/pins`, write(version, 'PUT', { pins }))
-export const changePath = (id: number, version: string, won: boolean, company_id: number): Promise<AuditData> => request(`/api/review/${id}/path`, write(version, 'PUT', { won, company_id }))
+export const changePath = (id: number, version: string, won: ProjectCategory, company_id: number): Promise<AuditData> => request(`/api/review/${id}/path`, write(version, 'PUT', { won, company_id }))
 export const confirmAuditProduct = (id: number, version: string, productId: number, confirmed: boolean): Promise<AuditData> =>
   request(`/api/review/${id}/products/${productId}/confirmation`, write(version, 'PUT', { confirmed }))
 export const passAudit = (id: number, version: string, checklist: Record<string, boolean>, confirm?: string): Promise<AuditData> => request(`/api/review/${id}/pass`, write(version, 'POST', { checklist, confirm }))

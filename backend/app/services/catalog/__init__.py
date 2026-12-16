@@ -17,7 +17,8 @@ from app.services.ai.field_catalog import FIXED_FIELDS, fixed_fields
 from app.services.auth.service import AuthService, LoginContext
 from app.services.nas import NasNotFound, NasPermissionDenied, Region
 from app.services.oplog import OplogService
-from app.services.preflight import FINAL_FOLDER, LEGACY_FINAL_FOLDER, REQUIRED, standard_folders
+from app.services.preflight import FINAL_FOLDER, LEGACY_FINAL_FOLDER, PROCESS_FOLDER, REQUIRED, standard_folders
+from .bundles import DownloadBundles
 from .locator import AssetLocator
 from .media import MediaService, is_image
 
@@ -32,7 +33,11 @@ def shared_remix_image() -> ColumnElement[bool]:
 
 def _folder_category() -> ColumnElement[str]:
     # 旧版允许上传新名目录，但当时会将其中的资料记为 other。
-    return case((CatalogFile.rel_path.startswith(FINAL_FOLDER + "/"), FINAL_FOLDER), else_=CatalogFile.category)
+    return case(
+        (CatalogFile.rel_path.startswith(FINAL_FOLDER + "/"), FINAL_FOLDER),
+        (CatalogFile.rel_path.startswith(PROCESS_FOLDER + "/"), PROCESS_FOLDER),
+        else_=CatalogFile.category,
+    )
 
 
 class CatalogService:
@@ -40,6 +45,7 @@ class CatalogService:
         self.auth = auth
         self.locator = AssetLocator(auth)
         self.media = MediaService(auth, self.locator)
+        self.bundles = DownloadBundles(self)
 
     def url(self, link_id: str | None) -> str | None:
         return f"{self.auth.config.server.public_base_url.rstrip('/')}/l/{link_id}" if link_id else None

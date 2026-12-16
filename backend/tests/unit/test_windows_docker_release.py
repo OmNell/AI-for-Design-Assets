@@ -36,7 +36,7 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert f"Workbench {VERSION} is healthy" in install
     assert health in upgrade and f'$next = "{prefix}' in upgrade
     assert f"$volume -notmatch '^{prefix}[0-9a-f]{{32}}$'" in upgrade
-    assert STAGE["TARGET_SCHEMA"] == "0032_search_fields"
+    assert STAGE["TARGET_SCHEMA"] == "0033_project_categories"
     assert f"('{STAGE['TARGET_SCHEMA']}',)" in upgrade
     assert "select revision from search_revision" in upgrade
     assert upgrade.index("if ($web.Config.Image -eq $tag) { throw") < upgrade.index("Invoke-Docker image load")
@@ -81,6 +81,7 @@ def test_help_is_a_shared_read_only_volume_on_install_and_upgrade():
     (25, "0031_usage_upload_details"),
     (26, "0031_usage_upload_details"),
     (27, "0032_search_fields"),
+    (28, "0032_search_fields"),
 ])
 def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")

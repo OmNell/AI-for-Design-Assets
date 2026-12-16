@@ -21,7 +21,7 @@ CATALOG = {"industries":[{"name":"酒业"}], "companies":[{"name":"酒企","indu
 
 
 class Flow:
-    def __init__(self, client: TestClient, paths: list[str] | None = None, *, company: str = "企业", company_id: int | None = None):
+    def __init__(self, client: TestClient, paths: list[str] | None = None, *, company: str = "企业", company_id: int | None = None, won=True):
         self.client = client
         self.cookies = {}
         self.users = {}
@@ -30,7 +30,7 @@ class Flow:
         for name in ("one", "first", "final", "admin"):
             self.roles(name, ["uploader", "first_reviewer", "final_reviewer"] + (["admin"] if name == "admin" else []))
         self.sign_in("one")
-        self.batch = ready(client, paths or ["单品/杯.jpg"], company, company_id=company_id)
+        self.batch = ready(client, paths or ["单品/杯.jpg"], company, company_id=company_id, won=won)
         self.bid = int(self.batch.split("/")[-1])
         self.base = f"/api/review/{self.bid}"
         self.products = client.get(self.batch+"/products").json()["products"]
@@ -253,7 +253,11 @@ def test_catalog_conflicts_sequences_and_queue_time(flow):
     f.call("admin","PUT","/api/admin/company-map",{"companies":[{"id":company["id"],"name":"酒企","industry_name":"印业"}]})
     new=f.call("admin","PUT","/api/admin/company-map",{"companies":[{"name":"另一","industry_name":"酒业"}]}).json()
     assert next(c["seq"] for c in new["companies"] if c["name"]=="另一")==2
-    assert len(f.call("other","GET","/api/catalog/tree").json())==2
+    roots = f.call("other", "GET", "/api/catalog/tree").json()
+    assert [(r["won"], r["folder"]) for r in roots] == [
+        (True, "01已中标项目"), (False, "02未中标项目"),
+        ("paused", "03暂停项目"), ("self_developed", "04自研项目"),
+    ]
     with f.client.app.state.database.session() as s:
         batch=s.get(Batch,f.bid)
         batch.payload={**batch.payload,"stage_since":(utcnow()-timedelta(days=8)).isoformat()}

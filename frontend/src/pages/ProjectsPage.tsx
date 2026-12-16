@@ -1,3 +1,4 @@
+import { categoryLabel, categoryKey } from '../lib/projectCategory'
 import { useFeatureVisibility } from '../components/FeatureVisibility'
 import { RemixProjectLink } from '../components/remix/RemixEntry'
 import { useState } from 'react'
@@ -16,7 +17,7 @@ export function ProjectsPage({ embedded = false, remixPicker = false }: { embedd
   const [params, setParams] = useSearchParams()
   const navigate = useNavigate()
   const won = params.get('won')
-  const classification: Classification = { won: won === 'true' || won === 'false' ? won : '', industry: params.get('industry') ?? '', company: params.get('company') ?? '' }
+  const classification: Classification = { won: categoryKey(won), industry: params.get('industry') ?? '', company: params.get('company') ?? '' }
   const [filters, setFilters] = useState({ q: '', page: 1, sort: 'newest' })
   const [text, setText] = useState('')
   const canOperate = useAssetOperations()
@@ -37,7 +38,7 @@ export function ProjectsPage({ embedded = false, remixPicker = false }: { embedd
   return <div className="min-w-0 space-y-4">
     <header className="flex flex-wrap items-center justify-between gap-3">
       <div>{!embedded && <h1 className="text-2xl font-semibold tracking-tight">{remixPicker ? '产品二创' : '全部资产'}</h1>}
-        <p className="mt-1 text-slate-500">{remixPicker ? '选择已入库项目，再选择一张商品图片开始二创。' : '按中标状态、行业或企业浏览已入库项目。'}</p>
+        <p className="mt-1 text-slate-500">{remixPicker ? '选择已入库项目，再选择一张商品图片开始二创。' : '按项目分类、行业或企业浏览已入库项目。'}</p>
       </div>
       {!remixPicker && <div className="flex flex-wrap items-center gap-2">
         {canOperate && (selected ? <Link to={`/projects/${selected.id}/operations`} className="ui-button ui-primary" title={`变更「${selected.project_name}」`}>资产变更</Link>
@@ -71,12 +72,12 @@ export function ProjectsPage({ embedded = false, remixPicker = false }: { embedd
               <RemixProjectLink project={row.id} />
             </li>)}</ul> : <EmptyState title={filters.q ? '未找到含商品图片的匹配项目' : '暂无可二创的商品图片'} />) :
           !rows.length ? <EmptyState title={embedded && !filters.q && !classification.won && !classification.industry && !classification.company ? "暂无已入库项目" : "没有找到项目"} /> : view === 'list' ?
-            <Table label="项目列表"><thead><tr><th>项目</th><th>企业</th><th>状态</th><th>文件</th><th>操作</th></tr></thead>
+            <Table label="项目列表"><thead><tr><th>项目</th><th>企业</th><th>项目分类</th><th>文件</th><th>操作</th></tr></thead>
               <tbody>{rows.map(item => <tr key={item.id} className={picked === item.id ? 'bg-blue-50' : ''} onClick={() => selectProject(item.id)} onDoubleClick={() => navigate(projectOpenPath(item, permanentLinks))}>
                 <td className="min-w-0"><button type="button" className="flex w-full min-w-0 items-center gap-2 text-left">
                   <FileIcon folder /><span className="min-w-0"><span className="block break-words font-medium">{item.project_name}</span><span className="text-xs text-slate-500">{item.project_code}</span></span>
                 </button></td><td className="min-w-0 break-words text-slate-600">{item.company_name}<p className="text-xs text-slate-500">{item.industry_name}</p></td>
-                <td><Badge tone={item.won ? 'success' : 'neutral'}>{item.won ? '已中标' : '未中标'}</Badge></td><td>{item.files}</td>
+                <td><Badge tone={item.won === true ? 'success' : 'neutral'}>{categoryLabel(item.won)}</Badge></td><td>{item.files}</td>
                 <td><Link onClick={event => event.stopPropagation()} className="ui-link whitespace-nowrap" to={projectOpenPath(item, permanentLinks)}>打开</Link></td>
               </tr>)}</tbody></Table> :
             <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,10rem),1fr))] gap-3 p-3">{rows.map(item =>

@@ -1,3 +1,4 @@
+import { type ProjectCategory } from '../lib/projectCategory'
 import { request } from './client'
 import type { ReviewData, ReviewField } from './review'
 import type { Batch, Precheck, ProductTag, SelectionBody } from './upload'
@@ -23,7 +24,7 @@ export interface OperationFile {
   voided_at?: string | null; purge_eligible_at?: string | null
 }
 export interface OperationManifest {
-  project: { id: number; project_code: string; project_name: string; company_name: string; won: boolean; status: string
+  project: { id: number; project_code: string; project_name: string; company_name: string; won: ProjectCategory; status: string
     folder_name?: string; current_path?: string; company_id?: number | null; industry_id?: number | null; voided_at?: string | null; purge_eligible_at?: string | null }
   products: OperationProduct[]; files: OperationFile[]
   tags?: (ProductTag & { product_id: number; field_key: string })[]
@@ -45,7 +46,7 @@ export interface OperationInput {
   project_name?: string
   products?: { id: number; name?: string; rename_file?: boolean }[] | RetagPlan[] | { id: number; existing_product_id: number | null }[]
   project?: boolean; product_ids?: number[]; file_ids?: number[]
-  immediate_delete?: boolean; reason?: string; confirm?: string; company_id?: number; won?: boolean
+  immediate_delete?: boolean; reason?: string; confirm?: string; company_id?: number; won?: ProjectCategory
   files?: { id: number; choice: 'replace' | 'keep_both' }[]
   relation_reviews?: Record<string, number[]>
   batch_set_items?: Record<string, number[]>
@@ -97,7 +98,7 @@ export const startOperation = (project: number, kind: LightOperation, content: O
   request(`/api/projects/${project}/ops/${kind}`, json('POST', { params: content }))
 export const checkSupplement = (project: number, content: SelectionBody): Promise<Precheck> =>
   request(`/api/projects/${project}/ops/supplement/precheck`, json('POST', content))
-export const createSupplement = (project: number, content: SelectionBody & { won: boolean; acks: string[] }): Promise<Batch> =>
+export const createSupplement = (project: number, content: SelectionBody & { won: ProjectCategory; acks: string[] }): Promise<Batch> =>
   request(`/api/projects/${project}/ops/supplement`, json('POST', content))
 export const getOperation = (id: number): Promise<OperationData> => request(base(id))
 export const updateOperation = (id: number, content: OperationInput, revision?: string | null): Promise<OperationData> =>

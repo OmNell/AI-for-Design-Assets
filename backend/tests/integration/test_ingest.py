@@ -157,6 +157,38 @@ def test_retiring_company_and_industry_preserves_published_project(settings, tmp
             assert entry.after["companies"] == entry.after["industries"] == []
 
 
+def test_process_folder_stays_reference_material_and_groups_legacy_files(settings, tmp_path):
+    app = app_for(settings, tmp_path)
+    with TestClient(app) as client:
+        draft = "中间过程文件/单品/草稿.jpg"
+        flow = Flow(client, ["单品/杯.jpg", draft])
+        assert len(flow.products) == 1
+        start(flow)
+        assert app.state.jobs.wait_idle(8)
+        assert progress(flow)["vectors_ready"] == 1
+        with app.state.database.session() as session:
+            process = session.scalar(select(CatalogFile).where(CatalogFile.rel_path == draft))
+            assert process.category == "中间过程文件"
+            base = f"/api/projects/{process.project_id}"
+            relative = session.get(Project, process.project_id).current_path
+            process.category = "other"  # 模拟早期入库的目录
+        folders = flow.call("one", "GET", base).json()["folders"]
+        assert {"name": "中间过程文件", "count": 1} in folders
+        listing = flow.call("one", "GET", base + "/files?category=中间过程文件").json()
+        assert [(row["rel_path"], row["category"], row["remix_shared"]) for row in listing] == [
+            (draft, "中间过程文件", False)]
+        assert flow.call("one", "GET", base + "/files?category=other").json() == []
+        recovered = Database(tmp_path / "restored-process")
+        try:
+            recovered.migrate()
+            with recovered.session() as session:
+                root = create_paths(settings).join(Region.FORMAL, relative)
+                archive.restore(session, app.state.auth.pool.system(), root, relative)
+                assert session.get(CatalogFile, process.id).category == "中间过程文件"
+        finally:
+            recovered.close()
+
+
 @pytest.mark.parametrize("final_folder", ["01大货打样稿定稿", "01定稿文件"])
 def test_full_ingest_preserves_links_and_restores_from_nas(settings, tmp_path, final_folder):
     app = app_for(settings, tmp_path)
@@ -196,7 +228,7 @@ def test_full_ingest_preserves_links_and_restores_from_nas(settings, tmp_path, f
             assert final_session.exists(f"{source}/{final_folder}/层/资料.ai")
             assert [folder for folder in final_session.list(source) if folder.startswith("01")] == [final_folder]
             assert next(row for row in saved["files"] if row["rel_path"].endswith("资料.ai"))["category"] == final_folder
-            for name in ("02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页"):
+            for name in ("02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页", "中间过程文件"):
                 assert final_session.stat(source + "/" + name).is_dir
         base = f"/api/projects/{project.id}"
         folders = flow.call("one", "GET", base).json()["folders"]

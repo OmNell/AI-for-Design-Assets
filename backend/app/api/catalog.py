@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 from contextlib import ExitStack
+from itertools import chain
 import re
 from typing import Annotated, Callable, Iterator, Literal
+from urllib.parse import quote
 
 import anyio
 from fastapi import APIRouter, Depends, Query, Request
@@ -15,6 +17,7 @@ from app.errors import AppError, error_response
 from app.schemas.catalog import (AssetFinding, CatalogRevision, DownloadItem, DownloadManyRequest, DownloadProgress, FileCheck, FileRow,
                                  ProductDetail, ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage, ProjectRow)
 from app.schemas.ingest import ResolvedLink
+from app.schemas.download_bundle import BundleProgress, BundleRequest, NasBundle
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import MediaService, NO_CACHE, RangeError, is_image, parse_range, public_error, stream_headers, transfer_chunks
 from app.services.nas import NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable
@@ -128,6 +131,43 @@ class AssetResponse(StreamingResponse):
         finally:
             with anyio.CancelScope(shield=True):
                 await anyio.to_thread.run_sync(self.close)
+
+
+@router.post("/api/download-bundles", response_model=BundleProgress)
+def create_bundle(body: BundleRequest, request: Request, response: Response, login: Login) -> BundleProgress:
+    area = "nas" if isinstance(body, NasBundle) else "catalog"
+    feature_access(request, f"{area}.browse", f"{area}.download", business=True)
+    response.headers.update(NO_CACHE)
+    return request.app.state.catalog.bundles.create(body, login, client_host(request), request.app.state.nas_browser)
+
+
+@router.get("/api/download-bundles/{token}/status", response_model=BundleProgress)
+def bundle_status(token: str, request: Request, response: Response, login: Login) -> BundleProgress:
+    response.headers.update(NO_CACHE)
+    return request.app.state.catalog.bundles.status(token, login)
+
+
+@router.get("/api/download-bundles/{token}", responses={200: {"content": {"application/zip": {}}}})
+def bundle_download(token: str, request: Request, login: Login) -> Response:
+    bundles = request.app.state.catalog.bundles
+    task = bundles.claim(token, login)
+    lease = ExitStack()
+    try:
+        area = "nas" if task.project_root is None else "catalog"
+        feature_access(request, f"{area}.browse", f"{area}.download", business=True)
+        chunks = bundles.stream(task, login, client_host(request), request.app.state.nas_browser)
+        lease.callback(chunks.close)
+        first = next(chunks)
+        disposition = f"attachment; filename=\"assets.zip\"; filename*=UTF-8''{quote(task.name, safe='')}"
+        return AssetResponse(chain((first,), chunks), lease, lambda sent: bundles.finish(task, sent),
+                             media_type="application/zip", headers={**NO_CACHE, "Content-Disposition": disposition})
+    except BaseException as error:
+        try:
+            lease.close()
+        finally:
+            message = public_error(error)[1] if isinstance(error, Exception) else None
+            bundles.finish(task, False, message)
+        raise
 
 
 def _stream(file_id: int, request: Request, login: LoginContext, allow_changed: bool, transfer: str | None,

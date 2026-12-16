@@ -101,3 +101,39 @@ it('可重试目录连接错误，切换后独立加载已入库列表并保存�
   await until(() => host.textContent!.includes('暂无已入库项目'))
   expect(localStorage.getItem('workbench.assets.mode')).toBe('catalog')
 })
+
+it('在 NAS 列表和缩略图跨目录选择文件，打包缺失会明确提示', async () => {
+  const token = '123456789012345678901234'
+  const calls: unknown[] = []
+  const anchor = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined)
+  vi.stubGlobal('fetch', vi.fn(async (href: string, init: RequestInit) => {
+    if (href === '/api/download-bundles') {
+      calls.push(JSON.parse(String(init.body)))
+      return Response.json({ token, status: 'pending', total: 2 })
+    }
+    if (href.endsWith('/status')) return Response.json({
+      token, status: 'partial', processed: 2, failed: 1, message: '1 个文件未打包，请查看下载未完成说明',
+    })
+    const url = new URL(href, 'http://localhost')
+    if (url.searchParams.get('kind') === 'folder') return Response.json(directory('', [folder], []))
+    return Response.json(url.searchParams.get('path') === folder.path ? directory(folder.path, [], [image]) : directory())
+  }))
+  try {
+    mount()
+    await until(() => host.textContent!.includes(pdf.name))
+    await click(host.querySelector<HTMLInputElement>(`input[aria-label="选择 ${pdf.name}"]`)!)
+    await click(button('展开设计验证'))
+    const tree = host.querySelector('nav[aria-label="NAS 目录树"]')!
+    await until(() => Boolean(button(folder.name, tree)))
+    await click(button(folder.name, tree))
+    await until(() => host.textContent!.includes(image.name))
+    await click(button('缩略图视图'))
+    await click(host.querySelector<HTMLInputElement>(`input[aria-label="选择 ${image.name}"]`)!)
+    await click(button('下载所选文件（2）'))
+    await until(() => host.textContent!.includes('1 个文件未打包'))
+    expect(anchor).toHaveBeenCalledTimes(1)
+    expect(calls).toEqual([{ kind: 'nas', paths: [pdf.path, image.path] }])
+    await click(button('清空选择'))
+    expect(button('下载所选文件（2）')).toBeUndefined()
+  } finally { anchor.mockRestore() }
+})

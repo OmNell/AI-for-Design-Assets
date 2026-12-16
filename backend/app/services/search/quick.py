@@ -8,6 +8,7 @@ import unicodedata
 from sqlalchemy import Integer, Select, case, cast, func, literal, select, true, union_all
 from sqlalchemy.sql.selectable import CTE, Subquery
 
+from app.project_category import CATEGORY_LABELS
 from app.db.models import Product, ProductTag, Project
 from app.schemas.search import SearchConditions, SearchRequest
 from app.services.ai.field_catalog import FIXED_FIELDS
@@ -15,7 +16,7 @@ from app.services.catalog import CatalogService
 
 PRIMARY_FIELDS = ("category", "material_name", "material")
 FACETS = {"name": "名称", "code": "编号", "kind": "商品类型", "description": "自由描述",
-          "company": "企业", "industry": "行业", "won": "中标状态", **FIXED_FIELDS}
+          "company": "企业", "industry": "行业", "won": "项目分类", **FIXED_FIELDS}
 
 
 def parse(body: SearchRequest) -> tuple[str, SearchConditions]:
@@ -88,14 +89,14 @@ def ranked_projects(scope: Select[tuple[Project]], query: str, terms: list[str])
     words = _words(terms)
     token = words.c.term
     name = func.lower(Project.project_name)
-    won = case((Project.won, "已中标"), else_="未中标")
+    category = case(*((Project.won == key, label.removesuffix("项目")) for key, label in CATEGORY_LABELS.items()))
     signal = case(
         (name == token, _signal(2, "name")),
         (func.instr(name, token) > 0, _signal(4, "name")),
         (func.instr(func.lower(Project.project_code), token) > 0, _signal(4, "code")),
         (CatalogService.company_matches(token), _signal(5, "company")),
         (func.instr(func.lower(CatalogService.industry_name()), token) > 0, _signal(6, "industry")),
-        (token == won, _signal(6, "won")),
+        ((token == category) | (token == category + "项目"), _signal(6, "won")),
         else_=None,
     )
     counts = _totals(scope.with_only_columns(Project.id, token, signal.label("signal")).order_by(None)

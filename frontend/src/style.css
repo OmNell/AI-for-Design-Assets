@@ -30,6 +30,31 @@
   .review-row { content-visibility: auto; contain-intrinsic-size: auto 62px; }
 }
 
+.search-product-summary { container: search-summary / inline-size; }
+@container search-summary (max-width: 232px) {
+  .search-badges { gap: .25rem; }
+  .search-badges > .ui-badge, .search-badges > button { padding-inline: .25rem; font-size: .6875rem; }
+  .search-badges > button { gap: .125rem; }
+  .search-badges > button strong { font-size: .8125rem; }
+}
+.search-list { container: search-list / inline-size; }
+.search-list-item {
+  display: grid;
+  grid-template-columns: min(25%, 7rem) minmax(0, 1fr);
+  align-items: start;
+  gap: .5rem .875rem;
+}
+.search-list-item > button { grid-row: span 2; }
+.search-list-item > footer { grid-column: 1 / -1; }
+@container search-list (min-width: 40rem) {
+  .search-list-item {
+    grid-template-columns: 7rem minmax(0, 1.2fr) minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .search-list-item > button { grid-row: auto; }
+  .search-list-item > footer { grid-column: auto; flex-direction: column; }
+}
+
 .asset-file-table { container: asset-table / inline-size; }
 @container asset-table (max-width: 520px) {
   [data-file-time] { display: none; }

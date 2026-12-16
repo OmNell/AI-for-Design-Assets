@@ -5,6 +5,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
 
+from app.project_category import ProjectCategory
 from app.schemas.catalog import ProjectRow
 from app.services.ai.field_catalog import FIXED_FIELDS
 
@@ -131,7 +132,7 @@ class SearchRequest(BaseModel):
     query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=250)]
     mode: SearchMode = "semantic"
     intent_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
-    won: bool | None = None
+    won: ProjectCategory | None = None
     industry: str = Field(default="", max_length=120)
     company: str = Field(default="", max_length=120)
     remove: list[str] = Field(default_factory=list, max_length=24)
@@ -188,7 +189,7 @@ class SearchHit(BaseModel):
     project_name: str
     project_code: str
     company_name: str
-    won: bool
+    won: ProjectCategory
     project_url: str | None
     url: str | None
     tags: dict[str, str]

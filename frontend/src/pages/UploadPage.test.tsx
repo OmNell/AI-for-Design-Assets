@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../stores/auth'
+import { categoryLabel, type ProjectCategory } from '../lib/projectCategory'
 import { UploadPage } from './UploadPage'
 
 const project = 'P2026-0001-企业-项目'
@@ -78,7 +79,7 @@ it('文件夹经浏览器授权后立即显示读取状态，预检前保留空�
   expect(host.textContent).not.toContain('正在预检文件夹')
 })
 
-async function selectUploadDirectory(won = true, name = project) {
+async function selectUploadDirectory(won: ProjectCategory = true, name = project) {
   vi.stubGlobal('showDirectoryPicker', vi.fn(async () => ({
     kind: 'directory',
     name,
@@ -93,12 +94,12 @@ async function selectUploadDirectory(won = true, name = project) {
   })))
 
   await draw()
-  if (!won) await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="radio"]')[1].click())
+  if (won !== true) await act(async () => host.querySelector<HTMLInputElement>(`input[name="won"][value="${won}"]`)!.click())
   await act(async () => button('选择文件夹')!.click())
   await act(async () => host.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach(input => input.click()))
 }
 
-async function openUploadConfirmation(won = true) {
+async function openUploadConfirmation(won: ProjectCategory = true) {
   await selectUploadDirectory(won)
   await act(async () => button('开始上传')!.click())
 }
@@ -177,17 +178,49 @@ it('普通选择窗口关闭且未返回文件时清除等待状态', async () =
 it.each([
   { won: true, path: '01已中标项目/02酒业/07企业' },
   { won: false, path: '02未中标项目/02酒业/07企业' },
+  { won: 'paused' as const, path: '03暂停项目/02酒业/07企业' },
+  { won: 'self_developed' as const, path: '04自研项目/02酒业/07企业' },
   { won: true, path: null },
-])('确认上传显示与中标状态对应的归档建议（$path）', async ({ won, path }) => {
+])('确认上传显示与项目分类对应的归档建议（$path）', async ({ won, path }) => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({
     ...precheck,
     won_path: path ? '01已中标项目/02酒业/07企业' : null,
+    paused_path: path ? '03暂停项目/02酒业/07企业' : null,
+    self_developed_path: path ? '04自研项目/02酒业/07企业' : null,
     lost_path: path ? '02未中标项目/02酒业/07企业' : null,
   })))
   await openUploadConfirmation(won)
   expect(document.querySelector('dialog[open]')?.textContent).toContain(
-    (won ? '已中标' : '未中标') + ' · ' + (path ?? '位置待定'),
+    categoryLabel(won) + ' · ' + (path ?? '位置待定'),
   )
+})
+
+it('显示跨项目等待原因，取消排队后保留进度且不传分片', async () => {
+  const waiting = { id: 2, batch_no: 'B02', project_code: 'P2026-0001', folder_name: project,
+    status: '上传中', queued: true, queue_ahead: 2, queue_reason: '向量化', upload_token: 'token', chunk_bytes: 8,
+    parallel_files: 1, files: [{ id: 3, rel_path: '单品/主图.jpg', size: 6, bytes_received: 0, upload_status: 'pending' }] }
+  const fetcher = vi.fn(async (path: string) => {
+    if (path === '/api/batches/precheck') return Response.json(precheck)
+    if (path === '/api/batches') return Response.json(waiting)
+    if (path === '/api/batches/2/pause') return Response.json({ ...waiting, status: '上传中断', queued: false, upload_token: null })
+    throw new Error('不应发送分片')
+  })
+  vi.stubGlobal('fetch', fetcher)
+  await openUploadConfirmation()
+  vi.useFakeTimers()
+  try {
+    await act(async () => document.querySelector<HTMLButtonElement>('dialog[open] button')!.click())
+    expect(host.textContent).toContain('前方还有 2 个任务')
+    expect(host.textContent).toContain('服务器正在处理向量化')
+    expect(host.textContent).not.toContain('预计剩余')
+    await act(async () => button('取消排队')!.click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(host.textContent).toContain('上传中断')
+    expect(button('重新拖入继续')).toBeDefined()
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/batches/precheck', '/api/batches', '/api/batches/2/pause'])
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 it('新项目按上一次完成的实际传输速度预估耗时', async () => {

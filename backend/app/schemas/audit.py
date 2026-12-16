@@ -6,6 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
+from app.project_category import ProjectCategory
 from app.schemas.review import PinView, ReviewResponse, RoundView
 
 CHECKLIST = ("path", "naming", "one_product", "relations", "tags", "content")
@@ -57,7 +58,7 @@ class TreeIndustry(BaseModel):
 
 
 class TreeRoot(BaseModel):
-    won: bool
+    won: ProjectCategory
     folder: str
     industries: list[TreeIndustry]
 
@@ -175,7 +176,7 @@ class AuditResponse(BaseModel):
 
 class PathRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    won: StrictBool
+    won: StrictBool | Literal["paused", "self_developed"]
     company_id: int = Field(gt=0)
 
 

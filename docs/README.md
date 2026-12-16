@@ -1,8 +1,8 @@
 # 设计资产工作台文档导航
 
-**2026-12-14 · v1.1.28**　[原业务基线 5bfcb2d](https://github.com/OmNell/AI-for-Design-Assets/tree/5bfcb2dfabc86b3dafb317cfe805d823150fbaac) · [项目首页](../README.md) · [发布记录](CHANGELOG.md) · [进度](PROGRESS.md)
+**2026-12-16 · v1.1.29**　[下载 v1.1.29](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.29) · [项目首页](../README.md) · [发布记录](CHANGELOG.md) · [进度](PROGRESS.md)
 
-本目录按实际使用顺序组织。v1.1.28 是应用版本，v1.1.27 是独立教学资料版本，AI Search V2.1 是检索功能名称，`2.1-initial-1` 是评分规则版本，`0032_search_fields` 是数据库迁移头。索引代次按各个环境独立分配。
+本目录按实际使用顺序组织。v1.1.29 是应用版本，v1.1.27 是独立教学资料版本，AI Search V2.1 是检索功能名称，`2.1-initial-1` 是评分规则版本，`0033_project_categories` 是数据库迁移头。索引代次按各个环境独立分配。
 
 登录前后均可点「帮助」阅读手册或播放实操课堂。首次启用需[独立安装帮助资料](../deploy/README.md#帮助资料一次安装)，应用升级复用原资料。
 

@@ -1,7 +1,8 @@
+import { type ProjectCategory } from '../lib/projectCategory'
 import { request, requestResponse } from './client'
 import type { ProjectRow } from './catalog'
 
-export interface SearchFilters { won: boolean | null; industry: string; company: string }
+export interface SearchFilters { won: ProjectCategory | null; industry: string; company: string }
 export type SearchMode = 'quick' | 'semantic'
 export const searchModeLabels: Record<SearchMode, string> = { quick: '快速匹配', semantic: 'AI 自然语言搜索' }
 export function createSearchIntent(): string {
@@ -31,7 +32,7 @@ export interface SearchEvidence {
 export type SearchMatchType = 'direct' | 'containing_set' | 'related'
 export interface SearchHit {
   id: number; file_id: number; project_id: number; product_code: string; name: string; kind: 'item' | 'set'
-  project_name: string; project_code: string; company_name: string; won: boolean; project_url: string | null; url: string | null; tags: Record<string, string>
+  project_name: string; project_code: string; company_name: string; won: ProjectCategory; project_url: string | null; url: string | null; tags: Record<string, string>
   match_type?: SearchMatchType
   score?: number | null; details?: SearchEvidence[]; caps?: string[]; sources?: string[]
   related: string[]; matches: string[]; keyword_score: number; similarity: number | null; reason: string; partial?: boolean

@@ -6,6 +6,7 @@ from hashlib import sha256
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.project_category import CATEGORY_FOLDERS, ProjectCategory
 from app.db.models import Batch, CompanyIndustryMap, Industry, User, UserSession
 from app.errors import AppError
 from app.schemas.audit import CompanyItem, CompanyMap, CompanyMapUpdate, IndustryItem, TreeCompany, TreeIndustry, TreeRoot
@@ -14,7 +15,7 @@ from app.services.nas import NasPermissionDenied, safe_join
 from app.services.oplog import OplogService
 from app.services.project_folder import parse_folder
 
-WON_FOLDERS = {True: "01已中标项目", False: "02未中标项目"}
+WON_FOLDERS = CATEGORY_FOLDERS
 # 位置仍可能变化的状态：对照表更新后重新计算这些批次的推荐位置。
 OPEN_STATUSES = ("上传中", "上传中断", "已暂存", "AI 处理失败", "AI 处理中", "待核对", "已驳回", "待初审", "待终审")
 
@@ -23,7 +24,7 @@ def folder(seq: int, name: str) -> str:
     return f"{seq:02d}{name}"
 
 
-def company_path(won: bool, row: CompanyIndustryMap) -> str:
+def company_path(won: ProjectCategory, row: CompanyIndustryMap) -> str:
     if any("/" in name or "\\" in name for name in (row.industry_name, row.company_name)):
         raise NasPermissionDenied("企业对照表中目录名包含路径分隔符")
     return safe_join(WON_FOLDERS[won], folder(row.industry_seq, row.industry_name), folder(row.company_seq, row.company_name))
@@ -74,7 +75,7 @@ def reviewed_path(session: Session, batch: Batch) -> str | None:
     return None
 
 
-def recommended_path(row: CompanyIndustryMap | None, won: bool) -> str | None:
+def recommended_path(row: CompanyIndustryMap | None, won: ProjectCategory) -> str | None:
     if row is None:
         return None
     try:
@@ -253,4 +254,4 @@ class CompanyMapService:
                 companies=[TreeCompany(id=company.id, name=company.name, folder=folder(company.seq, company.name),
                                        aliases=company.aliases)
                            for company in data.companies if company.industry_name == industry.name]) for industry in data.industries]
-            return [TreeRoot(won=won, folder=WON_FOLDERS[won], industries=industries) for won in (True, False)]
+            return [TreeRoot(won=won, folder=WON_FOLDERS[won], industries=industries) for won in CATEGORY_FOLDERS]

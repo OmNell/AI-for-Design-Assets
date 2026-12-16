@@ -3,6 +3,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
+from app.project_category import ProjectCategory
 from app.tag_values import concrete_value
 
 LightKind = Literal["rename", "retag", "void", "restore", "move", "purge", "archive_repair"]
@@ -60,7 +61,7 @@ class VoidParams(TargetParams):
 
 class MoveParams(OperationModel):
     company_id: int = Field(gt=0)
-    won: bool
+    won: ProjectCategory
     reason: str = Field(min_length=1, max_length=500)
 
 

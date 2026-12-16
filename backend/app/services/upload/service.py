@@ -4,20 +4,23 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 import json
+import logging
 import secrets
 import threading
 import time
 from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from weakref import WeakValueDictionary
 
 from sqlalchemy import ColumnElement, func, or_, select, true
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
+from app.project_category import CATEGORY_FOLDERS
 from app.db.models import Batch, BatchFile, BatchProduct, HCodeSequence, PreflightAck, Project, User, UserSession, utcnow
 from app.errors import AppError
 from app.schemas.auth import Role
+from app.schemas.upload import UploadTurn
 from app.schemas.upload import AiProgress, Issue, BatchProductResponse, BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionProduct, PreDescriptionView, PrefixProof, ResumeRequest, RetryAiInput, UploadFileResponse
 from app.services.usage import record_upload
 from app.services.admin.company_map import active_company, batch_affiliation, match_company, recommended_path
@@ -55,6 +58,7 @@ class ContinuingUpload(LoginContext):
 class UploadService:
     def __init__(self, auth: AuthService, thumbs: ThumbService | None = None, ai: AiService | None = None) -> None:
         self.auth = auth
+        self.compute = auth.compute
         self.thumbs = thumbs
         self.ai = ai
         self.database = auth.database
@@ -71,7 +75,7 @@ class UploadService:
         with self.database.session() as session:
             for batch in session.scalars(select(Batch).where(Batch.status == UPLOADING)):
                 batch.status = INTERRUPTED
-                batch.payload = {**batch.payload, "queued": False}
+                batch.payload = {**batch.payload, "queued": False, "resume_pending": False, "upload_token_hash": None}
                 self._log(session, batch, "上传中断", "system", "服务重启")
         self._thread = threading.Thread(target=self._sweep, daemon=True, name="upload-idle-sweeper")
         self._thread.start()
@@ -156,11 +160,11 @@ class UploadService:
                 else:
                     company = match_company(session, parts.company)
                 company_id = company.id if company else None
-                won_path, lost_path = recommended_path(company, True), recommended_path(company, False)
+                paths = {key: recommended_path(company, key) for key in CATEGORY_FOLDERS}
                 exists = project_id is not None
                 busy = self._active_ingest(session, parts.code, resume_id)
             else:
-                won_path = lost_path = project.current_path
+                paths = dict.fromkeys(CATEGORY_FOLDERS, project.current_path)
                 exists, busy = False, False
                 project_id, company_id = project.id, project.company_id
             if requested_company and (project is not None or previous is not None) and body.company_id != company_id:
@@ -190,7 +194,8 @@ class UploadService:
             parts = ProjectFolder(project.project_code, parts.company, project.project_name)
         if busy and not exists:
             issues.append(Issue(rule_code="P02", level="block", path=body.folder_name, message="此立项编号已有进行中的首次入库批次"))
-        return PrecheckResponse(won_path=won_path, lost_path=lost_path, project_code=parts.code, company_name=parts.company,
+        return PrecheckResponse(won_path=paths[True], lost_path=paths[False], paused_path=paths["paused"],
+                                self_developed_path=paths["self_developed"], project_code=parts.code, company_name=parts.company,
                                 company_id=company_id, project_name=parts.project,
                                 code_status="exists" if exists else "need_h_code" if parts.code == "H" else "new",
                                 issues=issues, path_prefix_length=prefix, project_id=project_id)
@@ -237,7 +242,14 @@ class UploadService:
         with self.database.session() as session:
             batch = self._batch(session, batch_id, login.user)
             self._check_login(session, login, batch)
+            self._require_turn(batch)
             return self._chunk_size(batch)
+
+    def _turn(self, batch: Batch) -> UploadTurn:
+        queued = bool(batch.payload.get("queued"))
+        ahead, reason = self.compute.ahead(batch.id) if queued else (0, None)
+        return UploadTurn(id=batch.id, status=batch.status, queued=queued, queue_ahead=ahead,
+                          queue_reason=reason, resume_pending=queued and bool(batch.payload.get("resume_pending")))
 
     def _snapshot(self, session: Session, batch: Batch, token: str | None = None,
                   differences: dict[str, list[str]] | None = None) -> BatchResponse:
@@ -249,10 +261,10 @@ class UploadService:
                   and has_visual_evidence(product, file_by_id[product.batch_file_id])}
         paused = (paused_ai_feature(session, batch.id, self.auth.features.unavailable(session))
                   if batch.status == AI else None)
-        return BatchResponse(id=batch.id, ai_run=batch.payload.get("ai_run"), batch_no=batch.batch_no, project_code=batch.project_code,
+        return BatchResponse(**self._turn(batch).model_dump(), ai_run=batch.payload.get("ai_run"), batch_no=batch.batch_no, project_code=batch.project_code,
             pause_reason=f"{FEATURES[paused].label}已暂停，批次进度已保留" if paused else None,
             folder_name=str(batch.payload["folder_name"]), original_folder_name=str(batch.payload["original_folder_name"]),
-            status=batch.status, queued=bool(batch.payload.get("queued")), won=batch.won, updated_at=batch.updated_at,
+            won=batch.won, updated_at=batch.updated_at,
             terminated_at=batch.terminated_at, termination_reason=batch.termination_reason,
             files=[UploadFileResponse.model_validate(file) for file in files], kind=batch.kind, project_id=batch.project_id,
             company_id=batch.payload.get("upload_company_id"),
@@ -400,22 +412,28 @@ class UploadService:
     def _file_path(self, batch: Batch, file: BatchFile) -> str:
         return self.paths.join(Region.TEMP, batch.batch_no, str(batch.payload["folder_name"]), file.rel_path)
 
-    def _busy(self, session: Session, batch: Batch) -> bool:
-        return any(other.id != batch.id and (not other.payload.get("queued") or other.id < batch.id) for other in
-                   session.scalars(select(Batch).where(Batch.uploader_id == batch.uploader_id, Batch.status == UPLOADING)))
+    def _require_turn(self, batch: Batch) -> None:
+        if batch.status != UPLOADING or batch.payload.get("queued") or not self.compute.owns(batch.id):
+            raise AppError("batch_not_uploading", "批次当前不在上传中，请等待排队完成或继续上传", 409)
+
+    def _request_turn(self, session: Session, batch: Batch, host: str, *, resume: bool = False) -> bool:
+        self._activity[batch.id] = time.monotonic()
+        if self.compute.request(batch.id, "项目上传与指纹校验"):
+            return True
+        if not batch.payload.get("queued") or resume and not batch.payload.get("resume_pending"):
+            batch.status = UPLOADING
+            batch.payload = {**batch.payload, "queued": True, "resume_pending": resume}
+            self._log(session, batch, "排队等待上传", "uploader", host)
+        return False
 
     def _activate(self, session: Session, batch: Batch, host: str) -> None:
+        if not self._request_turn(session, batch, host):
+            return
         if batch.id not in self._pinned:
             if batch.upload_session_id is None:
                 raise NasSessionExpired("请重新登录后继续上传")
             self.auth.pool.pin(batch.upload_session_id)
             self._pinned[batch.id] = batch.upload_session_id
-        self._activity[batch.id] = time.monotonic()
-        if self._busy(session, batch):
-            if not batch.payload.get("queued"):
-                batch.payload = {**batch.payload, "queued": True}
-                self._log(session, batch, "排队等待上传", "uploader", host)
-            return
         fs = self._fs(batch)
         root = self._root(batch)
         if not fs.exists(root):
@@ -425,16 +443,24 @@ class UploadService:
             if not fs.exists(target):
                 fs.mkdir(target, recursive=True)
         batch.status = UPLOADING
-        batch.payload = {**batch.payload, "queued": False}
+        batch.payload = {**batch.payload, "queued": False, "resume_pending": False}
         self._activity[batch.id] = time.monotonic()
         self._log(session, batch, "开始上传", "uploader", host)
         self._finish_if_ready(session, batch, host)
 
-    def _release(self, batch: Batch) -> None:
-        self._activity.pop(batch.id, None)
-        pinned = self._pinned.pop(batch.id, None)
+    def _release(self, batch_id: int) -> None:
+        self._activity.pop(batch_id, None)
+        if batch_id not in self._writing:
+            self.compute.release(batch_id)
+        pinned = self._pinned.pop(batch_id, None)
         if pinned is not None:
             self.auth.pool.unpin(pinned)
+
+    def _end_io(self, batch_id: int) -> None:
+        # 会话在 NAS 写入/续传核验中途注销时，等正在进行的 I/O 退出后才可放行下一个项目。
+        self._writing.discard(batch_id)
+        if batch_id not in self._activity:
+            self.compute.release(batch_id)
 
     def _finish_if_ready(self, session: Session, batch: Batch, host: str) -> None:
         session.flush()
@@ -444,7 +470,7 @@ class UploadService:
             descriptions.products_for_batch(session, batch, initialize=True)
             batch.payload = {**batch.payload, "upload_token_hash": None, "queued": False}
             self._log(session, batch, "上传已暂存", "uploader", host)
-            self._release(batch)
+            self._release(batch.id)
 
     @staticmethod
     def _active_ingest(session: Session, code: str, exclude: int | None = None) -> bool:
@@ -533,7 +559,7 @@ class UploadService:
                     payload={**intent, "folder_name": folder, "original_folder_name": body.folder_name, "queued": False,
                              "directories": [item.rel_path for item in body.files if item.is_dir], "upload_token_hash": token_hash(token),
                              "historical_year": body.historical_year if result.project_code == "H" else None},
-                    recommended_path=result.won_path if (project is not None or body.won) else result.lost_path)
+                    recommended_path=result.category_path(project.won if project is not None else body.won))
                 if result.company_id is not None or "company_id" in body.model_fields_set:
                     batch.payload["upload_company_id"] = result.company_id
                 session.add(batch); session.flush()
@@ -553,19 +579,20 @@ class UploadService:
                     self._activate(session, batch, host)
                     response = self._snapshot(session, batch, token if batch.status != STAGED else None)
                 except Exception:
-                    self._release(batch)
+                    self._release(batch.id)
                     raise
             return response
 
-    def state(self, batch_id: int, login: LoginContext, host: str) -> BatchResponse:
+    def state(self, batch_id: int, login: LoginContext, host: str, *, compact: bool = False) -> BatchResponse | UploadTurn:
         with self._transfer(login, host) as session:
             batch = self._batch(session, batch_id, login.user)
             self._check_login(session, login, batch)
-            if batch.payload.get("queued"):
+            if batch.payload.get("queued") and not batch.payload.get("resume_pending"):
                 self._activate(session, batch, host)
-            if batch.status == UPLOADING:
+            elif batch.status == UPLOADING and batch.payload.get("queued") and not self.compute.owns(batch.id):
+                # 到号后必须继续提交续传证明，只轮询不能一直占用席位。
                 self._activity[batch.id] = time.monotonic()
-            return self._snapshot(session, batch)
+            return self._turn(batch) if compact else self._snapshot(session, batch)
 
     @staticmethod
     def _list_scope(session: Session, actor: User, role: Role | None = None) -> ColumnElement[bool]:
@@ -603,8 +630,7 @@ class UploadService:
     def _receiving(self, session: Session, batch_id: int, login: LoginContext, file_id: int) -> tuple[Batch, BatchFile, NasFs]:
         batch = self._batch(session, batch_id, login.user)
         self._check_login(session, login, batch)
-        if batch.status != UPLOADING or batch.payload.get("queued"):
-            raise AppError("batch_not_uploading", "批次当前不在上传中", 409)
+        self._require_turn(batch)
         file = session.get(BatchFile, file_id)
         if file is None or file.batch_id != batch_id:
             raise AppError("file_not_found", "文件不存在于该批次", 404)
@@ -686,13 +712,12 @@ class UploadService:
             if offset != received:
                 raise AppError("upload_offset_conflict", "分片偏移不一致", 409, {"bytes_received": received})
 
-            # 写入期间让其他批次使用各自的 NAS 会话。暂停、终止、恢复及文件完成仍由批次锁串行。
+            # 耗时写入不持有账号锁。暂停、终止、恢复及文件完成仍由批次锁串行。
             # 追加前再次校验会话，避免在准备阶段后已退出却继续写入。
             with self._transfer(login, host) as session:
                 batch = self._batch(session, batch_id, login.user)
                 self._check_login(session, login, batch)
-                if batch.status != UPLOADING:
-                    raise AppError("batch_not_uploading", "批次当前不在上传中", 409)
+                self._require_turn(batch)
                 self.auth.pool.pin(login.session_id)
                 self._writing.add(batch_id)
             try:
@@ -723,7 +748,7 @@ class UploadService:
                     return {"bytes_received": file.bytes_received}
             finally:
                 with self.lock:
-                    self._writing.discard(batch_id)
+                    self._end_io(batch_id)
                     self.auth.pool.unpin(login.session_id)
 
     def complete(self, batch_id: int, file_id: int, login: LoginContext, host: str) -> BatchResponse:
@@ -773,9 +798,9 @@ class UploadService:
             self._check_login(session, login, batch)
             if batch.status == UPLOADING:
                 batch.status = INTERRUPTED
-                batch.payload = {**batch.payload, "queued": False}
+                batch.payload = {**batch.payload, "queued": False, "resume_pending": False, "upload_token_hash": None}
                 self._log(session, batch, "暂停上传", "uploader", host)
-                self._release(batch)
+                self._release(batch.id)
             return self._snapshot(session, batch)
 
     def terminate(self, batch_id: int, login: LoginContext, reason: str, host: str, *,
@@ -799,7 +824,7 @@ class UploadService:
                                        before, {"status": TERMINATED, "reason": reason}, "成功", host)
             if self.thumbs is not None:
                 self.thumbs.invalidate(batch.id)
-            self._release(batch)
+            self._release(batch.id)
             for key in tuple(self._hashes):
                 if key[0] == batch.id:
                     self._hashes.pop(key)
@@ -822,7 +847,10 @@ class UploadService:
         if not fs.exists(path) or fs.stat(path).size != file.size:
             raise AppError("fingerprint_unverified", "临时文件已变化，无法核实完整指纹", 409)
         old_digest = file.fingerprint
-        self._record_fingerprint(batch, file, fingerprint(fs, path, file.size))
+        # 续传期间复用本批次席位。旧批次在核对时补算已持有账号锁，不能在锁内阻塞。
+        scope = nullcontext() if self.compute.owns(batch.id) else self.compute.foreground("补算文件指纹", timeout=0)
+        with scope:
+            self._record_fingerprint(batch, file, fingerprint(fs, path, file.size))
         if self.thumbs is not None and old_digest != file.fingerprint:
             file.thumb_status, file.thumb_error, file.thumb_fingerprint = None, None, None
             self.thumbs.enqueue(session, batch, file, actor_id=actor_id, session_id=session_id)
@@ -903,7 +931,7 @@ class UploadService:
                 digest.update(block)
         return digest
 
-    def _resume_differences(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str) -> dict[str, list[str]]:
+    def _resume_differences(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str) -> dict[str, list[str]] | BatchResponse:
         reads: list[tuple[BatchFile, str, PrefixProof]] = []
         changed: list[str] = []
         with self._transfer(login, host) as session:
@@ -912,6 +940,14 @@ class UploadService:
             preflight = self._validate(body, body.acks, batch.id, project)
             acks = {issue.rule_code for issue in preflight.issues if issue.level == "warn"}
             self.log_precheck(session, preflight, login.user, host, batch_id=batch.id, acks=acks)
+            # 续传按本次请求的时间重新入队。未轮到时不读取 NAS，不接受分片；
+            # 前端保留清单及前缀证明，轮到后再次提交，状态轮询本身无权跳过核验。
+            batch.upload_session_id = login.session_id
+            if not self._request_turn(session, batch, host, resume=True):
+                return self._snapshot(session, batch)
+            self._writing.add(batch_id)
+            batch.status = UPLOADING
+            batch.payload = {**batch.payload, "queued": True, "resume_pending": True}
             old = {file.rel_path: file for file in session.scalars(select(BatchFile).where(BatchFile.batch_id == batch.id))}
             new = {file.rel_path: file for file in body.files if not file.is_dir and not ignored(file)}
             for path in old.keys() & new.keys():
@@ -934,7 +970,7 @@ class UploadService:
             if not reads:
                 return differences
             fs = self.auth.pool.pin(login.session_id)
-        # 大文件读取只占用本批次的锁；其他账号可以继续登录、保存和上传。
+        # 大文件读取只占用计算席位和本批次的锁；其他账号可以继续登录、保存和排队。
         try:
             for file, path, proof in reads:
                 digest = self._read_prefix(fs, path, proof.length)
@@ -953,8 +989,23 @@ class UploadService:
 
     def resume(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str) -> BatchResponse:
         with self._batch_transfer(batch_id):
-            differences = self._resume_differences(batch_id, body, login, host)
-            return self._apply_resume(batch_id, body, login, host, differences)
+            try:
+                result = self._resume_differences(batch_id, body, login, host)
+                if isinstance(result, BatchResponse):
+                    return result
+                return self._apply_resume(batch_id, body, login, host, result)
+            except Exception:
+                with self.lock, self.database.session() as session:
+                    if batch_id in self._writing:
+                        batch = session.get(Batch, batch_id)
+                        if batch is not None and batch.status == UPLOADING:
+                            self._interrupt(session, batch, host)
+                        else:
+                            self._release(batch_id)
+                raise
+            finally:
+                with self.lock:
+                    self._end_io(batch_id)
 
     def _apply_resume(self, batch_id: int, body: ResumeRequest, login: LoginContext, host: str,
                       differences: dict[str, list[str]]) -> BatchResponse:
@@ -965,6 +1016,7 @@ class UploadService:
             fs = self.auth.pool.get(login.session_id)
             confirmation_changed = body.confirmed_differences is not None and body.confirmed_differences != differences
             if any(differences.values()) and (not body.accept_changes or confirmation_changed):
+                self._interrupt(session, batch, "等待确认续传清单差异")
                 return self._snapshot(session, batch, differences=differences)
             if any(differences.values()):
                 for path in differences["missing"] + differences["changed"]:
@@ -998,8 +1050,6 @@ class UploadService:
                         if fs.exists(target):
                             fs.delete(target, recursive=True)
                 batch.payload = {**batch.payload, "directories": directories}
-            self._release(batch)
-            batch.upload_session_id = login.session_id
             session.flush()
             for file in old.values():
                 if file.upload_status != "done":
@@ -1030,13 +1080,16 @@ class UploadService:
 
     def _interrupt(self, session: Session, batch: Batch, host: str) -> None:
         batch.status = INTERRUPTED
-        batch.payload = {**batch.payload, "queued": False, "upload_token_hash": None}
+        batch.payload = {**batch.payload, "queued": False, "upload_token_hash": None, "resume_pending": False}
         self._log(session, batch, "上传中断", "system", host)
-        self._release(batch)
+        self._release(batch.id)
 
     def _sweep(self) -> None:
         while not self._stop.wait(5):
-            self.expire_idle()
+            try:
+                self.expire_idle()
+            except Exception:
+                logging.getLogger("nas_workbench").warning("上传超时检查未完成，将在下一轮重试")
 
     def expire_idle(self) -> None:
         with self.lock, self.database.session() as session:
@@ -1045,6 +1098,7 @@ class UploadService:
                     continue
                 batch = session.get(Batch, batch_id)
                 if batch is None or batch.status != UPLOADING:
+                    self._release(batch_id)
                     continue
                 login = session.get(UserSession, batch.upload_session_id) if batch.upload_session_id is not None else None
                 if login is None or login.revoked_at is not None or time.monotonic() - last > 60:
@@ -1056,9 +1110,5 @@ class UploadService:
         with self.lock:
             with self.database.session() as session:
                 for batch in session.scalars(select(Batch).where(Batch.status == UPLOADING)):
-                    if batch.id in self._pinned:
-                        batch.status = INTERRUPTED
-                        batch.payload = {**batch.payload, "queued": False}
-                        self._log(session, batch, "上传中断", "system", "服务停止")
-                        self._release(batch)
+                    self._interrupt(session, batch, "服务停止")
             self._hashes.clear()

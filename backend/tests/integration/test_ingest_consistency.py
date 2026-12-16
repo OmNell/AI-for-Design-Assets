@@ -25,7 +25,7 @@ from test_two_stage_review import ALL, CATALOG, Flow
 
 
 def test_preflight_blocks_marker_and_required_file_before_upload(client):
-    blocked = ["_工作台入库校验", "_工作台入库校验.TMP", "_工作台版本标记", "04授权文件", "01定稿文件"]
+    blocked = ["_工作台入库校验", "_工作台入库校验.TMP", "_工作台版本标记", "04授权文件", "01定稿文件", "中间过程文件"]
     paths = [*blocked, "单品/杯.jpg", "02设计方案/04授权文件"]
     body = {"folder_name": "P001_企业_项目", "files": [{"rel_path": path, "size": 1} for path in paths]}
     result = client.post("/api/batches/precheck", json=body)

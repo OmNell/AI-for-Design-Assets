@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { parseProjectFolder, preflight, rules, type Context, type ManifestEntry } from './preflight'
 const file = (rel_path: string): ManifestEntry => ({ rel_path, size: 1, mtime: 1, is_dir: false })
 const dir = (rel_path: string): ManifestEntry => ({ rel_path, size: 0, mtime: 0, is_dir: true })
-const valid: Context = { folder: 'P001-企业-项目', entries: [file('单品/主图.jpg'), ...['01大货打样稿定稿', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页'].map(dir)] }
+const valid: Context = { folder: 'P001-企业-项目', entries: [file('单品/主图.jpg'), ...['01大货打样稿定稿', '02设计方案', '03拍摄照片及视频', '04授权文件', '05 详情页', '中间过程文件'].map(dir)] }
 const cases: Record<string, [Partial<Context>, Partial<Context>]> = {
   P01: [{ folder: '两段_项目' }, {}], P02: [{ exists: true }, { exists: false }],
   P03: [{ entries: [file('资料/a:b.txt')] }, {}], P04: [{ entries: [file('资料/' + 'a'.repeat(200))] }, {}],
@@ -62,8 +62,19 @@ it('01 资料夹接受新旧目录名，缺少时提示现名，同名散文件�
   }
 })
 
+it('中间过程文件可为空或分层，缺失只提醒，内部图片不计作主图', () => {
+  const old = valid.entries.filter(entry => entry.rel_path !== '中间过程文件')
+  const draft = file('中间过程文件/单品/草稿.jpg')
+  expect(preflight({ ...valid, entries: old })).toEqual([
+    expect.objectContaining({ rule_code: 'P08', level: 'warn', path: '中间过程文件' }),
+  ])
+  expect(preflight({ ...valid, entries: [...old, draft] })).toEqual([])
+  expect(preflight({ ...valid, entries: [draft] }).filter(issue => issue.level === 'block'))
+    .toEqual([expect.objectContaining({ rule_code: 'P07' })])
+})
+
 it('阻止系统标记与根目录资料夹同名文件，允许正常目录和资料夹内同名文件', () => {
-  const paths = ['_工作台入库校验', '_工作台入库校验.TMP', '_工作台版本标记', '04授权文件', '01定稿文件']
+  const paths = ['_工作台入库校验', '_工作台入库校验.TMP', '_工作台版本标记', '04授权文件', '01定稿文件', '中间过程文件']
   const entries = [...paths.map(file), dir('02设计方案'), file('02设计方案/04授权文件')]
   const blocked = preflight({ ...valid, entries }).filter(issue => issue.rule_code === 'P05')
   expect(blocked.map(issue => issue.path)).toEqual(paths)

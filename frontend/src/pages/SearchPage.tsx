@@ -1,3 +1,4 @@
+import { categories, categoryLabel, categoryValue } from '../lib/projectCategory'
 import { Fragment, useEffect, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
@@ -5,16 +6,16 @@ import { createSearchIntent, searchClick, searchModeLabels, type SearchEdit, typ
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { NoMatchingProducts, SearchConditions } from '../components/search/SearchConditions'
 import { SearchFocusFields } from '../components/search/SearchFocusFields'
-import { SearchScore, SearchUnderstanding } from '../components/search/SearchScore'
+import { SearchProductCard } from '../components/search/SearchProductCard'
+import { SearchUnderstanding } from '../components/search/SearchScore'
 import { TierActions, TierSummary } from '../components/search/SearchTiers'
 import { useSearchResults } from '../components/search/useSearchResults'
 import { MatchBadge, MatchFilters } from '../components/search/MatchTypes'
 import { getCatalogTree } from '../api/audit'
-import { thumbUrl } from '../api/catalog'
 import { ProductDetails } from '../components/catalog/AssetDetails'
-import { RemixEntry, RemixProjectLink } from '../components/remix/RemixEntry'
+import { RemixProjectLink } from '../components/remix/RemixEntry'
 import { permanentLinkPath, projectOpenPath } from '../lib/permanentLinks'
-import { Badge, Button, ContextPane, EmptyState, ErrorState, FileThumbnail, Icon, Input, Panel, Select, Textarea, ViewSwitch } from '../components/ui'
+import { Badge, Button, ContextPane, EmptyState, ErrorState, Icon, Input, Panel, Select, Textarea, ViewSwitch } from '../components/ui'
 
 const initialFilters: SearchFilters = { won: null, industry: '', company: '' }
 
@@ -46,7 +47,6 @@ export function SearchPage() {
   const quick = available('search.quick')
   const semantic = available('search.semantic')
   const browse = available('catalog.browse')
-  const preview = available('catalog.preview')
   const links = available('catalog.permanent_links')
   const catalog = useQuery({ queryKey: ['catalog-tree'], queryFn: getCatalogTree, enabled: modes.length > 0 })
   const industries = catalog.data?.[0]?.industries ?? []
@@ -143,14 +143,12 @@ export function SearchPage() {
             {searchModeLabels[value]}
           </button>)}
         </div>
-        {mode === 'semantic' && <p className="text-sm text-slate-600">描述想找的商品、场景和偏好，按匹配度从高到低查看结果。</p>}
+        <p className="text-sm text-slate-600">{mode === 'semantic'
+          ? '描述想找的商品、场景和偏好，按匹配度从高到低查看结果。'
+          : '按名称、编号或标签查找。用空格分隔多个关键词，部分命中会单独列出。'}</p>
       </div>
       <form className={'mt-3 space-y-3 ' + (mode === 'quick' ? 'max-w-4xl' : 'max-w-6xl')}
         onSubmit={event => { event.preventDefault(); submit() }}>
-        {mode === 'quick' && <>
-          <h2 className="text-lg font-semibold">{searchModeLabels[mode]}</h2>
-          <p className="text-sm text-slate-600">按名称、编号或标签查找。用空格分隔多个关键词，部分命中会单独列出。</p>
-        </>}
         <div className="flex flex-wrap items-end gap-3 sm:flex-nowrap">
           {mode === 'quick'
             ? <Input type="search" aria-label="搜索词" maxLength={250} required
@@ -176,10 +174,10 @@ export function SearchPage() {
     <div className="browse-layout" data-context={Boolean(selected)}>
       <Panel className="min-w-0 space-y-4 !p-4">
         <h2 className="font-semibold">筛选条件</h2>
-        <label className="block space-y-1"><span className="text-xs text-slate-500">中标状态</span>
-          <Select aria-label="中标状态" value={filters.won === null ? '' : String(filters.won)}
-            onChange={event => setFilters({ ...filters, won: event.target.value === '' ? null : event.target.value === 'true' })}>
-            <option value="">全部中标状态</option><option value="true">已中标</option><option value="false">未中标</option>
+        <label className="block space-y-1"><span className="text-xs text-slate-500">项目分类</span>
+          <Select aria-label="项目分类" value={filters.won === null ? '' : String(filters.won)}
+            onChange={event => setFilters({ ...filters, won: categoryValue(event.target.value) })}>
+            <option value="">全部项目分类</option>{categories.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
           </Select></label>
         <label className="block space-y-1"><span className="text-xs text-slate-500">行业</span>
           <Select aria-label="行业" value={filters.industry} onChange={event => setFilters({ ...filters, industry: event.target.value, company: '' })}>
@@ -239,7 +237,7 @@ export function SearchPage() {
                 const path = links ? permanentLinkPath(row.link_url) : undefined
                 return <li key={row.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
                 <div className="min-w-0">{browse ? <Link to={projectOpenPath(row, links)} onClick={() => track('project', row.id)} className="ui-link break-words">{row.project_code} · {row.project_name}</Link> : <span>{row.project_code} · {row.project_name}</span>}
-                  <p className="mt-1 break-words text-xs text-slate-500">{row.company_name} · {row.industry_name} · {row.won ? '已中标' : '未中标'}</p>
+                  <p className="mt-1 break-words text-xs text-slate-500">{row.company_name} · {row.industry_name} · {categoryLabel(row.won)}</p>
                   {row.reason && <p className="mt-1 text-xs text-slate-600">{row.reason}</p>}</div>
                 <div className="flex flex-wrap items-center gap-2">
                   {row.products > 0 && <RemixProjectLink project={row.id} />}
@@ -248,41 +246,15 @@ export function SearchPage() {
               })}</ul>
             </Panel>}
             {!!products.length &&
-              <section aria-label={index ? '部分匹配商品' : '匹配商品'} className={view === 'grid' ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,13rem),1fr))] gap-3' : 'ui-panel divide-y divide-slate-100'}>
+              <section aria-label={index ? '部分匹配商品' : '匹配商品'} className={view === 'grid'
+                ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,14rem),1fr))] items-start gap-3'
+                : 'search-list ui-panel divide-y divide-slate-100'}>
                 {products.map(row => {
                   if (grouped && matchFilter !== 'all' && matchFilter !== (row.match_type ?? 'direct')) return null
-                  const path = links ? permanentLinkPath(row.url) : undefined
-                  const evidence = <p className="mt-2 break-words text-sm">
-                    {(scored || (status && status !== 'not_applicable')) && <span className="font-medium text-blue-800">入选依据 · </span>}
-                    {row.reason}
-                  </p>
-                  return <article key={row.id} className={`min-w-0 p-3 ${view === 'grid' ? 'ui-panel' : 'flex gap-3'} ${selected?.id === row.id ? '!border-blue-300 !bg-blue-50' : ''}`}>
-                  <button type="button" className={`shrink-0 text-left ${view === 'list' ? 'w-16' : 'mb-2 w-full'}`} aria-label={`查看 ${row.name} 的匹配详情`}
-                    onClick={() => { setSelected(row); track('product', row.id) }} onDoubleClick={browse ? () => navigate(`/products/${row.id}`) : undefined}>
-                    <FileThumbnail src={preview ? thumbUrl(row.id) : undefined} name={row.name} />
-                  </button>
-                  <div className="min-w-0">
-                    <button type="button" className="block break-words text-left font-semibold hover:text-blue-700" onClick={() => { setSelected(row); track('product', row.id) }}
-                      onDoubleClick={browse ? () => navigate(`/products/${row.id}`) : undefined}>{row.name}</button>
-                    {(grouped || scored) && <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                      {grouped && <MatchBadge hit={row} />}
-                      {scored && <SearchScore query={input.query} result={result} hit={row} />}
-                    </div>}
-                    {(grouped || scored) && evidence}
-                    <p className="mt-1 text-xs text-slate-500">{row.product_code} · {row.kind === 'set' ? '套装' : '单品'}</p>
-                    {row.file_id > 0 && <div className="mt-2 empty:hidden"><RemixEntry key={row.file_id} product={row.id} file={row.file_id} /></div>}
-                    {browse ? <Link to={projectOpenPath({ id: row.project_id, link_url: row.project_url }, links)} onClick={() => track('project', row.project_id)} className="ui-link mt-2 block break-words text-xs">{row.project_code} · {row.project_name}</Link> : <span className="mt-2 block text-xs">{row.project_code} · {row.project_name}</span>}
-                    <p className="mt-1 text-xs text-slate-500">{row.company_name} · {row.won ? '已中标' : '未中标'}</p>
-                    <ul className="tag-list mt-2 flex flex-wrap gap-1">{Object.entries(row.tags).slice(0, 5).map(([key, value]) => <li key={key}><Badge>{result.field_labels[key]} · {value}</Badge></li>)}</ul>
-                    {!!row.related.length && <p className="mt-2 break-words text-xs text-slate-500">{row.kind === 'set' ? '包含' : '所属套装'} · {row.related.join('、')}</p>}
-                    {!grouped && !scored && evidence}
-                    {!scored && !!row.matches.length && <p className="mt-1 text-xs text-slate-500">命中 · {row.matches.map(key => result.field_labels[key]).join('、')}</p>}
-                    <div className="mt-2 flex flex-wrap items-center gap-2">
-                      {browse && <Link to={`/products/${row.id}`} onClick={() => track('product', row.id)} className="ui-link text-xs">打开商品</Link>}
-                      {path && <Link className="ui-link text-xs" to={path} onClick={() => track('product', row.id)}>商品永久链接</Link>}
-                    </div>
-                  </div>
-                </article>})}
+                  return <SearchProductCard key={`${result.search_id}:${row.id}`} row={row} query={input.query} result={result}
+                    view={view} grouped={grouped} scored={scored} selected={selected?.id === row.id}
+                    onSelect={setSelected} track={track} />
+                })}
               </section>}
           </Fragment>)}
           {scored && <TierActions result={result} page={page} paging={paging} error={pageError} />}
@@ -291,7 +263,7 @@ export function SearchPage() {
       </div>
       {selected && <ContextPane title="匹配详情" onClose={() => setSelected(undefined)}>
         <div className="mb-4 rounded-lg bg-blue-50 p-3 text-blue-900">
-          <h3 className="flex flex-wrap items-center gap-2 font-semibold">匹配理由{grouped && <MatchBadge hit={selected} />}</h3>
+          <h3 className="flex flex-wrap items-center gap-2 font-semibold">匹配理由{(grouped || scored) && <MatchBadge hit={selected} />}</h3>
           <p className="mt-1 break-words text-xs">{selected.reason}</p>
         </div>
         {browse ? <ProductDetails id={selected.id} /> : <UnderConstruction>正式资产详情</UnderConstruction>}

@@ -10,6 +10,7 @@ from threading import BoundedSemaphore
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from app.project_category import ProjectCategory
 from app.db.models import (AccessLog, Batch, BatchFile, BatchProduct, Oplog, Project, ReviewPin, ReviewRound,
                            User, utcnow)
 from app.errors import AppError
@@ -451,7 +452,7 @@ class AuditService:
                           {"stage": stage, "round": batch.round, "product_id": product_id, "confirmed": confirmed}, host)
             return self._response(session, batch, user)
 
-    def change_path(self, batch_id: int, won: bool, company_id: int, actor: User, host: str, version: str) -> AuditResponse:
+    def change_path(self, batch_id: int, won: ProjectCategory, company_id: int, actor: User, host: str, version: str) -> AuditResponse:
         with self.auth.lock, self.auth.database.session() as session:
             session.connection().exec_driver_sql("BEGIN IMMEDIATE")
             user = self._user(session, actor)

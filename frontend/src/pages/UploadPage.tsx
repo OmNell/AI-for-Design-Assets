@@ -1,3 +1,4 @@
+import { categoryLabel, categories, type ProjectCategory } from '../lib/projectCategory'
 import { Badge, Button, Dialog, Icon, Panel } from '../components/ui'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -12,7 +13,8 @@ import { canReadPicker, readDrop, readInput, readPicker, type DirectorySelection
 import { ApiError } from '../api/client'
 import { useAuthStore } from '../stores/auth'
 import { isIgnored, manifest, preflight, projectFolderPattern, type Issue } from '../lib/preflight'
-import { resumePrefixes, Uploader } from '../lib/uploader'
+import { resumePrefixes, Uploader, waitForTurn } from '../lib/uploader'
+import { UploadQueueStatus } from '../components/UploadQueueStatus'
 
 // 只在当前标签页保留最近一次完整传输的实测速率。
 let lastUploadSpeed = 0
@@ -35,7 +37,7 @@ export function UploadPage() {
   const replaceTarget = Number(params.get('replace')) || null
   const [turnedIntoSupplement, setTurnedIntoSupplement] = useState<number | null>(null)
   const navigate = useNavigate()
-  const [won, setWon] = useState<boolean | null>(null)
+  const [won, setWon] = useState<ProjectCategory | null>(null)
   const [year, setYear] = useState('')
   const [selection, setSelection] = useState<DirectorySelection | null>(null)
   const [checked, setChecked] = useState<Precheck | null>(null)
@@ -78,8 +80,9 @@ export function UploadPage() {
   const company = industry?.companies.find(item => item.id === requestedCompany)
   // 目录刷新后若企业已被移除，不能再向服务器提交旧的归属 ID。
   const companyId = catalogRoot && requestedCompany && !company ? null : requestedCompany
+  const category = categories.find(item => item.value === won)
   const placement = catalogRoot && industry && company ? [catalogRoot.folder, industry.folder, company.folder].join('/')
-    : chosenCompany === undefined && !catalogRoot ? (won ? checked?.won_path : checked?.lost_path) : null
+    : chosenCompany === undefined && !catalogRoot && category ? checked?.[category.path] : null
   const replaceQuery = replaceTarget ? `?replace=${replaceTarget}` : ''
   const apply = (value: Batch) => { liveBatch.current = value; setBatch(value) }
   useEffect(() => {
@@ -96,9 +99,11 @@ export function UploadPage() {
   useEffect(() => {
     const leaving = () => {
       preparation.current?.abort()
-      if (uploader.current && !uploader.current.stopped && liveBatch.current?.status === '上传中') {
+      const active = uploader.current && !uploader.current.stopped
+      const waiting = preparation.current && liveBatch.current?.resume_pending
+      if ((active || waiting) && liveBatch.current?.status === '上传中') {
         manualStop.current = true
-        uploader.current.stop()
+        uploader.current?.stop()
         void pauseBatch(liveBatch.current.id, liveBatch.current.upload_token, true).catch(() => undefined)
       }
     }
@@ -153,13 +158,13 @@ export function UploadPage() {
   }
   const start = async (value: Batch) => {
     manualStop.current = false
-    apply(value); setSelection(null); setConfirm(false); setError(''); setRunning(true)
+    apply(value); setSelection(null); setConfirm(false); setError(''); setRunning(true); setSpeed(0)
     startTime.current = performance.now()
     initialBytes.current = value.files.reduce((sum, file) => sum + file.bytes_received, 0)
     if (value.status === '已暂存') { setRunning(false); return }
     let waitingForTurn = value.queued
     const job = new Uploader(value, selection!.entries, update => {
-      if (manualStop.current) return
+      if (manualStop.current || uploader.current !== job) return
       apply(update)
       if (waitingForTurn && !update.queued) {
         waitingForTurn = false
@@ -171,7 +176,7 @@ export function UploadPage() {
     uploader.current = job
     try {
       const final = await job.run()
-      if (!manualStop.current) {
+      if (!manualStop.current && uploader.current === job) {
         apply(final)
         const transferred = final.files.reduce((sum, file) => sum + file.bytes_received, 0) - initialBytes.current
         if (final.status === '已暂存' && transferred > 0) {
@@ -180,10 +185,11 @@ export function UploadPage() {
       }
     }
     catch (reason: unknown) {
+      if (manualStop.current || uploader.current !== job) return
       if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : '上传中断，请继续上传')
-      try { if (!manualStop.current) apply(await pauseBatch(value.id, value.upload_token)) } catch { /* 保留已收到的进度；重新登录后继续。 */ }
+      try { apply(await pauseBatch(value.id, value.upload_token)) } catch { /* 保留已收到的进度；重新登录后继续。 */ }
     }
-    finally { setRunning(false) }
+    finally { if (uploader.current === job) setRunning(false) }
   }
   const clearHistoricalIntent = () => {
     const pending = historicalIntent.current
@@ -210,10 +216,16 @@ export function UploadPage() {
       const session = useAuthStore.getState()
       const resume = async (current: Batch) => {
         const prefixes = await resumePrefixes(current.files, selection.entries, attempt.signal)
-        attempt.signal.throwIfAborted()
-        if (useAuthStore.getState() !== session) throw new Error('账号已切换，请重新选择文件夹')
-        return resumeBatch(current.id, { ...body, accept_changes: acceptChanges,
-          confirmed_differences: acceptChanges ? differences ?? undefined : undefined, prefixes })
+        for (;;) {
+          attempt.signal.throwIfAborted()
+          if (useAuthStore.getState() !== session) throw new Error('账号已切换，请重新选择文件夹')
+          const result = await resumeBatch(current.id, { ...body, accept_changes: acceptChanges,
+            confirmed_differences: acceptChanges ? differences ?? undefined : undefined, prefixes })
+          if (!result.resume_pending || attempt.signal.aborted) return result
+          setConfirm(false)
+          apply(result)
+          await waitForTurn(result, attempt.signal, apply)
+        }
       }
       let value: Batch
       if (existingId) {
@@ -250,7 +262,7 @@ export function UploadPage() {
         } else value = await createBatch(createBody)
       }
       if (attempt.signal.aborted) {
-        if (value.upload_token) await pauseBatch(value.id, value.upload_token)
+        if (value.upload_token || value.resume_pending) await pauseBatch(value.id, value.upload_token)
         return
       }
       if (value.differences && !value.upload_token && value.status !== '已暂存') {
@@ -260,6 +272,9 @@ export function UploadPage() {
       void start(value)
     } catch (reason: unknown) {
       if (!attempt.signal.aborted) {
+        if (liveBatch.current?.resume_pending) {
+          try { apply(await pauseBatch(liveBatch.current.id, null)) } catch { /* 心跳超时后由服务端释放 */ }
+        }
         const pendingCreation = historicalIntent.current && !historicalIntent.current.batchId
         if (reason instanceof ApiError && reason.code === 'upload_intent_changed') clearHistoricalIntent()
         setError(pendingCreation && reason instanceof ApiError && (reason.status === 0 || reason.status >= 500)
@@ -271,6 +286,7 @@ export function UploadPage() {
   }
   const pause = async () => {
     manualStop.current = true
+    preparation.current?.abort()
     uploader.current?.stop()
     if (liveBatch.current) {
       try { apply(await pauseBatch(liveBatch.current.id, liveBatch.current.upload_token)) }
@@ -314,9 +330,22 @@ export function UploadPage() {
     {choose && <p className="mt-3 text-sm text-slate-500">{resumeId || batch ? '请选择上次上传的原文件夹，无需改名。'
       : projectId ? `补充文件夹按「${projectFolderPattern}」命名，沿用目标项目编号，只放本次要补充或替换的文件。`
       : `最外层文件夹按「${projectFolderPattern}」命名，例如 P2026-0012-青禾食品-中秋礼盒。企业名称也可填写分部或子项目的实际名称。`}</p>}
+    {choose && !resumeId && !replaceTarget && !batch && <p className="mt-2 text-sm text-slate-500">
+      草稿和修改稿可放在项目下的「中间过程文件」中，里面的图片只做资料保存。缺少该文件夹时，入库会自动补齐。
+    </p>}
     {error && !confirm && <p role="alert" className="mt-5 text-red-800">{error}</p>}
-    {batch && <p className="mt-4 text-sm text-emerald-800">{batch.batch_no} · {batch.folder_name} · {batch.queued ? '排队中' : batch.status}</p>}
-    {!batch && !projectId && <fieldset className="mt-6 flex flex-wrap gap-x-7 gap-y-2"><legend className="mb-3 text-sm">是否中标（必选）</legend>{[true, false].map(value => <label key={String(value)} className="text-sm"><input type="radio" name="won" checked={won === value} onChange={() => setWon(value)} className="mr-2" />{value ? '已中标' : '未中标'}</label>)}</fieldset>}
+    {batch && <p className="mt-4 break-all text-sm text-slate-600">{batch.batch_no} · {batch.folder_name}{!batch.queued && ' · ' + batch.status}</p>}
+    {!batch && !projectId && <fieldset className="mt-6">
+      <legend className="mb-3 text-sm font-medium">项目分类（必选）</legend>
+      <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 7rem), 1fr))' }}>
+        {categories.map(({ key, value, label }) => <label key={key}
+          className={`flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2.5 text-sm ${won === value
+            ? 'border-blue-500 bg-blue-50 font-medium text-blue-800' : 'border-slate-200 hover:bg-slate-50'}`}>
+          <input type="radio" name="won" value={key} checked={won === value} onChange={() => setWon(value)} className="accent-blue-600" />
+          {label}
+        </label>)}
+      </div>
+    </fieldset>}
     {choose && won !== null && <div className="mt-6 rounded-xl border-2 border-dashed border-blue-200 bg-blue-50 px-4 py-9 text-center" onDragOver={event => event.preventDefault()} onDrop={event => {
       event.preventDefault()
       if (!busy && !directoryBusy) void readDirectory(() => readDrop(event.dataTransfer.items))
@@ -339,6 +368,11 @@ export function UploadPage() {
     {selection && !selection.preservesEmptyDirectories && <p role="alert" className="mt-4 text-amber-800">该浏览器的普通文件夹选择无法列出空目录。包含空文件夹时，请改用拖入方式，或使用 Chrome / Edge 目录选择。</p>}
     {selection && needsYear && !historicalPaused && <label className="mt-5 block text-sm">实际所属年份（必填）<input type="number" min={1} max={9999} required className="field ml-4 max-w-32" value={year} onChange={event => setYear(event.target.value)} /></label>}
   </Panel>
+    {batch?.queued && <Panel className="!p-4">
+      <h2 className="font-semibold">上传排队中</h2>
+      <UploadQueueStatus batch={batch} auto={running || busy} />
+      {(running || busy) && <div className="mt-3"><Button primary={false} onClick={() => void pause()}>取消排队</Button></div>}
+    </Panel>}
   {selection && <Panel><h2 className="text-xl font-semibold">预检结果</h2>
   {newProject && checked?.project_code && <div className="mt-4 rounded-xl bg-blue-50 px-4 py-3 text-sm">
     <dl className="grid gap-3 sm:grid-cols-3">
@@ -381,17 +415,18 @@ export function UploadPage() {
   {differences && <Panel><h2 className="text-xl">续传清单有差异</h2>{Object.entries(differences).map(([key, paths]) => <p key={key} className="mt-3 text-sm">{{ added: '新增', missing: '缺失', changed: '大小、修改时间或已上传内容不一致', directories: '目录变化' }[key]}：{paths.join('、') || '无'}</p>)}
     <div className="mt-6"><Button disabled={busy} onClick={() => void createOrResume(true)}>确认差异，变化文件重新上传</Button></div></Panel>}
     </div>
-    <div className="min-w-0 space-y-4">{(!batch || selection) && <Panel className="!p-4">
+    <div className="min-w-0 space-y-4">
+    {(!batch || selection) && !batch?.queued && <Panel className="!p-4">
       <div className="flex items-center gap-2"><Icon name="upload" className="text-blue-600" /><h2 className="font-semibold">上传队列</h2></div>
       {selection ? <p className="mt-3 text-slate-600">{selectionFiles.length} 个文件等待{blocked ? '处理预检拦截项' : '确认上传'}</p> :
         <p className="mt-3 text-slate-500">选择项目文件夹后显示文件和进度。</p>}
     </Panel>}
     {batch && !selection && <Panel className="!p-4"><h2 className="font-semibold">上传进度</h2><progress className="mt-6 h-3 w-full accent-blue-600" max={Math.max(total, 1)} value={total ? received : batch.status === '已暂存' ? 1 : 0} />
-    <p className="mt-3 text-sm text-slate-600">{formatSize(received)} / {formatSize(total)} · {formatSize(speed)}/秒 · 预计剩余 {speed > 0 ? Math.ceil((total - received) / speed) + ' 秒' : '—'}</p>
+    <p className="mt-3 text-sm text-slate-600">{formatSize(received)} / {formatSize(total)}{!batch.queued && <> · {formatSize(speed)}/秒 · 预计剩余 {speed > 0 ? Math.ceil((total - received) / speed) + ' 秒' : '—'}</>}</p>
     <div className="my-6 max-h-96 overflow-auto text-sm">{batch.files.map(file => <div key={file.id} className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-400/10 py-3"><div className="flex min-w-0 items-center gap-4">
       {!['已撤回', '已终止'].includes(batch.status) && file.upload_status === 'done' && /^(套装|单品)\/[^/]+\.(jpe?g|png)$/i.test(file.rel_path) && <ThumbnailPreview key={`${batch.id}:${file.id}:${file.fingerprint}`} batchId={batch.id} file={file} />}
       <span className="break-all">{file.rel_path}</span></div><span className="shrink-0 text-slate-500">{file.upload_status === 'done' ? '已完成' : file.upload_status === 'partial' ? '上传中' : '等待'} · {formatSize(file.bytes_received)} / {formatSize(file.size)}</span></div>)}</div>
-    <div className="flex flex-wrap gap-2">{running && <Button onClick={() => void pause()}>暂停</Button>}
+    <div className="flex flex-wrap gap-2">{running && !batch.queued && <Button onClick={() => void pause()}>暂停</Button>}
       {batch.status === '上传中断' && <Button onClick={() => { setBatch(null); navigate(`/upload?resume=${batch.id}${replaceTarget ? `&replace=${replaceTarget}` : ''}`) }}>重新拖入继续</Button>}
       {batch.status === '已暂存' && (projectId ? <Link to={`/batches/${batch.id}/operation${replaceQuery}`} className="ui-button ui-primary">核对补充文件</Link> : <Link to={'/batches/' + batch.id + '/pre-descriptions'} className="ui-button ui-primary">填写主图预描述</Link>)}
       {['上传中', '上传中断', '已暂存'].includes(batch.status) && <TerminateBatchButton id={batch.id} disabled={busy} onTerminated={onTerminated} />}</div>
@@ -408,7 +443,7 @@ export function UploadPage() {
       <p>文件夹中的名称：{checked?.company_name}</p>
       {showCompany && <p>归属企业：{company?.name ?? (companyId ? placement?.split('/').at(-1) || '已匹配' : '待终审核定')}</p>}
       <p>项目：{checked?.project_name}</p>
-      <p className="break-all">{won ? '已中标' : '未中标'} · {placement || '位置待定'}</p>
+      <p className="break-all">{categoryLabel(won)} · {placement || '位置待定'}</p>
       <p>{selectionFiles.length} 个文件 · {formatSize(selectionBytes)}</p>
       <p>{estimatedSeconds > 0
         ? `按上次传输速度预计约 ${estimatedSeconds} 秒`

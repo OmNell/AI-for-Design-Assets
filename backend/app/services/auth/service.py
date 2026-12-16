@@ -18,6 +18,7 @@ from app.config import Settings
 from app.db.database import Database
 from app.db.models import User, UserSession, utcnow
 from app.errors import AppError
+from app.services.compute import ComputeQueue
 from app.services.nas import NasPermissionDenied, NasSessionExpired, NasUnavailable, SessionPool
 from app.services.nas.errors import NasLoginError
 from app.services.features import FeatureFlags
@@ -52,6 +53,7 @@ class AuthService:
         self.config = config
         self.features = FeatureFlags(config)
         self.lock = threading.RLock()
+        self.compute = ComputeQueue()
         self._device_key = secrets.token_bytes(32)
         self.on_login: Callable[[int, int], None] | None = None
         self.on_close: Callable[[int, str], None] | None = None

@@ -7,6 +7,7 @@ from fastapi.responses import Response
 from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, require_role, require_login, require_login_context
 from app.db.models import User
+from app.schemas.upload import UploadTurn
 from app.schemas.auth import Role
 from app.schemas.upload import BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionView, ResumeRequest, RetryAiInput, TerminateBatchRequest
 from app.services.auth.service import COOKIE_NAME, UPLOAD_DEVICE_COOKIE, LoginContext
@@ -75,9 +76,10 @@ def retry_ai(id: int, request: Request, body: RetryAiInput | None = None,
     return request.app.state.upload.retry_ai(id, login, client_host(request), body)
 
 
-@router.get("/{id}/upload-state", response_model=BatchResponse)
-def state(id: int, request: Request, login: LoginContext = Depends(upload_user)) -> BatchResponse:
-    return request.app.state.upload.state(id, login, client_host(request))
+@router.get("/{id}/upload-state", response_model=BatchResponse | UploadTurn)
+def state(id: int, request: Request, compact: bool = False,
+          login: LoginContext = Depends(upload_user)) -> BatchResponse | UploadTurn:
+    return request.app.state.upload.state(id, login, client_host(request), compact=compact)
 
 
 @router.put("/{id}/files/{file_id}/chunks/{index}", response_model=ChunkResponse)

@@ -8,7 +8,8 @@ from app.services.project_folder import parse_folder
 
 FINAL_FOLDER = "01大货打样稿定稿"
 LEGACY_FINAL_FOLDER = "01定稿文件"
-REQUIRED = [FINAL_FOLDER, "02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页"]
+PROCESS_FOLDER = "中间过程文件"
+REQUIRED = [FINAL_FOLDER, "02设计方案", "03拍摄照片及视频", "04授权文件", "05 详情页", PROCESS_FOLDER]
 IMAGE_NAME = re.compile(r"[^/]+\.(?:jpe?g|png)$", re.IGNORECASE)
 INGEST_MARKER = "_工作台入库校验"
 RESERVED = {"套装档案", "单品档案", "_历史版本", "_项目档案.txt", INGEST_MARKER, INGEST_MARKER + ".tmp", "_工作台版本标记"}

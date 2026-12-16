@@ -17,7 +17,8 @@ from test_auth_roles import client, login
 def test_mutation_routes_have_an_explicit_policy():
     # 分片和自然过期后的上传沿用设备凭据；预检、诊断和检索沿用各自的记录。
     specialised = {
-        "auth": {"login", "logout"}, "catalog": {"many"}, "features": {"preview"},
+        "auth": {"login", "logout"}, "features": {"preview"},
+        "catalog": {"many", "create_bundle"},  # 下载请求仅预检或创建短时清单，实际读文件按访问日志逐件审计。
         "ai_runtime": {"test_connection"}, "nas_settings": {"browse", "connect", "validate"},
         "postops": {"precheck"},
         "search": {"search", "click", "page", "suggestions"},

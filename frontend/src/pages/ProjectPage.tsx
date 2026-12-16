@@ -7,6 +7,7 @@ import { classificationSearch, allClasses, DirectoryTree } from '../components/c
 import { FileDetails, ProductDetails, ProjectDetails, useAssetOperations } from '../components/catalog/AssetDetails'
 import { Badge, Breadcrumb, Button, Checkbox, ContextPane, EmptyState, ErrorState, FileIcon, FileThumbnail, Icon, LoadingState, Panel, Select, Table, ViewSwitch } from '../components/ui'
 import { CopyLink } from '../components/CopyLink'
+import { GroupCheckbox, useBundleDownload } from '../components/BundleDownload'
 import { RemixEntry, RemixProjectFileEntry, useRemixAvailable } from '../components/remix/RemixEntry'
 import { formatBytes } from '../lib/terms'
 import { describeError, downloadFile, sequentialDownload, type BatchTransfer } from '../lib/download'
@@ -55,7 +56,8 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
   const [views, setViews] = useState<Record<Exclude<Mode, 'history'>, 'list' | 'grid'>>({ files: 'list', products: 'grid' })
   const [folder, setFolder] = useState('')
   const [sort, setSort] = useState<Sort>('name')
-  const [selected, setSelected] = useState<number[]>([])
+  const [selected, setSelected] = useState(() => new Set<number>())
+  const bundle = useBundleDownload()
   const [pick, setPick] = useState<Pick>()
   const [busy, setBusy] = useState(false)
   const [transfer, setTransfer] = useState<BatchTransfer>()
@@ -70,19 +72,37 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
     const rest = row.rel_path.slice(prefix.length)
     return rest && !rest.includes('/') ? [row] : []
   }).sort((a, b) => fileOrder(a, b, sort))
-  const childFolders = new Set(folder ? [] : data.folders.map(item => item.name))
+  const childFolders = new Map<string, number[]>()
+  if (!folder) for (const item of data.folders) childFolders.set(item.name, [])
+  for (const file of listed) childFolders.delete(file.name)
+  const inFolder: number[] = []
   for (const row of files.data ?? []) {
     if (!row.rel_path.startsWith(prefix)) continue
+    inFolder.push(row.id)
     const rest = row.rel_path.slice(prefix.length)
-    if (rest.includes('/')) childFolders.add(rest.split('/')[0])
+    if (rest.includes('/')) {
+      const child = rest.split('/')[0]
+      if (!childFolders.has(child)) childFolders.set(child, [])
+      childFolders.get(child)!.push(row.id)
+    }
   }
-  const directories = [...childFolders].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
-  const visibleSelection = selected.filter(fileId => listed.some(row => row.id === fileId))
-  const toggle = (fileId: number, checked: boolean) => setSelected(previous => checked ? [...new Set([...previous, fileId])] : previous.filter(value => value !== fileId))
-  const enter = (next: string) => { setFolder(next); setSelected([]); setTransfer(undefined); setError(''); setPick(undefined) }
+  const directories = [...childFolders.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
+  const selection = (files.data ?? []).filter(row => selected.has(row.id)).map(row => row.id)
+  const toggle = (ids: number[], checked: boolean) => setSelected(previous => {
+    const next = new Set(previous)
+    for (const fileId of ids) {
+      if (checked) next.add(fileId)
+      else next.delete(fileId)
+    }
+    return next
+  })
+  const group = (name?: string, className?: string) => canDownload && <GroupCheckbox
+    ids={name ? childFolders.get(name)! : inFolder} label={name ? `选择资料夹 ${name}` : '选择全部文件'}
+    selected={selected} onChange={toggle} className={className} />
+  const enter = (next: string) => { setFolder(next); setError(''); setPick(undefined) }
   useEffect(() => {
     setPick(undefined)
-    setSelected([])
+    setSelected(new Set())
     setError('')
     setTransfer(undefined)
   }, [mode, selectingImage])
@@ -98,9 +118,14 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
     setBusy(true); setError(''); setTransfer(undefined)
     try {
       if (fileId !== undefined) await downloadFile(fileId)
-      else await sequentialDownload(visibleSelection, setTransfer)
+      else await sequentialDownload(selection, setTransfer)
     } catch (reason) { setError(describeError(reason)) }
     finally { setBusy(false) }
+  }
+  const downloadZip = (whole: boolean) => {
+    setTransfer(undefined)
+    setError('')
+    void bundle.start(whole ? { kind: 'project', project_id: id } : { kind: 'selection', project_id: id, file_ids: selection })
   }
   const contextTitle = pick?.kind === 'product' ? '商品详情' : pick?.kind === 'file' || pick?.kind === 'history' ? '文件详情' : '项目信息'
   return <div className="min-w-0 space-y-4">
@@ -110,10 +135,14 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
       </Breadcrumb><h1 className="mt-2 break-words text-2xl font-semibold">{data.project.project_name}</h1></div>
       <div className="flex flex-wrap items-center gap-2">
         {canRemix && data.products_list.length > 0 && <Button onClick={() => { changeMode('products', true); document.getElementById(`${tabId}-products`)?.focus() }}><Icon name="remix" />选图二创</Button>}
+        {canDownload && <Button primary={false} disabled={busy || bundle.busy || !data.project.files}
+          title="打包当前项目全部在库文件并保留目录结构，历史版本请单独下载" onClick={() => downloadZip(true)}>
+          <Icon name="download" />下载整个项目</Button>}
         <Button primary={false} onClick={() => setPick({ kind: 'project' })}>项目信息</Button>
         <CopyLink url={data.project.link_url} asset="项目" />
         {operations && <Link className="ui-button ui-secondary" to={`/projects/${id}/operations`}>资产操作与作废记录</Link>}</div>
     </header>
+    {bundle.notice}
     <div className="browse-layout" data-context={Boolean(pick)}>
       <DirectoryTree value={allClasses} active={data.project} onChange={value => navigate({ pathname: '/projects', search: classificationSearch(value).toString() })} />
       <div className="min-w-0 space-y-4">
@@ -136,9 +165,15 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                 </Breadcrumb><div className="flex flex-wrap items-center gap-2">
                   <Select aria-label="文件排序" className="!w-auto" value={sort} onChange={event => setSort(event.target.value as Sort)}><option value="name">文件名</option><option value="recent">修改时间</option><option value="size">大小</option></Select>
                   <ViewSwitch view={views.files} onChange={value => setViews({ ...views, files: value })} />
-                  {canDownload && <Button disabled={busy || !visibleSelection.length} onClick={() => void download()}><Icon name="download" />下载所选文件{visibleSelection.length ? `（${visibleSelection.length}）` : ''}</Button>}
+                  {canDownload && <Button disabled={busy || bundle.busy || !selection.length} title="下载为一个 ZIP，保留原目录结构" onClick={() => downloadZip(false)}>
+                    <Icon name="download" />下载所选文件{selection.length ? `（${selection.length}）` : ''}</Button>}
                 </div>
               </div>
+              {canDownload && selection.length > 0 && <div className="flex flex-wrap items-center gap-3 bg-blue-50 px-3 py-2 text-sm text-blue-900">
+                <span>已选 {selection.length} 个文件 · 可跨目录选择，默认打包为 ZIP</span>
+                <button type="button" className="ui-link" disabled={busy || bundle.busy} onClick={() => void download()}>逐个下载</button>
+                <button type="button" className="ui-link" onClick={() => setSelected(new Set())}>清空选择</button>
+              </div>}
               {error && <div className="px-3 py-2"><ErrorState>{error}</ErrorState></div>}
               {transfer && <div aria-live="polite" className="m-3 rounded-lg bg-slate-50 p-3 text-sm">
                 <p>共 {transfer.total} 个 · 已发送 {transfer.sent} 个 · 失败 {transfer.failed.length} 个</p>
@@ -147,23 +182,26 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
               </div>}
               {files.isPending ? <LoadingState>正在读取文件…</LoadingState> : files.isError ? <ErrorState retry={() => void files.refetch()}>{files.error.message}</ErrorState> :
                 !listed.length && !directories.length ? <EmptyState title="此资料夹暂无文件" /> : <>
-                {canDownload && views.files === 'grid' && listed.length > 0 && <label className="m-3 flex items-center gap-2 text-sm"><Checkbox checked={visibleSelection.length === listed.length} onChange={event => setSelected(event.target.checked ? listed.map(row => row.id) : [])} />选择全部文件</label>}
+                {canDownload && views.files === 'grid' && inFolder.length > 0 && <label className="m-3 flex items-center gap-2 text-sm">{group()}全选当前目录及子目录</label>}
                 {views.files === 'list' ? <div className="asset-file-table"><Table label="项目文件"><thead><tr>
-                  <th className="w-10">{canDownload && listed.length > 0 && <Checkbox aria-label="选择全部文件" checked={visibleSelection.length === listed.length} onChange={event => setSelected(event.target.checked ? listed.map(row => row.id) : [])} />}</th>
+                  <th className="w-10" title="全选当前目录及子目录">{group()}</th>
                   <th>名称</th><th>大小</th><th data-file-time>修改时间</th><th>操作</th></tr></thead><tbody>
-                  {directories.map(name => <tr key={name}><td /><td><button type="button" className="flex w-full min-w-0 items-center gap-2 text-left font-medium" onClick={() => enter(prefix + name)}><FileIcon folder /><span className="min-w-0 break-all">{name}</span></button></td><td>—</td><td data-file-time>—</td><td /></tr>)}
+                  {directories.map(name => <tr key={name}><td>{group(name)}</td><td><button type="button" className="flex w-full min-w-0 items-center gap-2 text-left font-medium" onClick={() => enter(prefix + name)}><FileIcon folder /><span className="min-w-0 break-all">{name}</span></button></td><td>—</td><td data-file-time>—</td><td /></tr>)}
                   {listed.map(row => <tr key={row.id} className={pick?.kind === 'file' && pick.row.id === row.id ? 'bg-blue-50' : ''}
                     onClick={() => setPick({ kind: 'file', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.id}`) : undefined}>
-                    <td onClick={event => event.stopPropagation()}>{canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.includes(row.id)} onChange={event => toggle(row.id, event.target.checked)} />}</td>
+                    <td onClick={event => event.stopPropagation()}>{canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.has(row.id)} onChange={event => toggle([row.id], event.target.checked)} />}</td>
                     <td className="max-w-[25rem]"><button type="button" onClick={() => setPick({ kind: 'file', row })} className="flex w-full min-w-0 items-center gap-2 text-left"><FileIcon name={row.name} /><span title={row.name} className="line-clamp-2 min-w-0 break-all font-medium">{row.name}</span></button></td>
                     <td className="whitespace-nowrap text-xs">{formatBytes(row.size)}</td><td data-file-time className="whitespace-nowrap text-xs text-slate-500">{new Date(row.mtime).toLocaleString('zh-CN')}</td>
                     <td className="whitespace-nowrap">{canDownload && <><Link to={`/files/${row.id}`} className="ui-link mr-2">打开</Link><button type="button" disabled={busy} className="ui-button ui-secondary" onClick={event => { event.stopPropagation(); void download(row.id) }}>下载</button></>}</td>
                   </tr>)}
                 </tbody></Table></div> : <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9.5rem),1fr))] gap-3 p-3">
-                  {directories.map(name => <button type="button" key={name} className="min-w-0 rounded-lg border border-slate-200 p-3 text-left hover:bg-blue-50" onClick={() => enter(prefix + name)}>
-                    <FileIcon folder /><span className="mt-2 block break-all">{name}</span></button>)}
+                  {directories.map(name => <div key={name} className="relative min-w-0 rounded-lg border border-slate-200 hover:bg-blue-50">
+                    {group(name, 'absolute left-4 top-4')}
+                    <button type="button" className="h-full w-full p-3 text-left" onClick={() => enter(prefix + name)}>
+                      <span className="grid place-items-center"><FileIcon folder /></span><span className="mt-2 block break-all">{name}</span></button>
+                  </div>)}
                   {listed.map(row => <div key={row.id} className={`relative min-w-0 rounded-lg border p-2 ${pick?.kind === 'file' && pick.row.id === row.id ? 'border-blue-300 bg-blue-50' : 'border-slate-200'}`}>
-                    {canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.includes(row.id)} onChange={event => toggle(row.id, event.target.checked)} className="absolute left-4 top-4" />}
+                    {canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.has(row.id)} onChange={event => toggle([row.id], event.target.checked)} className="absolute left-4 top-4" />}
                     <button type="button" className="w-full text-left" onClick={() => setPick({ kind: 'file', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.id}`) : undefined}>
                       <FileThumbnail name={row.name} /><span className="mt-2 block break-all font-medium">{row.name}</span><span className="text-xs text-slate-500">{formatBytes(row.size)}</span></button>
                     {canDownload && <Link to={`/files/${row.id}`} className="ui-link mt-1 block text-xs">打开详情</Link>}

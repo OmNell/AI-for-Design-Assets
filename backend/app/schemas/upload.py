@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.project_category import ProjectCategory
 
 
 class ManifestEntry(BaseModel):
@@ -30,6 +33,8 @@ class Issue(BaseModel):
 class PrecheckResponse(BaseModel):
     won_path: str | None = None
     lost_path: str | None = None
+    paused_path: str | None = None
+    self_developed_path: str | None = None
     project_code: str
     company_name: str
     company_id: int | None = None
@@ -39,10 +44,14 @@ class PrecheckResponse(BaseModel):
     issues: list[Issue]
     path_prefix_length: int = 0
 
+    def category_path(self, category: ProjectCategory) -> str | None:
+        return {True: self.won_path, False: self.lost_path, "paused": self.paused_path,
+                "self_developed": self.self_developed_path}[category]
+
 
 class CreateBatchRequest(PrecheckRequest):
     kind: Literal["ingest"] = "ingest"
-    won: bool
+    won: ProjectCategory
     historical_year: int | None = Field(default=None, ge=1, le=9999)
     acks: list[str] = Field(default_factory=list)
 
@@ -104,9 +113,17 @@ class RetryAiInput(BaseModel):
     expected_run: str | None = Field(max_length=128)
 
 
-class BatchResponse(BaseModel):
-    ai_run: str | None = None
+class UploadTurn(BaseModel):
     id: int
+    status: str
+    queued: bool
+    queue_ahead: int = 0
+    queue_reason: str | None = None
+    resume_pending: bool = False
+
+
+class BatchResponse(UploadTurn):
+    ai_run: str | None = None
     batch_no: str
     project_code: str
     kind: str = "ingest"
@@ -114,11 +131,9 @@ class BatchResponse(BaseModel):
     company_id: int | None = None
     folder_name: str
     original_folder_name: str
-    status: str
     display_status: str | None = None
     asset_status: str | None = None
-    queued: bool
-    won: bool
+    won: ProjectCategory
     terminated_at: datetime | None = None
     termination_reason: str | None = None
     updated_at: datetime

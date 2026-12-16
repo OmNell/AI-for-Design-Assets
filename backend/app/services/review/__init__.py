@@ -433,7 +433,9 @@ class ReviewService:
                 path = self.paths.join(Region.TEMP, batch.batch_no, self._folder(batch), file.rel_path)
                 fs = self.auth.pool.get(login.session_id)
                 before_digest = {"fingerprint": file.fingerprint, "kind": file.fingerprint_kind}
-                UploadService._record_fingerprint(batch, file, fingerprint(fs, path, file.size))
+                # 旧档缺少完整指纹时才需要计算。已持有账号锁，不能等待其他上传释放。
+                with self.auth.compute.foreground("补算主图指纹", timeout=0):
+                    UploadService._record_fingerprint(batch, file, fingerprint(fs, path, file.size))
                 UploadService._check_login(session, login)
                 self._log(session, user, "补算核对主图完整指纹", "batch_file", file.id, before_digest,
                           {"fingerprint": file.fingerprint, "kind": "full"}, host)
@@ -477,7 +479,7 @@ class ReviewService:
         return self.auth.config.upload.append_max_mb * 1024 * 1024
 
     def append(self, batch_id: int, kind: str, filename: str, data: bytes, mtime: int | None, login: LoginContext, host: str) -> ReviewResponse:
-        with self.auth.lock, undo_nas_on_error() as rollback, self.auth.database.session() as session:
+        with self.auth.compute.foreground("追加主图"), self.auth.lock, undo_nas_on_error() as rollback, self.auth.database.session() as session:
             batch, user = self._writable(session, batch_id, login.user)
             self.auth.features.require(session, "review.append_image", business=True)
             if kind not in KIND_DIRS:

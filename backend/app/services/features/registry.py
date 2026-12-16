@@ -53,7 +53,7 @@ FEATURES: dict[str, Feature] = {
     "postop.rename_product": Feature("postop.rename_product", "商品改名", 12, "分别识别目标，商品改名包括随之改名的主图。通过改标签接口修改商品名也检查商品改名。变更企业或分类时同时检查移动能力。"),
     "postop.retag": Feature("postop.retag", "改标签与描述", 12, "分别检查同一批次里的实际变更。作废与换图后的必要关系校正属于原操作的完整性步骤。"),
     "postop.update_relations": Feature("postop.update_relations", "调整套装关系", 12, "分别检查同一批次里的实际变更。作废与换图后的必要关系校正属于原操作的完整性步骤。"),
-    "postop.move": Feature("postop.move", "移动", 12, "暂停目录迁移和企业、行业、中标归属的调整。恢复中的正常回原位由恢复开关控制，额外更改分类还要校验移动。"),
+    "postop.move": Feature("postop.move", "移动", 12, "暂停目录迁移和企业、行业、项目分类的调整。恢复中的正常回原位由恢复开关控制，额外更改分类还要校验移动。"),
     "postop.void_item": Feature("postop.void_item", "作废商品或文件", 12, "按申请对象和范围匹配。各操作继续强制双审，作废套装继续按现有规则处理关系。"),
     "postop.void_project": Feature("postop.void_project", "作废整项目", 12, "按申请对象和范围匹配。各操作继续强制双审，作废套装继续按现有规则处理关系。"),
     "postop.restore": Feature("postop.restore", "恢复作废资产", 12, "按申请对象和范围匹配。各操作继续强制双审，作废套装继续按现有规则处理关系。"),

@@ -4,7 +4,9 @@ import { getNasDirectory, type BrowseFilters, type BrowseKind, type BrowseSort }
 import { NasDirectoryTree } from '../components/nas-browser/NasDirectoryTree'
 import { NasFileList } from '../components/nas-browser/NasFileList'
 import { NasFileDetails } from '../components/nas-browser/NasFileDetails'
-import { Breadcrumb, Button, EmptyState, ErrorState, Input, LoadingState, Pagination, Select, ViewSwitch } from '../components/ui'
+import { Breadcrumb, Button, Checkbox, EmptyState, ErrorState, Icon, Input, LoadingState, Pagination, Select, ViewSwitch } from '../components/ui'
+import { useFeatureVisibility } from '../components/FeatureVisibility'
+import { useBundleDownload } from '../components/BundleDownload'
 
 const initial: BrowseFilters = { page: 1, q: '', kind: 'all', sort: 'name' }
 
@@ -15,12 +17,26 @@ export function NasBrowserPage() {
   const [filters, setFilters] = useState(initial)
   const [search, setSearch] = useState('')
   const [root, setRoot] = useState<string>()
+  const [checked, setChecked] = useState(() => new Set<string>())
+  const canDownload = useFeatureVisibility()('nas.download')
+  const bundle = useBundleDownload()
   const query = useQueryClient()
   const directory = useQuery({
     queryKey: ['nas-browser', path, filters],
     queryFn: ({ signal }) => getNasDirectory(path, filters, signal),
   })
   const data = directory.data
+  const pageFiles = data?.files.map(item => item.path) ?? []
+  const full = pageFiles.length > 0 && pageFiles.every(name => checked.has(name))
+  const tooMany = checked.size > 500
+  const toggle = (paths: string[], include: boolean) => setChecked(current => {
+    const next = new Set(current)
+    for (const file of paths) {
+      if (include) next.add(file)
+      else next.delete(file)
+    }
+    return next
+  })
   useEffect(() => { if (data) setRoot(data.root_name) }, [data])
   const open = (target: string) => {
     if (target === path) return
@@ -64,11 +80,24 @@ export function NasBrowserPage() {
           </Select>
           <ViewSwitch view={view} onChange={setView} />
         </div>
+        {canDownload && (pageFiles.length > 0 || checked.size > 0) && <div className="flex flex-wrap items-center gap-3 text-sm">
+          <label className="flex items-center gap-2"><Checkbox disabled={!pageFiles.length} checked={full}
+            onChange={event => toggle(pageFiles, event.target.checked)} />全选本页文件</label>
+          {checked.size ? <>
+            <Button disabled={bundle.busy || tooMany} onClick={() => void bundle.start({ kind: 'nas', paths: [...checked] })}>
+              <Icon name="download" />下载所选文件（{checked.size}）</Button>
+            <button type="button" className="ui-link" onClick={() => setChecked(new Set())}>清空选择</button>
+          </> : null}
+          {tooMany ? <span role="alert" className="text-amber-900">一次最多打包 500 个文件，请减少选择。</span> :
+            <span className="text-slate-500">可跨目录选择，保留原路径打包为 ZIP</span>}
+        </div>}
+        {bundle.notice}
       </div>
       {directory.isPending ? <LoadingState>正在读取 NAS 目录…</LoadingState> :
         directory.isError ? <div className="p-3"><ErrorState retry={() => void directory.refetch()}>{directory.error.message}</ErrorState></div> :
           data && (data.total ? <>
-            <NasFileList entries={[...data.folders, ...data.files]} selected={picked} view={view} onSelect={setPicked} onOpen={open} />
+            <NasFileList entries={[...data.folders, ...data.files]} selected={picked} view={view} onSelect={setPicked} onOpen={open}
+              checked={canDownload ? checked : undefined} onCheck={(name, value) => toggle([name], value)} />
             <Pagination total={data.total} page={filters.page} pages={Math.ceil(data.total / data.page_size)} onChange={page => change({ page })} />
           </> : <EmptyState title={filters.q || filters.kind !== 'all' ? '没有找到匹配项' : '当前目录为空'} />)}
     </section>

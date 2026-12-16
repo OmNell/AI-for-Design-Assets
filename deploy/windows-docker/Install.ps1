@@ -3,9 +3,9 @@
 param([string]$ConfigPath = (Join-Path $PSScriptRoot 'config.yaml'))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$tag = 'nas-design-workbench:1.1.28'
+$tag = 'nas-design-workbench:1.1.29'
 $project = 'nas-design-workbench'
-$volume = 'nas-design-workbench-state-v128-clean'
+$volume = 'nas-design-workbench-state-v129-clean'
 $owner = 'windows-docker-v1'
 $helpVolume = 'nas-design-workbench-help'
 $composePath = Join-Path $PSScriptRoot 'compose.yaml'
@@ -38,7 +38,7 @@ function Assert-HelpMount($Web) {
 
 function Assert-VolumeOwner {
     $info = @(Invoke-Docker volume inspect $volume | Out-String | ConvertFrom-Json)[0]
-    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.28') {
+    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.29') {
         throw 'The target volume belongs to another installation.'
     }
 }
@@ -93,7 +93,7 @@ try {
         if ((Invoke-Docker image inspect --format '{{.Os}}/{{.Architecture}}' $tag) -ne 'linux/amd64') { throw 'Unexpected image architecture.' }
         Assert-HelpVolume -Create
         if ($volumes -notcontains $volume) {
-            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.28' $volume | Out-Host
+            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.29' $volume | Out-Host
             Assert-VolumeOwner
         }
         $init = Join-Path $PSScriptRoot 'init-volume.py'
@@ -106,7 +106,7 @@ try {
         if ($health -eq 'healthy') {
             $web = @(Invoke-Docker inspect $id | Out-String | ConvertFrom-Json)[0]
             Assert-HelpMount $web
-            Write-Host "Workbench 1.1.28 is healthy. State volume: $volume. Help volume: $helpVolume"
+            Write-Host "Workbench 1.1.29 is healthy. State volume: $volume. Help volume: $helpVolume"
             return
         }
         if ($health -eq 'unhealthy') { break }

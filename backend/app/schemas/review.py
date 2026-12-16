@@ -6,6 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from app.project_category import ProjectCategory
+
 
 class TagView(BaseModel):
     confirmation_status: Literal["pending", "confirmed_value", "confirmed_unknown"]
@@ -85,7 +87,7 @@ class ReviewBatch(BaseModel):
     company_name: str
     project_name: str
     status: str
-    won: bool
+    won: ProjectCategory
     round: int
     owner_id: int
     owner_name: str

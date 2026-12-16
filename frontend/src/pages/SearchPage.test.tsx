@@ -68,7 +68,7 @@ it('发送筛选条件、显示降级并在删除解释条件后重新检索', a
   mount(<SearchPage />)
   await until(() => host.textContent!.includes('酒业'))
   set(host.querySelector('select[aria-label=行业]')!, '2')
-  set(host.querySelector('select[aria-label=中标状态]')!, 'true')
+  set(host.querySelector('select[aria-label=项目分类]')!, 'true')
   act(() => host.querySelectorAll<HTMLButtonElement>('[aria-label="检索模式"] button')[1].click())
   set(host.querySelector('textarea')!, '瓷器')
   act(() => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })))
@@ -160,6 +160,14 @@ it('两种结果视图保留完整的长标签和商品链接，搜索错误有�
   await until(() => host.textContent!.includes('青瓷盏'))
   expect(projectRemix()?.getAttribute('href')).toBe('/projects/8?remix=1')
   expect(host.querySelector('a[href="/products/41"]')).not.toBeNull()
+  const toggle = () => host.querySelector<HTMLButtonElement>('article button[aria-expanded]')!
+  const details = () => document.getElementById(toggle().getAttribute('aria-controls')!)!
+  expect(toggle().getAttribute('aria-expanded')).toBe('false')
+  expect(details().hidden).toBe(true)
+  expect(remixButton(host.querySelector('article'))).toBeUndefined()
+  act(() => toggle().click())
+  expect(details().hidden).toBe(false)
+  expect(details().textContent).toContain('所属套装 · 茶具套装')
   expect(host.querySelector('a[href="/l/item"]')).not.toBeNull()
   const tag = () => host.querySelector('article .tag-list li .ui-badge')
   expect(tag()?.textContent).toBe(`材质 · ${material}`)
@@ -167,10 +175,14 @@ it('两种结果视图保留完整的长标签和商品链接，搜索错误有�
   act(() => remixButton(host.querySelector('article'))!.click())
   await until(() => !!host.textContent?.includes('模拟中断'))
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="列表视图"]')!.click())
+  expect(toggle().getAttribute('aria-expanded')).toBe('true')
   expect(tag()?.textContent).toBe(`材质 · ${material}`)
   act(() => remixButton(host.querySelector('article'))!.click())
   await until(() => launches().length === 2)
   expect(launches()).toEqual(Array(2).fill('/api/remix/sessions?product_id=41&file_id=73'))
+  act(() => toggle().click())
+  expect(details().hidden).toBe(true)
+  expect(fetcher.mock.calls.filter(([path]) => path === '/api/search')).toHaveLength(1)
   submit()
   await until(() => host.textContent!.includes('搜索暂不可用'))
 })
@@ -237,7 +249,7 @@ it('切换模式保留输入与三个筛选、清理旧请求，当前结果共�
   await until(() => host.textContent!.includes('酒业'))
   set(host.querySelector('select[aria-label=行业]')!, '2')
   set(host.querySelector('select[aria-label=企业]')!, '9')
-  set(host.querySelector('select[aria-label=中标状态]')!, 'true')
+  set(host.querySelector('select[aria-label=项目分类]')!, 'true')
   set(input, '陶瓷茶具')
   submit()
   expect(calls[0].body).toMatchObject({ mode: 'quick', query: '陶瓷茶具', industry: '2', company: '9', won: true })
@@ -257,6 +269,7 @@ it('切换模式保留输入与三个筛选、清理旧请求，当前结果共�
   expect(host.querySelector('a[href="/l/item"]')).not.toBeNull()
   act(() => host.querySelector<HTMLButtonElement>('[aria-label="查看 商务茶具 的匹配详情"]')!.click())
   await until(() => !!remixButton(host.querySelector('aside[aria-label="匹配详情"]')))
+  act(() => host.querySelector<HTMLButtonElement>('article button[aria-expanded]')!.click())
   expect(host.textContent).toContain('AI 搜索部分能力不可用')
   for (const place of ['article', 'aside[aria-label="匹配详情"]']) {
     const area = host.querySelector(place)!
@@ -318,6 +331,28 @@ const mixedHits = [
   { ...sampleHit, id: 43, name: '音箱收纳包', match_type: 'related', reason: '为蓝牙音箱设计的专用收纳包' },
 ]
 const matchFilters = () => host.querySelector('[aria-label="按匹配类型筛选商品"]')
+
+it('展开一件商品不改变相邻卡片，项目与商品均显示实际项目分类', async () => {
+  const reason = '与业务需求匹配的证据'.repeat(8)
+  const tags = { ...sampleHit.tags, style: '极简', material: '木', size: '小', craft: '烫金' }
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => url === '/api/catalog/tree' ? new Response('[]')
+    : new Response(JSON.stringify({ ...base, mode: 'quick', projects: [{ ...project, won: 'paused' }],
+      products: [{ ...sampleHit, won: 'paused', tags, reason }, { ...mixedHits[1], won: 'self_developed' }] }))))
+  mount(<SearchPage />)
+  submitSearch('蓝牙音箱')
+  await until(() => host.querySelectorAll('article').length === 2)
+  const [first, second] = host.querySelectorAll('article')
+  const toggles = host.querySelectorAll<HTMLButtonElement>('article button[aria-expanded]')
+  expect(host.querySelector('li a[href="/projects/8"]')?.closest('li')?.textContent).toContain('暂停项目')
+  expect(first.textContent).toContain('暂停项目')
+  expect(second.textContent).toContain('自研项目')
+  const evidence = first.querySelector(`p[title="${reason}"]`)!
+  expect(evidence.classList.contains('truncate')).toBe(true)
+  act(() => toggles[0].click())
+  expect(evidence.classList.contains('truncate')).toBe(false)
+  expect(first.querySelectorAll('.tag-list li')).toHaveLength(6)
+  expect([...toggles].map(button => button.getAttribute('aria-expanded'))).toEqual(['true', 'false'])
+})
 
 it('语义搜索区分直接匹配、所属套装和相关设计，切换分类及视图无需重新检索', async () => {
   const clicks: unknown[] = []
@@ -398,7 +433,7 @@ it('快速匹配将部分命中单列，用户主动转入 AI 后才按原句和
     } : { ...base, verification_status: 'verified', field_labels: searchLabels, products: [sampleHit] }))
   }))
   mount(<SearchPage />)
-  set(host.querySelector('select[aria-label=中标状态]')!, 'false')
+  set(host.querySelector('select[aria-label=项目分类]')!, 'false')
   const query = '蓝色 蓝牙音箱'
   submitSearch(query)
   await until(() => host.textContent!.includes('仅命中部分关键词'))
@@ -541,7 +576,7 @@ it('可多选重点字段、选择权限范围内建议、修改强度、自动�
   expect(buttonByText('自动判断')?.getAttribute('aria-pressed')).toBe('true')
   expect(buttonByText('结构')).toBeUndefined()
   set(host.querySelector('textarea')!, '蓝色蓝牙音箱')
-  set(host.querySelector('select[aria-label=中标状态]')!, 'true')
+  set(host.querySelector('select[aria-label=项目分类]')!, 'true')
   clickButton('主色'); clickButton('更多字段'); clickButton('材质'); clickButton('结构'); clickButton('结构')
   for (const name of ['商品名称', '尺寸', '工艺', '物料名称', '商品描述']) expect(buttonByText(name)).toBeDefined()
   clickLabel('选择已有材质')

@@ -12,6 +12,7 @@ import { SubmissionStatus, useSubmission } from '../components/review/Submission
 import { IngestPanel } from '../components/IngestPanel'
 import { TerminateBatchButton } from '../components/TerminateBatchButton'
 import { ThumbnailPreview } from '../components/ThumbnailPreview'
+import { UploadQueueStatus } from '../components/UploadQueueStatus'
 
 const initialLabels: Record<string, string> = { category: '品类', material: '材质', color: '主色', style: '风格', festival: '节日场景', audience: '受众群体', usage_scene: '使用场景', size: '尺寸', craft: '工艺', material_name: '物料名称', structure: '结构' }
 
@@ -37,7 +38,7 @@ export function BatchDetailPage() {
   const user = useAuthStore(state => state.user)
   const query = useQueryClient()
   const batch = useQuery({ queryKey: ['batch', id], queryFn: () => getBatch(id), refetchOnWindowFocus: true, enabled: Number.isInteger(id) && id > 0, retry: false,
-    refetchInterval: result => ['AI 处理中', '入库中'].includes(result.state.data?.status ?? '') ? 1000 : false,
+    refetchInterval: result => result.state.data?.queued ? 3000 : ['AI 处理中', '入库中'].includes(result.state.data?.status ?? '') ? 1000 : false,
   })
   const showSubmission = ['待核对', '已驳回', '待初审', '待终审', '入库中', '入库异常', '已入库'].includes(batch.data?.status ?? '')
   const submission = useSubmission(id, showSubmission, receipt => {
@@ -82,6 +83,7 @@ export function BatchDetailPage() {
       </span>}
     </div>
     {showSubmission && <SubmissionStatus state={submission} />}
+    {value.queued && <UploadQueueStatus batch={value} />}
     {kind && value.project_id && <Link to={`/projects/${value.project_id}/operations`} className="ui-button ui-secondary mt-3">查看正式资产与操作</Link>}
     {!light && <p className="mt-4 break-all text-sm">推荐位置：{value.recommended_path || '位置待定'}</p>}
     {value.status === 'AI 处理中' && value.pause_reason && <UnderConstruction>{value.pause_reason}</UnderConstruction>}
