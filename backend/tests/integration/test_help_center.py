@@ -80,12 +80,13 @@ def test_help_allowlist_blocks_spa_fallback_and_unlisted_files(settings, tmp_pat
     static.mkdir()
     (static / "index.html").write_text("spa")
     (tmp_path / "manual.pdf").write_text("outside")
-    for name in ("secret.key", "internal.pdf", "other.html", "lesson-07.mp4"):
+    private = ("secret.key", "internal.pdf", "other.html", "lesson-07.mp4", ".manual-v1.1.29.rollback.zip")
+    for name in private:
         (root / name).write_text("private")
     (root / "admin.pdf").mkdir()
     (root / "manual.pdf").hardlink_to(tmp_path / "manual.pdf")
     with TestClient(create_app(settings, static_dir=static, config_file=tmp_path / "config.yaml")) as client:
-        for name in ("secret.key", "internal.pdf", "other.html", "lesson-07.mp4", "admin.pdf", "manual.pdf",
+        for name in (*private, "admin.pdf", "manual.pdf",
                      "sub/manual.pdf", "%2e%2e/manual.pdf", "%2e%2e%5cmanual.pdf", "manual.pdf%3Asecret",
                      "lesson-00.mp4", "cover.jpg", "index.html"):
             result = client.get(f"/help/{name}")

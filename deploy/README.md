@@ -2,7 +2,7 @@
 
 [下载 v1.1.29 应用包和校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.29)。请选择与现有部署方式相同的包。升级前先暂停写入并备份数据、配置和密钥。[版本变更日志](../docs/CHANGELOG.md)
 
-本文适用于 v1.1.29。数据库目标为 `0033_project_categories`。两种应用包和独立帮助包分别配有 SHA-256 校验文件，使用前核实包名、版本和摘要。
+本文适用于 v1.1.29。数据库目标为 `0033_project_categories`。两种应用包、基础帮助包与手册更新包分别配有 SHA-256 校验文件，使用前核实包名、版本和摘要。
 
 | 核对项 | Windows Docker Desktop | Windows 原生服务 |
 |---|---|---|
@@ -17,12 +17,12 @@
 
 ## 帮助资料一次安装
 
-Windows 原生服务和 Docker Desktop 共用同一份 `nas-workbench-help-v1.1.27.zip`。v1.1.27 是教材版本，应用自 v1.1.28 起提供帮助入口。先安装或升级工作台，再安装一次资料。资料未就绪时登录与业务照常运行。
+**已能看视频的主机直接[单独更新操作手册](#单独更新操作手册)。** 新主机先安装工作台，再安装一次基础帮助包 `nas-workbench-help-v1.1.27.zip`，最后应用手册更新包。Windows 原生服务和 Docker Desktop 共用这两份资料包。工作台从 v1.1.28 起提供帮助入口，资料未就绪时登录与业务照常运行。
 
 1. 在工作台主机上核对独立 ZIP 的 SHA-256，完整解压到应用安装目录以外的本地目录。打开管理员 Windows PowerShell，进入解压目录。
 2. 按当前部署方式选择下列一条命令。原生服务使用自定义根目录时，在命令末尾追加 `-Root 'D:\NASDesignWorkbench'`，替换为实际安装根目录。
 3. 刷新登录页，在「帮助」打开「操作手册」，尝试阅读和下载 PDF。登录后从上传页面打开「视频教学」，核对是否从上传课开始播放，试搜「钉图」跳到对应片段。浏览器若限制自动出声，点「开启解说」。也可直达 `/help/`。
-4. 保留资料包和摘要。日常升级只安装应用，保持帮助目录或卷不变。换机器时如缺失，可重新安装独立包。脚本重复执行时核验现有文件、补缺并拒绝覆盖不同文件。若安装后仍显示未就绪，检查卷名、目录位置与读取权限，再刷新页面。
+4. 保留两个资料包和摘要。日常升级只安装应用，保持帮助目录或卷不变。基础安装脚本重复执行时仅补齐同版缺件，拒绝覆盖已升级的手册。若安装后仍显示未就绪，检查卷名、目录位置与读取权限，再刷新页面。
 
 ```powershell
 # Docker Desktop
@@ -35,6 +35,37 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Help.ps1 -Targ
 **存放与隔离**　原生服务从安装根目录下的 `help` 读取，默认路径是 `%ProgramData%\NASDesignWorkbench\help`，与 `releases` 并列。Docker 单独使用 `nas-design-workbench-help` 卷，应用按只读方式挂载到 `/workbench-help`。该卷不在业务卷、业务库备份或镜像内。回退到 v1.1.27 时旧应用没有入口，资料可保留待下次升级沿用。在开发环境可用 `NASWB_HELP_DIR` 指向解压后的 `help` 目录。
 
 登录前也允许查阅教学资料。只使用适合授权内网全员查看的样例，不把正式项目、NAS 目录、系统配置或内部日志设为资料目录。服务只开放包内明确列出的 16 个文件。
+
+## 单独更新操作手册
+
+[下载独立更新包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip) 和[同名校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip.sha256)。只需更新图文时，保持应用和原帮助目录或卷可用。新主机需先用留存的基础包安装帮助资料。
+
+`nas-workbench-manual-v1.1.29.zip` 更新帮助首页、完整手册、五份岗位分册和一张交接检查表。视频、封面、分课目录和解说沿用 v1.1.27。更新包依赖上面的基础帮助包。无需重建镜像或重启工作台。
+
+在工作台主机的管理员 PowerShell 中进入下载目录。核对同名 `.zip.sha256` 来自可信发布渠道。校验失败时停止。把更新包解压到安装根以外的新目录。
+
+```powershell
+$zip = 'nas-workbench-manual-v1.1.29.zip'
+$expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) { throw '手册包校验失败' }
+Expand-Archive -LiteralPath $zip -DestinationPath '.\manual-v1.1.29' -ErrorAction Stop
+Set-Location '.\manual-v1.1.29'
+```
+
+按部署方式只执行下面一条。原生服务安装根有变时追加 `-Root 'D:\NASDesignWorkbench'`，替换为实际路径。
+
+```powershell
+# Docker Desktop
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Target Docker
+
+# Windows 原生服务
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Target Windows
+```
+
+- **检查结果**　刷新登录页或工作台顶栏的「帮助 → 操作手册」，也可访问 `/help/?view=manual`。确认手册 v1.1.29、视频 v1.1.27。试读上传分册中的四类项目和排队说明，下载业务分册，播放原视频。
+- **下载模板**　在「上传人操作手册」卡片点击「下载空文件夹模板」。解压 `上传项目空文件夹模板-v1.1.29.zip`，确认项目目录内有八个空子文件夹，包括 `05 详情页` 和 `中间过程文件`。模板嵌在首页中，无需单独挂载或开通下载路由。
+- **中断与异常**　脚本校验更新包和原资料，先将旧首页与七份 PDF 备份到帮助目录或原帮助卷中的 `.manual-v1.1.29.rollback.zip`，再逐文件替换，最后更新首页。该备份不通过 `/help/` 开放。进程中断后可重试同一命令。遇到缺失文件、未知内容或摘要异常时，核对基础包、更新包和备份。不要清空帮助卷或将 ZIP 直接覆盖到应用目录。
+- **回退手册**　在同一解压目录，给刚才执行的更新命令追加 `-Action Rollback`。脚本恢复 v1.1.27 首页与 PDF，校验后清理回退包。此操作只涉及帮助资料。应用升级或回退也不会自动改变手册版本。
 
 ## Windows Docker 离线部署
 

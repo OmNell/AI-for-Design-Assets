@@ -1,5 +1,15 @@
 # 开发与版本变更日志
 
+## 图文手册与设计文档 · 2026-12-17
+
+[下载独立手册更新包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip.sha256) · [Windows 与 Docker 更新步骤](../deploy/README.md#单独更新操作手册)
+
+在 v1.1.29 发行页追加手册更新包与校验文件。应用标签仍指向 `4e2f22a`，原 Windows 和 Docker 安装包、数据结构及视频保持不变。更新包 SHA-256 为 `adb3eca02f3f47ed449ac6bffc425b5cd8ac1e8b0177b1ba1844069e1e9cf1a3`。
+
+- 对照现行预检、队列、审核、下载与搜索页面修订设计文档。核对 56 张表、540 列、45 个触发器和 147 个路径模板上的 165 个 API 操作，更新源码定位和现场验收步骤。
+- [图文总册](岗位操作手册.md)扩为 27 页。更新上传、初审、终审、业务和管理员五份分册及交接表。新增目录树、八个文件夹的用途和示例、排队续传、搜索详情折叠、选择下载和整项目下载。
+- [独立手册更新包](../deploy/README.md#单独更新操作手册)增加空文件夹模板。Windows 原生和 Docker 共用同一更新包，支持回退。原有七段视频、章节、封面和解说继续使用。
+
 ## v1.1.29 · 2026-12-16
 
 [下载应用和校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.29) · [查看自上次发布以来的代码差异](https://github.com/OmNell/AI-for-Design-Assets/compare/v1.1.27...v1.1.29) · [部署与回退](../deploy/README.md)

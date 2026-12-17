@@ -57,6 +57,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Help.ps1 -Targ
 
 在登录页和登录后的顶栏分别打开「帮助」。检查手册能打开，教学视频可播放、选课和拖动进度。登录前也能查看资料，请只使用适合内网全员阅读的内容。另存帮助包供新主机恢复。业务数据卷和备份不包含本卷中的资料。若卷归属校验失败，先检查卷的来源，不要改标签或删除卷。
 
+**图文手册更新**　已有完整基础帮助资料时，校验并解压独立的 nas-workbench-manual-v1.1.29.zip。在该包目录依照 README.txt 运行以下命令。它只更新帮助首页和七份 PDF，保留原视频。刷新「帮助 → 操作手册」，核对版本和上传人空模板。需要回退手册时在同一条命令末尾追加 -Action Rollback。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Target Docker
+```
+
 ## 5. 数据与日常维护
 
 首次安装使用命名卷 `nas-design-workbench-state-v129-clean`。服务通过 `NASWB_CONFIG` 读取 `/state/configuration/config.yaml`。SQLite 和密钥在 `/state/data`。解压目录下的 YAML 仅作初始化输入，修改它、重复安装或仅重启容器不会重写卷内配置。

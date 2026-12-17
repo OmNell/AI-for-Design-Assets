@@ -1,6 +1,6 @@
 # 06 · 在现有项目上分阶段开发与验收
 
-适用 v1.1.27 · 2026-12-14 · 代码基线 `5bfcb2d`
+适用 v1.1.29 · 2026-12-17 · 代码基线 `4e2f22a` · 迁移头 `0033_project_categories`
 
 本手册供后续维护使用。WP00 至 WP14 已有实现。先选择受影响的工作包，结合现有测试给出可复现的变更目标。保留旧工作包编号，便于从[进度日志](PROGRESS.md)找到对应提交。首次搭建时的整套历史提示词可在[发行标签的原文](https://github.com/OmNell/AI-for-Design-Assets/blob/v1.1.27/docs/06-Codex分阶段提示词.md)查阅，不要重新初始化仓库。
 
@@ -9,6 +9,17 @@
 先复制通用段落，将方括号替换成具体需求。再接上相关工作包和验收段落。跨层变更应把相关模块一起核对。例如修改根目录解析，需同时检查预检、续传、正式路径、改名和巡检。
 
 > 请基于当前工作区实现 [用户目标]，保留既有修改。先读取 docs/AGENTS.md、docs/QUESTIONS.md 及相关现行规范，核实源码版本、迁移头、入口、权限、开关和前后端数据流。用 [最小输入] 复现 [实际结果]，预期为 [验收结果]。列出影响范围后完成修改及测试。使用隔离测试目录，保护真实 NAS、密钥和生产数据。同步受影响的说明，汇报修改、验证和剩余限制。
+
+### 按变更范围组合工作包
+
+| 本版相关变更 | 联合复核 | 最小验收样例 |
+| --- | --- | --- |
+| 四种项目分类 | WP01、04、08、09、11、12、13 | 旧库保留 0 和 1。上传选择暂停项目，终审改为自研项目，检查目录、档案、筛选和恢复。 |
+| 中间过程文件 | WP04、07、09、10、12 | 首次入库保留子目录，只有过程目录内的草稿图时预检阻断。老项目补充过程稿后可下载，商品数不增加。 |
+| 上传和计算排队 | WP04、05、07、09、10、11、13 | 两个账号各传一个项目，同时安排索引任务，核对执行顺序、断联让位和续传。 |
+| 单个、勾选和整项目下载 | WP02、03、10、13 | 清单生成后撤销一项权限，核对实际字节、缺失说明和日志。 |
+| 检索结果折叠 | WP10、11 | 同一页同时有单品与套装。单卡展开、查看评分和切换档位互不混淆。 |
+| 线上手册 | WP03、14 | 登录前后分别打开 PDF 和既有课程，手册更新后确认视频校验值不变。 |
 
 ## 一、基础环境与权限
 
@@ -22,7 +33,9 @@
 
 > 复核配置加载顺序、相对目录、密钥、日志、SQLite WAL、启动迁移及健康检查。做空库初始化、旧库副本升级、重复启动、异常配置与不可用数据库用例。历史密钥不可自动覆盖。新增表或字段同时更新数据字典及备份恢复校验。
 
-[入口](../backend/app/main.py) · [配置](../backend/app/config.py) · [数据库](../backend/app/db/database.py) · [启动回归](../backend/tests/integration/test_app.py)
+> 对照迁移头和 ORM 的四值映射。旧 0、1 和新增 2、3 均应正确往返，非法值在新增和修改时都应被拒绝。核对旧档案和冻结快照能读且未被升级过程重写。
+
+[分类迁移](../backend/alembic/versions/0033_project_categories.py) · [入口](../backend/app/main.py) · [配置](../backend/app/config.py) · [数据库](../backend/app/db/database.py) · [启动回归](../backend/tests/integration/test_app.py)
 
 ### WP02 · NAS 会话与文件
 
@@ -42,13 +55,17 @@
 
 > 使用 [目录样例] 验证前后端解析一致。覆盖短横线、旧下划线、含数字段的编号、历史 H 号、企业分部、项目同名、空目录及最终路径长度。核对阻断、提醒和已确认项。验证分片重放、校验失败、断网恢复、登录自然过期、主动退出、同设备和跨设备边界。
 
-[命名规则](01-命名规范.md) · [解析器](../backend/app/services/project_folder.py) · [上传测试](../backend/tests/integration/test_upload.py)
+> 对已中标、未中标、暂停项目和自研项目使用同一目录样例。测试缺少「中间过程文件」的 P08 提醒、同名文件冲突、嵌套草案保留及旧版 01 名称。分别验证新建排队、取消排队保留进度、轮到后续传证明和终止批次。
+
+[上传页面](../frontend/src/pages/UploadPage.test.tsx) · [命名规则](01-命名规范.md) · [解析器](../backend/app/services/project_folder.py) · [上传测试](../backend/tests/integration/test_upload.py)
 
 ### WP05 · 后台任务和主图缓存
 
 > 检查任务入队、执行、异常恢复、暂停和重复执行。核对不同尺寸缩略图、EXIF 处理、指纹绑定、缓存失效、读取鉴权和缺图重建。分别模拟进程中断、损坏原图和临时会话丢失，确认旧图不能冒充新版。
 
-[任务服务](../backend/app/services/jobs/) · [缩略图任务回归](../backend/tests/integration/test_thumbnails_jobs.py)
+> 在单服务进程中交错发起两个上传、送审核验、索引和指纹计算，记录开始和释放时间。验证重任务不会重叠，等候不计执行尝试。覆盖断联、重启、超时、同步校验忙碌和嵌套校验。确认同批次并行传文件不会放行另一个项目。
+
+[计算队列](../backend/app/services/compute.py) · [调度测试](../backend/tests/unit/test_jobs.py) · [任务服务](../backend/app/services/jobs/) · [缩略图任务回归](../backend/tests/integration/test_thumbnails_jobs.py)
 
 ### WP06 · 预描述、视觉打标和字段
 
@@ -68,19 +85,25 @@
 
 > 复核普通成员对行业、企业、简称的维护，测试停用、并发版本和业务只读。对审批另测领取冲突、逐件确认、路径核定、驳回重提、发起人兼任审核、同轮双人隔离和终审前终止。保留审核意见及路径调整记录。
 
+> 验证初审、终审的「资料夹」显示过程文件数量，「存放位置」显示当前路径或归属待定提示。终审调整分类时检查路径权限和前后值。标注随驳回送达，不能将通过时的未发草稿当作已发意见。
+
 [企业树测试](../backend/tests/integration/test_company_map.py) · [审核测试](../backend/tests/integration/test_two_stage_review.py)
 
 ### WP09 · 首次发布
 
 > 针对 [执行阶段] 注入中断，验证身份预分配、文件与档案、关系、综合向量、发布凭据和数据库可见性的先后顺序。检查原终审恢复、重复运行、已完成项复用及部分失败不可见。独立字段索引的缺失不得误作首次综合向量成功。
 
-[首次入库](../backend/tests/integration/test_ingest.py) · [一致性](../backend/tests/integration/test_ingest_consistency.py) · [存储规则](05-数据存储与向量关系.md)
+> 核对四类目录、终审调整、缺失标准资料夹补齐、过程稿指纹和首次入库可见性。核验项目档案中的分类类型及当前项目筛选，普通过程资料不生成商品。
+
+[分类与入库测试](../backend/tests/integration/test_project_categories.py) · [首次入库](../backend/tests/integration/test_ingest.py) · [一致性](../backend/tests/integration/test_ingest_consistency.py) · [存储规则](05-数据存储与向量关系.md)
 
 ### WP10 · 资产访问和二创
 
 > 区分工作台正式项目与 NAS 实时目录。逐入口检查预览、下载、永久链接、范围请求、旧版身份、异常提示和访问留痕。二创另测默认关闭、授权来源、会话归属、生成前确认、方案变更、原图外发权限及导出边界。
 
-[正式资产](../backend/tests/integration/test_catalog_access.py) · [实时浏览](../backend/tests/integration/test_nas_browser.py) · [二创](../backend/tests/integration/test_product_remix.py)
+> 分别测试正式项目内勾选、整个项目、实时 NAS 勾选和逐个下载。覆盖不同会话、重复领取、清单过期、路径冲突、领取前关闭开关、部分不可读、全部失败和发送中断。比对 ZIP 成员、空目录、未完成说明和按文件记录的回执。
+
+[打包下载测试](../backend/tests/integration/test_download_bundles.py) · [正式资产](../backend/tests/integration/test_catalog_access.py) · [实时浏览](../backend/tests/integration/test_nas_browser.py) · [二创](../backend/tests/integration/test_product_remix.py)
 
 ### WP11 · 检索与索引
 
@@ -88,11 +111,13 @@
 
 > 测试 90、70、50、30 边界、空档跳过、数据跨页、会话失效、权限变化及重试。展开不得再次调用模型。覆盖旧库未建字段索引、构建中断、发布增量、模型切换、失败回退和计量。使用匿名考卷，分别记录应返、可返、禁返、顺序与费用，不把余弦值当作概率。
 
-[检索方案](04-检索方案.md) · [端到端测试](../backend/tests/integration/test_search_v21.py) · [索引回归](../backend/tests/integration/test_field_indexes.py) · [评分规则](AI检索-评分规则.md)
+> 用网格和列表检查四类项目筛选、长名称、入选依据、标签、关系及受权限控制的入口。单卡「展开详情」保留检索结果和排序，点击匹配度打开评分详情。调整筛选后再应用新条件。
+
+[检索页面测试](../frontend/src/pages/SearchPage.test.tsx) · [检索方案](04-检索方案.md) · [端到端测试](../backend/tests/integration/test_search_v21.py) · [索引回归](../backend/tests/integration/test_field_indexes.py) · [评分规则](AI检索-评分规则.md)
 
 ### WP12 · 入库后操作
 
-> 核对草稿类型、互斥范围、源文件指纹和目标路径。分别测试纯资料补充、换图、变更标签和成员、移动、作废、恢复以及两种物理删除路径。验证预览和实际执行范围一致，保留原商品身份、历史、旧链接和恢复检查点。失败期间检查旧版本的可访问性。
+> 核对草稿类型、互斥范围、源文件指纹和目标路径。分别测试纯资料补充、换图、变更标签和成员、移动、作废、恢复以及两种物理删除路径。验证预览和实际执行范围一致，保留原商品身份、历史、旧链接和恢复检查点。失败期间检查旧版本的可访问性。补充「中间过程文件」时核对旧项目目录兼容与同名历史文件保护。项目移动或恢复变更分类时核对四类归属和权限。
 
 [申请测试](../backend/tests/integration/test_postop_drafts.py) · [执行测试](../backend/tests/integration/test_postop_execution.py) · [范围清单](../backend/tests/unit/test_postop_manifest.py)
 
@@ -108,7 +133,9 @@
 
 > 仅在本次要求发布时迭代版本。核对远端和本地差异、变更日志、依赖锁、前后端版本、迁移头和源卷版本。用同一提交构建原生服务包与 Docker 离线包，核对摘要和镜像身份，演练旧卷复制、健康检查与回退。明确区分打包验证与 Windows 实机验证。发布后复核标签、附件与下载地址。
 
-[部署手册](../deploy/README.md) · [版本检查](../backend/tests/unit/test_release_version.py) · [Docker 兼容测试](../backend/tests/unit/test_windows_docker_release.py)
+> 帮助目录和 Docker 独立帮助卷跨版本复用。在 v1.1.27 基础帮助包副本上验证 v1.1.29 手册更新和回退。核验新首页、上传人模板、总册、五份角色分册和检查表。模板解压后应有一个待改名的根目录和八个空的同级子目录。保留封面、课程章节和七段原视频。分别检查登录页和登录后的入口、PDF 阅读与下载、视频定位和缺资料提示。独立资料不随应用镜像重复分发。
+
+[手册更新](../deploy/README.md#单独更新操作手册) · [资料包测试](../backend/tests/unit/test_help_package.py) · [帮助服务测试](../backend/tests/integration/test_help_center.py) · [部署手册](../deploy/README.md) · [版本检查](../backend/tests/unit/test_release_version.py) · [Docker 兼容测试](../backend/tests/unit/test_windows_docker_release.py)
 
 ## 验收与交接模板
 

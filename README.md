@@ -6,7 +6,7 @@
 
 | 你现在要做什么 | 从哪里开始 |
 |---|---|
-| 学习和查阅操作手册 | 登录页或工作台顶栏「帮助」→「操作手册」或「视频教学」。见[帮助资料部署](deploy/README.md#帮助资料一次安装) |
+| 学习和查阅操作手册 | 登录页或工作台顶栏「帮助」→「操作手册」或「视频教学」。在上传人卡片下载八个空文件夹的模板。见[手册与岗位索引](docs/岗位操作手册.md) |
 | 整理文件和发起入库 | [文件夹示例与命名](docs/01-命名规范.md) · [上传、审核、补充和作废](docs/02-入库流程.md) |
 | 操作业务页面 | [导航与角色](docs/V1.1-前端改造.md) · [智能检索](docs/04-检索方案.md) · [库内产品二创](docs/库内产品二创-试用与验收.md) |
 | 安装、升级或恢复 | [Windows 和 Docker 手册](deploy/README.md) · [字段索引升级](docs/AI检索-字段索引升级.md) · [开关与影响](docs/WP01-WP14功能开关设计.md) |
@@ -22,7 +22,9 @@
 | Windows x64 上的 Docker Desktop，Linux 容器 | `nas-design-workbench-v1.1.29-windows-docker-update.zip` | 含 linux/amd64 镜像。[首次安装](deploy/windows-docker/INSTALL.md)用 `Install.ps1`。已有 v1.1.17 至 v1.1.28 实例按[升级说明](deploy/windows-docker/升级说明.txt)用 `Upgrade.ps1 -Action Apply`。 |
 | Windows 原生服务 | `nas-workbench-v1.1.29-windows.zip` | 需要 Python 3.12、NSSM 和依赖源。按[部署手册](deploy/README.md)选择原生安装或原生升级。 |
 
-**独立帮助资料包**　应用安装或升级后，首次启用帮助时解压 `nas-workbench-help-v1.1.27.zip` 并按[一次性安装说明](deploy/README.md#帮助资料一次安装)执行。资料版本独立。后续升级只换应用包，沿用现有帮助资料。
+**操作手册 v1.1.29 · 2026-12-17**　已安装帮助资料的主机请用[独立更新包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip)和[校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip.sha256)按说明[单独更新手册](deploy/README.md#单独更新操作手册)。新主机先[安装 v1.1.27 基础包](deploy/README.md#帮助资料一次安装)。视频、解说与章节保持原版。应用日常升级继续复用独立帮助目录或卷。
+
+上传人从「帮助 → 操作手册 → 下载空文件夹模板」取模板。解压后改成真实的 `立项编号-企业名称-项目名称`。总册第 3–4 页有八个同级目录的示例。首次至少放一张单品或套装主图。排队和续传见第 7 页，项目下载见第 22 页。
 
 按现有部署方式选一个应用包，核对 SHA-256，停写并备份数据库、配置、密钥及原安装目录。Docker 在数据卷副本上迁移，保留原卷和镜像。回退前先处理新版新增数据。原生服务回退也需要与旧程序匹配的数据库和密钥。不要让两个实例同时向同一套 NAS 业务区写入。
 
@@ -120,7 +122,7 @@ python -m pytest -q
 npm --prefix frontend run check
 ```
 
-本版后端与部署探针回归 923 项通过，另补测 2 项独立资料包校验，15 项现场测试按默认条件排除，前端 301 项通过。已在浏览器核实帮助入口、视频播放与 PDF 阅读和下载。Windows 主机与 Docker Desktop 实机安装、回退及现场 ACL 另行验收，记录见[验收清单](docs/V1-验收报告.md)。
+v1.1.29 发布时前端 312 项通过。2026-12-17 后端与部署探针通过 953 项，另按默认配置排除 15 项需要现场 NAS 或百炼的用例。12 月 17 日的教材复核覆盖登录前后帮助入口、七份 PDF 下载、文件夹模板、独立更新和回退。Windows 主机与 Docker Desktop 实机安装、回退及现场 ACL 另行验收，记录见[验收清单](docs/V1-验收报告.md)。
 
 ### 检索验收
 

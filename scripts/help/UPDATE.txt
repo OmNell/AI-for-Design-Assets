@@ -1,0 +1,41 @@
+设计资产工作台 · 操作手册 v1.1.29 更新说明
+
+本包更新帮助首页、完整手册、五份岗位分册和单批交接检查表。视频、封面、章节、解说沿用 v1.1.27。
+先在工作台主机上确认系统已升级到 v1.1.29，且已装过 nas-workbench-help-v1.1.27.zip。
+新主机请先执行该基础包的 Install-Help.ps1。原来能正常打开帮助的主机直接执行以下步骤。
+请保留两个资料包与各自的 SHA-256 文件，应用日常升级无需重复安装。
+
+一、准备
+在 Windows 主机上使用管理员 PowerShell 进入下载目录，确保 ZIP 和对应的 .zip.sha256 文件来自可信发布渠道。
+执行以下命令。校验错误时停止，不要执行解压目录中的程序。目标文件夹须是新目录，位于工作台安装目录之外。
+
+$zip = 'nas-workbench-manual-v1.1.29.zip'
+$expected = ((Get-Content -LiteralPath "$zip.sha256" -Raw).Trim() -split '\s+')[0]
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash -ne $expected) { throw '手册包校验失败' }
+Expand-Archive -LiteralPath $zip -DestinationPath '.\manual-v1.1.29' -ErrorAction Stop
+Set-Location '.\manual-v1.1.29'
+
+二、按部署方式执行一条命令
+
+Windows Docker Desktop（Linux 容器）
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Target Docker
+
+Windows 原生服务
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Target Windows
+
+原生服务用自定义目录时，追加 -Root 'D:\NASDesignWorkbench'，改成实际安装根目录。
+Docker 复用本机工作台镜像和 nas-design-workbench-help 卷。原生服务使用安装根下的 help 目录。
+请勿解压覆盖帮助目录，也不要手动删除卷、替换视频或调整服务权限。
+
+三、验证
+更新成功后无需重启。在登录页或工作台顶栏打开「帮助 → 操作手册」，刷新页面确认手册版本为 v1.1.29。
+在「上传人操作手册」卡片点击「下载空文件夹模板」。解压后将外层目录替换为本项目的“立项编号-企业名称-项目名称”，按分册示例放入文件。
+模板内置在帮助首页，含八个空子文件夹，其中“05 详情页”保留一个半角空格。“中间过程文件”用于草稿与修改稿。
+检查上传分册中的项目类别和排队说明，下载业务分册，再播放一节视频，确认仍为 v1.1.27 的课程。
+如已打开旧 PDF，请关闭该标签页后从帮助中心重新打开。
+
+四、重试与回退
+脚本校验已装资料和更新包，在原帮助卷或目录内保存 .manual-v1.1.29.rollback.zip，再逐份替换手册，最后更新首页。
+遇到进程中断可在同一解压目录重试。遇到缺件、未知版本、自定义文件或摘要异常应先核对原始资料及备份。
+需要回退手册时，在同一解压目录执行第二步的同一条命令，末尾追加 -Action Rollback。
+校验恢复完成后，脚本清理该回退包。刷新后手册和视频都为 v1.1.27。应用、项目、配置和业务数据不随手册回退。
