@@ -34,6 +34,7 @@ import { safeLoginReturn, canAccess, navigation, type NavigationItem } from './n
 
 
 const UsageDashboardPage = lazy(() => import('../pages/UsageDashboardPage').then(module => ({ default: module.UsageDashboardPage })))
+const BriefingsPage = lazy(() => import('../pages/BriefingsPage').then(module => ({ default: module.BriefingsPage })))
 const CompanyMapPage = lazy(() => import('../pages/CompanyMapPage').then(module => ({ default: module.CompanyMapPage })))
 const RemixPage = lazy(() => import('../pages/RemixPage').then(m => ({ default: m.RemixPage })))
 const FeatureFlagsPage = lazy(() => import('../pages/FeatureFlagsPage').then(module => ({ default: module.FeatureFlagsPage })))
@@ -101,6 +102,9 @@ function AuthBootstrap() {
         {item.path === '/search' ? <SearchPage /> : item.path === '/projects' ? <AssetsPage /> : item.path === '/admin/roles' ? <RolesPage /> : item.path === '/upload' ? <UploadPage /> : item.path === '/admin/nas-settings' ? <Suspense fallback={<p role="status">正在加载 NAS 存储设置…</p>}><NasSettingsPage /></Suspense> : item.path === '/settings' ? <AiSettingsPage /> : item.path === '/first-review' ? <QueuePage stage="first" /> : item.path === '/final-review' ? <QueuePage stage="final" /> : <PlaceholderPage title={item.label} />}
       </RoleGuard>} />)}
       <Route path="/admin/feature-flags" element={<FeatureGuard />} />
+      <Route path="/admin/briefings" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}>
+        <FeaturePage feature="ops.usage_dashboard"><Suspense fallback={<p role="status">正在读取运营简报…</p>}><BriefingsPage /></Suspense></FeaturePage>
+      </RoleGuard>} />
       <Route path="/admin/maintenance" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><Suspense fallback={<p role="status">正在读取维护页面…</p>}><MaintenancePage /></Suspense></RoleGuard>} />
       <Route path="/admin/recovery" element={<RoleGuard item={navigation.find(item => item.path === '/admin/roles')!}><Suspense fallback={<p role="status">正在读取资产恢复…</p>}><AssetRecoveryPage /></Suspense></RoleGuard>} />
       <Route path="/archive/repairs" element={<RoleGuard item={navigation.find(item => item.path === '/final-review')!}><Suspense fallback={<p role="status">正在读取修复申请…</p>}><ArchiveRepairsPage /></Suspense></RoleGuard>} />

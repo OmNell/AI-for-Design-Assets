@@ -20,6 +20,8 @@ class Event(NamedTuple):
 
 # 只收录明确允许的业务结果，不将每次受理、重试、已处理回执再计为一次变更。
 EVENTS = {
+    "修改简报设置": Event("config", "已更新运营简报或投递设置"),
+    "投递运营简报": Event("transfer", "钉钉简报投递记录，请在运营简报核查回执"),
     "登录": Event("access", "账号验证未通过，无法确认发起人身份"),
     "修改角色": Event("access", "已保存账号权限设置", True),
     "更换批次责任人": Event("access", "已调整批次责任人"),
@@ -74,6 +76,7 @@ REQUESTS = {
     "执行业务变更请求": "发布入库后操作", "执行临时区清理请求": "完成临时区清理",
 }
 OBJECTS = {
+    "briefing": "运营简报",
     "maintenance": "备份任务", "user": "账号", "job": "任务", "settings": "工作台设置", "company_map": "企业对照表",
     "batch": "批次", "batch_product": "批次商品", "project": "项目", "product": "商品",
     "file": "文件", "nas_file": "NAS 访问记录", "backup": "备份", "recovery": "恢复任务",

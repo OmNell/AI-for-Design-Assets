@@ -61,6 +61,7 @@ RECOVERABLE_KINDS = AI_KINDS | {"thumb"}
 DEFAULT_LIMITS = {"thumb": 2, "ingest": 1, "postop": 1, "inspection": 1, "backup": 1}
 # 外部模型的普通网络请求保留独立并发。批量计算、本地解码、全文件校验共用一个席位。
 HEAVY_JOBS = {
+    "briefing_collect": "运营简报统计",
     "thumb": "生成缩略图", "catalog_thumb": "重建缩略图", "review_submit": "提交核验",
     "ingest": "入库与指纹校验", "postop": "入库后变更", "inspection": "文件巡检",
     "backup": "数据备份", "embed_index": "向量化", "field_index": "字段向量化",
@@ -411,6 +412,8 @@ class JobQueue:
             if (job.kind == "thumb" and isinstance(job.payload, dict) and job.payload.get("batch_id")
                     and not admin_retryable(session, job)):
                 raise AppError("thumbnail_job_stale", "批次或主图已变化，请刷新并核对最新缩略图任务", 409)
+            if job.kind in ("briefing_collect", "briefing_analyze", "briefing_send"):
+                raise AppError("briefing_retry", "请在运营简报页重新生成或按投递回执重试", 409)
             if job.kind == "remix_prompt":
                 raise AppError("remix_retry_by_owner", "请由方案本人在二创页面重试生成", 409)
             if job.kind == "review_submit":

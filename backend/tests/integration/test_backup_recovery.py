@@ -80,11 +80,12 @@ def test_isolated_backup_staging_preserves_assets_and_rejects_old_login(maintain
             assert recovered.app.state.cipher.decrypt(key) == "模型测试密钥"
 
 
-def test_backup_with_matching_member_hashes_but_wrong_crypto_key_is_rejected(maintained, tmp_path):
+@pytest.mark.parametrize(("key", "field"), [("ai", "api_key_enc"), ("briefings", "secret_enc")])
+def test_backup_with_matching_member_hashes_but_wrong_crypto_key_is_rejected(maintained, tmp_path, key, field):
     flow, _, _, _ = maintained
     app = flow.client.app
     with app.state.database.session() as session:
-        session.add(Setting(key="ai", value={"api_key_enc": app.state.cipher.encrypt("源模型密钥")}, encrypted=True))
+        session.add(Setting(key=key, value={field: app.state.cipher.encrypt("源密钥")}, encrypted=True))
     assert flow.call("admin", "POST", "/api/admin/maintenance/backup/run").status_code == 202
     assert app.state.jobs.wait_idle(8)
     record = flow.call("admin", "GET", "/api/admin/backups").json()[0]

@@ -21,6 +21,7 @@ const linkClass = 'text-sm text-blue-700 underline underline-offset-4'
 const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区清理', batches: '批次管理', jobs: '后台任务', errors: '异常任务', logs: '操作日志', search: '搜索日志', settings: '系统参数', tools: '维护工具' }
 const kindNames: Record<string, string> = { moved: '违规移动', modified: '内容变化', unregistered: '未登记', missing: '文件丢失',
   thumb: '批次缩略图', ai_tag_batch: '批次打标', postop: '正式资产变更', ingest: '入库', asset_recovery: '资产恢复',
+  briefing_collect: '运营简报统计', briefing_analyze: '简报分析', briefing_send: '钉钉投递',
   archive_broken: '档案异常', inspection: '巡检', backup: '备份', catalog_thumb: '缩略图重建',
   embed_index: '向量候选索引', field_index: '独立字段向量', embedding: '商品向量', ai_stalled: 'AI 处理停滞', ai_tag_product: 'AI 识图', review_submit: '提交审核核验', remix_prompt: '二创提示词生成' }
 const time = (value: string | null, timeZone?: string) => value ?

@@ -36,9 +36,13 @@ def test_compose_install_upgrade_and_rollback_agree_on_release():
     assert f"Workbench {VERSION} is healthy" in install
     assert health in upgrade and f'$next = "{prefix}' in upgrade
     assert f"$volume -notmatch '^{prefix}[0-9a-f]{{32}}$'" in upgrade
-    assert STAGE["TARGET_SCHEMA"] == "0033_project_categories"
+    assert STAGE["TARGET_SCHEMA"] == "0034_briefings"
     assert f"('{STAGE['TARGET_SCHEMA']}',)" in upgrade
     assert "select revision from search_revision" in upgrade
+    assert "'briefings','briefing_deliveries'" in upgrade
+    assert "$schema = Get-SourceRevision $web.Config.Image $volume" in upgrade
+    assert "python $tag -c $clone $schema" in upgrade
+    assert "$null = Get-SourceRevision $model.services.web.image $model.volumes.state.name" in upgrade
     assert upgrade.index("if ($web.Config.Image -eq $tag) { throw") < upgrade.index("Invoke-Docker image load")
     assert f"$ImageName -eq '{image}'" not in upgrade
     notes = (DEPLOY / "升级说明.txt").read_text(encoding="utf-8")
@@ -72,6 +76,9 @@ def test_help_is_a_shared_read_only_volume_on_install_and_upgrade():
     for guide in ("升级说明.txt", "INSTALL.md"):
         text = (DEPLOY / guide).read_text(encoding="utf-8")
         assert volume in text and "Install-Help.ps1 -Target Docker" in text
+        assert "nas-workbench-help-v1.1.27.zip" in text
+        assert "nas-workbench-manual-v1.1.29.zip" in text and "Update-Manual.ps1 -Target Docker" in text
+        assert "AI 运营简报" in text and "告警" in text and "钉钉" in text
 
 
 @pytest.mark.parametrize(("patch", "schema"), [
@@ -82,6 +89,7 @@ def test_help_is_a_shared_read_only_volume_on_install_and_upgrade():
     (26, "0031_usage_upload_details"),
     (27, "0032_search_fields"),
     (28, "0032_search_fields"),
+    (29, "0033_project_categories"),
 ])
 def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
@@ -93,6 +101,7 @@ def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(pa
     assert re.fullmatch(pattern, prefix + "a1" * 16)
     assert not re.fullmatch(pattern, prefix + "clean-copy")
     assert not re.fullmatch(pattern, f"nas-design-workbench-state-v1{patch + 1}-clean")
+    assert not re.fullmatch(pattern, f"nas-design-workbench-state-v1{patch + 1}-" + "a1" * 16)
 
 
 def test_fresh_install_can_resume_but_does_not_overwrite_data(tmp_path):
@@ -140,15 +149,15 @@ def test_stage_preserves_original_and_checks_copied_schema(tmp_path, schema):
     assert STAGE["entries"](old) == before
 
 
-@pytest.mark.parametrize("schema", ["0031_usage_upload_details", "0032_search_fields"])
+@pytest.mark.parametrize("schema", ["0031_usage_upload_details", "0032_search_fields", "0033_project_categories"])
 def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_path, schema):
-    """迁移 v1.1.26 或复用 v1.1.27 数据时，保留原卷、档案、向量与索引。"""
+    """迁移 v1.1.26 至 v1.1.29 数据时，保留原卷、档案、向量与索引。"""
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import func, select
 
     from app.db.database import BACKEND_DIR, Database
-    from app.db.models import (AiCall, CatalogFile, FieldIndex, FieldVector, Job, Product,
+    from app.db.models import (AiCall, Briefing, BriefingDelivery, CatalogFile, FieldIndex, FieldVector, Job, Product,
                                ProductEmbedding, ProductFieldEmbedding, ProductTag, Project, SearchRevision, utcnow)
     from app.services.backup.format import inventory
 
@@ -164,11 +173,15 @@ def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_pa
         with source.engine.begin() as conn:
             config.attributes["connection"] = conn
             command.upgrade(config, schema)
-        has_fields = schema == "0032_search_fields"
+        has_fields = schema in {"0032_search_fields", "0033_project_categories"}
         revision = 0
         with source.session() as session:
             session.add(Project(id=1, project_code="P1", company_name="历史企业", won=True,
                                 project_name="历史项目", folder_name="P1_历史企业_历史项目"))
+            if schema == "0033_project_categories":
+                for identifier, category in enumerate(("paused", "self_developed"), 2):
+                    session.add(Project(id=identifier, project_code=f"P{identifier}", company_name="历史企业",
+                                        won=category, project_name="分类测试", folder_name=f"P{identifier}-历史企业-分类测试"))
             session.flush()
             session.add(CatalogFile(id=2, project_id=1, rel_path="杯.jpg", size=80, mtime=3,
                                     fingerprint="fixture", category="main"))
@@ -207,8 +220,10 @@ def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_pa
         assert all(upgraded[name] == data for name, data in original.items())
         assert upgraded["field_vectors"]["count"] == int(has_fields)
         with target.session() as session:
-            for model in (AiCall, Job):
+            for model in (AiCall, Job, Briefing, BriefingDelivery):
                 assert session.scalar(select(func.count()).select_from(model)) == 0
+            if schema == "0033_project_categories":
+                assert session.scalars(select(Project.won).order_by(Project.id)).all() == [True, "paused", "self_developed"]
             for model in (FieldIndex, FieldVector, ProductFieldEmbedding):
                 assert session.scalar(select(func.count()).select_from(model)) == int(has_fields)
             assert session.get(SearchRevision, 1).revision == revision

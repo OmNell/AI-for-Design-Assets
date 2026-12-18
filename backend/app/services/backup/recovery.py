@@ -65,6 +65,12 @@ def _backup_key(data: Path, source_config: Settings) -> SecretCipher:
                         raise BackupRecoveryError("备份数据库的加密配置不完整")
                     if token:
                         cipher.decrypt(token)
+                elif key == "briefings":
+                    token = json.loads(value).get("secret_enc")
+                    if encrypted and not token:
+                        raise BackupRecoveryError("备份数据库的机器人加密配置不完整")
+                    if token:
+                        cipher.decrypt(token)
                 elif encrypted:
                     raise BackupRecoveryError("备份含有当前版本不支持核验的加密设置")
         return cipher

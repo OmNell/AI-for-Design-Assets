@@ -453,6 +453,7 @@ class CleanupPlan(Record, Base):
 class AccessLog(Base):
     __tablename__ = "access_logs"
     __table_args__ = (UniqueConstraint("session_id", "kind", "target_id", "logical_id"),
+                      Index("ix_access_ts", "ts"),
                       Index("ix_access_session_file", "session_id", "kind", "target_id", "ts"))
     id: Mapped[int] = mapped_column(primary_key=True)
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -702,3 +703,36 @@ class SearchRevision(Base):
     __tablename__ = "search_revision"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     revision: Mapped[int] = mapped_column(Integer)
+
+
+class Briefing(Record, Base):
+    """手动生成可留多份，定时任务和预警按业务时段去重。"""
+    __tablename__ = "briefings"
+    slot: Mapped[str | None] = mapped_column(String, unique=True)
+    kind: Mapped[str] = mapped_column(String, index=True)
+    start: Mapped[date] = mapped_column(Date)
+    end: Mapped[date] = mapped_column(Date)
+    title: Mapped[str] = mapped_column(String)
+    source: Mapped[str] = mapped_column(String)
+    requested_by: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String)
+    mode: Mapped[str | None] = mapped_column(String)
+    error: Mapped[str | None] = mapped_column(String)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    options: Mapped[dict] = mapped_column(JSON)
+    data: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+
+
+class BriefingDelivery(Record, Base):
+    __tablename__ = "briefing_deliveries"
+    __table_args__ = (UniqueConstraint("report_id", "target_key"),)
+    report_id: Mapped[int] = mapped_column(ForeignKey("briefings.id"))
+    target_key: Mapped[str] = mapped_column(String)
+    label: Mapped[str] = mapped_column(String)
+    actor_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    revision: Mapped[int] = mapped_column(Integer)
+    automatic: Mapped[bool] = mapped_column(Boolean)
+    status: Mapped[str] = mapped_column(String)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    message: Mapped[str] = mapped_column(String, default="")

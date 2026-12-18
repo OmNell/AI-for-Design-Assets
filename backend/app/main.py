@@ -44,6 +44,8 @@ from app.services.maintenance.settings import SystemService
 from app.api.auth import router as auth_router
 from app.api.features import router as features_router
 from app.api.usage import router as usage_router
+from app.api.briefings import router as briefings_router
+from app.services.briefings import BriefingService
 from app.services.usage import recover_searches
 from app.api.nas_browser import router as nas_browser_router
 from app.services.nas_browser import NasBrowser
@@ -213,9 +215,14 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             application.state.recovery_admin = recovery_admin
             jobs.register(RECOVERY_JOB, recovery_admin.handle, concurrency=1, retries=0, recoverable=False)
             jobs.register(APPLY_JOB, recovery_admin.handle, concurrency=1, retries=0, recoverable=True, exclusive=True)
+            briefings = BriefingService(application.state.auth, jobs, ai, application.state.cipher)
+            application.state.briefings = briefings
+            system.scheduler.add_job(briefings.scheduled, "interval", seconds=60, id="briefings",
+                                     coalesce=True, max_instances=1)
             jobs.start()
             ai.start()
             system.start()
+            briefings.scheduled()
             recovery_status.start()
             application.state.database_ready = True
             logger.info("工作台启动完成，模式：%s", config.mode)
@@ -280,6 +287,7 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
     application.include_router(auth_router)
     application.include_router(features_router)
     application.include_router(usage_router)
+    application.include_router(briefings_router)
     application.include_router(admin_router)
     application.include_router(maintenance_router)
     application.include_router(recovery_router)

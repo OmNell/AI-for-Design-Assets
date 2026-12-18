@@ -670,6 +670,29 @@ class AiClient:
         return self._run(model, "search_" + task, lambda: self._chat(
             model, payload, deadline=deadline, expect_json_object=True), deadline=deadline)
 
+    def briefing_once(self, instruction: str, data: dict, validate: Callable[[str], str]) -> str:
+        """单次简报调用。排队和流式响应共用墙钟预算，验收完成后记录实际用量。"""
+        model = self.config.model_text
+        if not model.strip() or not self.config.api_key_enc.get_secret_value():
+            raise AiCallError("请先设置百炼文本模型和 API Key")
+        deadline = time.monotonic() + min(30, self.config.timeout_s)
+        payload = self._chat_payload(model, {
+            "model": model, "temperature": 0, **_search_text_options(model, 768),
+            "messages": [{"role": "system", "content": instruction},
+                         {"role": "user", "content": json.dumps(data, ensure_ascii=False, allow_nan=False)}],
+        })
+
+        def action() -> _Result:
+            response = asyncio.run(self._bounded_response("/chat/completions", model, payload, deadline, "简报"))
+            result = self._chat_result(response, stream=bool(payload.get("stream")), diagnostics=False)
+            try:
+                return _Result(validate(result.value), result.usage)
+            except (ValueError, RecursionError):
+                raise _AttemptError("简报分析未通过校验", usage=result.usage,
+                                    error_type=AiResponseFormatError) from None
+
+        return self._run(model, "briefing", action, retries=0, deadline=deadline)
+
     def test_models(self) -> list[dict[str, object]]:
         rows: list[dict[str, object]] = []
         models = [("vision", self.config.model_vision), ("text", self.config.model_text), ("embed", self.config.model_embed)]
@@ -722,6 +745,17 @@ class FakeAiClient(AiClient):
     def remix_once(self, kind: str, instruction: str, data: dict, *, image: bytes | None,
                    deadline: float, before_request: Callable[[], None]) -> str:
         raise AiCallError("开发模式未连接二创模型；请在已配置百炼的试用环境中体验")
+
+    def briefing_once(self, instruction: str, data: dict, validate: Callable[[str], str]) -> str:
+        model = self.config.model_text or "fake-text"
+
+        def action() -> _Result:
+            if "fail" in model.casefold():
+                raise _AttemptError("假文本模型调用失败")
+            choices = [{"metric": item["key"], "action": 0} for item in data["metrics"][:data["limit"]]]
+            return _Result(validate(json.dumps({"highlights": choices})), {})
+
+        return self._run(model, "briefing", action, retries=0)
 
     def generate(self, image: bytes, fields: list[FieldDefinition], items: list[dict[str, object]] | None = None,
                  filename: str = "", batch_id: int | None = None, product_id: int | None = None, *, pre_description: str) -> str:

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
+import { MemoryRouter } from 'react-router'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useAuthStore } from '../stores/auth'
@@ -29,7 +30,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount()); cache.clear(); container.remove(); useAuthStore.getState().clear(); vi.unstubAllGlobals()
 })
-function mount() { act(() => root.render(<QueryClientProvider client={cache}><UsageDashboardPage/></QueryClientProvider>)) }
+function mount() { act(() => root.render(<MemoryRouter><QueryClientProvider client={cache}><UsageDashboardPage/></QueryClientProvider></MemoryRouter>)) }
 function click(text: string) {
   const node = [...container.querySelectorAll('button')].find(b => b.textContent === text)
   expect(node).toBeDefined(); act(() => node!.click())
@@ -125,6 +126,7 @@ function records(team = true) {
 it('管理员从成员进入文件明细，保留选中时间范围和实际上传人，按北京时间展示', async () => {
   const { requests } = records()
   await until(() => !!container.querySelector('.record-recent') && container.textContent!.includes('风景稿.psd'))
+  expect(container.querySelector('a[href="/admin/briefings"]')?.textContent).toContain('AI 运营简报')
   click('成员明细')
   await until(() => !!container.querySelector('.member-bar'))
   click('近 7 天')
@@ -144,6 +146,7 @@ it('普通用户只请求本人的上传，敏感记录和团队入口均不可�
   await until(() => !!container.querySelector('.usage-kpi'))
   expect(requests).toHaveLength(0)
   expect(container.textContent).not.toContain('敏感操作')
+  expect(container.querySelector('a[href="/admin/briefings"]')).toBeNull()
   expect(container.textContent).not.toContain('成员明细')
   expect(container.textContent).not.toContain('检索分析')
   click('我的上传')

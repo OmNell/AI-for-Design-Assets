@@ -24,5 +24,5 @@ export function canAccess(roles: Role[], item: NavigationItem): boolean {
 }
 
 export function safeLoginReturn(path: string): boolean {
-  return /^\/(?:usage|company-map|projects(?:\/\d+(?:\?remix=1)?)?|(?:products|files)\/\d+|remix(?:\/\d+)?|l\/[a-zA-Z0-9_-]+|review\/\d+|batches\/\d+\/(?:operation|review)|projects\/\d+\/operations)$/.test(path)
+  return /^\/(?:usage|admin\/briefings(?:\?report=[1-9]\d*)?|company-map|projects(?:\/\d+(?:\?remix=1)?)?|(?:products|files)\/\d+|remix(?:\/\d+)?|l\/[a-zA-Z0-9_-]+|review\/\d+|batches\/\d+\/(?:operation|review)|projects\/\d+\/operations)$/.test(path)
 }

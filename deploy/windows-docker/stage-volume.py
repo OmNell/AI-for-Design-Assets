@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 # 来源和迁移目标分开核验，已发布版本保留其原始表结构。
-TARGET_SCHEMA = "0033_project_categories"
+TARGET_SCHEMA = "0034_briefings"
 SCHEMAS = {
     "0027_company_map_retirement",
     "0028_action_receipts",
@@ -15,6 +15,7 @@ SCHEMAS = {
     "0030_usage_dashboard",
     "0031_usage_upload_details",
     "0032_search_fields",  # v1.1.27 与 v1.1.28 使用相同的表结构。
+    "0033_project_categories",  # v1.1.29
 }
 
 

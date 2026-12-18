@@ -1,5 +1,14 @@
 # 开发与版本变更日志
 
+## v1.1.30 · 2026-12-18
+
+[应用与校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.30) · [与 v1.1.29 比较](https://github.com/OmNell/AI-for-Design-Assets/compare/v1.1.29...v1.1.30) · [部署与回退](../deploy/README.md)
+
+- 使用看板和管理区增加管理员[运营简报](AI运营简报.md)，支持九个模块、日周月报、历史快照、定时任务和规则告警。
+- 百炼按匿名指标选择重点与建议，模型不可用时回退本地汇总。钉钉企业内部应用机器人支持群聊和个人目标、验证、测试、逐条预览与确认。简报计划、规则告警、AI 总结和钉钉外发默认关闭。
+- 数据库迁移至 `0034_briefings`，加入简报、逐目标回执和访问时间索引，更新备份密钥校验及 Docker 迁移检查。历史帮助包和视频保持原样。
+- Docker 升级支持从 v1.1.29 的 `0033_project_categories` 卷复制迁移。继续复用 v1.1.29 图文手册和 v1.1.27 视频，不重复打包。
+
 ## 图文手册与设计文档 · 2026-12-17
 
 [下载独立手册更新包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip) · [SHA-256 校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip.sha256) · [Windows 与 Docker 更新步骤](../deploy/README.md#单独更新操作手册)

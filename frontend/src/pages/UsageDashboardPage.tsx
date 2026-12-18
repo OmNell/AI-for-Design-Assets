@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ApiError } from '../api/client'
 import { getUsageDashboard, usageExportUrl, type UsageDay, type UsageRange, type UsageView, type Person } from '../api/usage'
@@ -95,7 +96,8 @@ export function UsageDashboardPage() {
   return <div className="usage-board">
     <header className="usage-heading"><div><h1 id="usage-title">使用看板</h1>
       <p>北京时间{end && ' · ' + (view !== 'overview' && span > 1 ? period.start + ' 至 ' : '') + end}{selected && (end === today ? ' · 截至 ' + asOf : view === 'overview' && selected.status === 'complete' ? ' · 全日统计' : '')}</p>
-    </div><div className="usage-controls">
+    </div><div className="usage-controls max-w-full flex-wrap">
+      {team && data?.can_view_team && <Link className="ui-button ui-secondary" to="/admin/briefings"><Icon name="file" />AI 运营简报</Link>}
       <div className="usage-toggle" role="group" aria-label="快捷日期"><button type="button" aria-pressed={!date || date===today} onClick={() => selectDate('')}>今天</button>
         <button type="button" aria-pressed={!!today && date === previousDay(today)} disabled={!today} onClick={() => today && selectDate(previousDay(today))}>昨天</button></div>
       <input className="field" aria-label="选择统计日期" title={view === 'overview' ? '统计日期' : '明细截止日期'} min="0002-01-01" type="date" value={displayedDate} max={today} onChange={event => {

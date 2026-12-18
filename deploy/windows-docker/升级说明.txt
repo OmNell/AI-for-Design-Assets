@@ -1,18 +1,18 @@
-设计资产工作台 · Windows Docker 离线升级 v1.1.29
+设计资产工作台 · Windows Docker 离线升级 v1.1.30
 
-本次升级将工作台更新至 v1.1.29。同版本覆盖会被阻止。升级前请备份并保留原安装目录。
+本次升级将工作台更新至 v1.1.30。同版本覆盖会被阻止。升级前请备份并保留原安装目录。
 发布提交 {{REVISION}}
 
 首次部署请阅读同一目录中的 INSTALL.md，使用 Install.ps1。以下步骤适用于已有实例升级。
 
 适用部署
-适用于通过工作台 Windows Docker 安装包部署的 v1.1.17 至 v1.1.28，包含 v1.1.17 送审热修版。v1.1.22、v1.1.23、v1.1.24、v1.1.25、v1.1.26、v1.1.27 和 v1.1.28 均支持从首次安装或升级安装的实例更新。运行环境为 Docker Desktop 的 Linux 容器（linux/amd64）。升级程序沿用当前工作台的端口、访问控制、公司配置、账号、角色、加密密钥和百炼设置。不会读取安装目录中用于首次初始化的 config.yaml。
+适用于通过工作台 Windows Docker 安装包部署的 v1.1.17 至 v1.1.29，包含 v1.1.17 送审热修版。v1.1.22 至 v1.1.29 均支持从首次安装或升级安装的实例更新。运行环境为 Docker Desktop 的 Linux 容器（linux/amd64）。升级程序沿用当前工作台的端口、访问控制、公司配置、账号、角色、加密密钥和百炼设置。不会读取安装目录中用于首次初始化的 config.yaml。
 
 升级前检查
 • 在本机 Windows PowerShell 5.1 或更高版本运行。使用 Docker Desktop 本机 Linux 引擎和本机命名管道，确认 docker compose version 可用。
 • 脚本要求有且仅有一个由安装包管理的 nas-design-workbench 项目 web 容器，/state 对应原安装程序管理的命名卷，镜像、卷名、分发标签和数据库版本须一致。
 • 在原路径保留安装目录、每一次生效的升级目录及 compose-*.yml 覆盖文件。不要在升级包目录直接运行 docker compose up。脚本从活动实例读取实际使用的 Compose 文件链。
-• 受支持的源数据库如下。v1.1.17 原版使用 0027_company_map_retirement，送审热修版和 v1.1.18 使用 0028_action_receipts，v1.1.19 使用 0029_product_remix，v1.1.20 至 v1.1.23 使用 0030_usage_dashboard，v1.1.24 至 v1.1.26 使用 0031_usage_upload_details，v1.1.27 和 v1.1.28 使用 0032_search_fields。自建卷或手工迁移的实例需先核对恢复方案。
+• 受支持的源数据库如下。v1.1.17 原版使用 0027_company_map_retirement，送审热修版和 v1.1.18 使用 0028_action_receipts，v1.1.19 使用 0029_product_remix，v1.1.20 至 v1.1.23 使用 0030_usage_dashboard，v1.1.24 至 v1.1.26 使用 0031_usage_upload_details，v1.1.27 和 v1.1.28 使用 0032_search_fields，v1.1.29 使用 0033_project_categories。自建卷或手工迁移的实例需先核对恢复方案。
 • 应用升级保留独立帮助卷 nas-design-workbench-help，只读挂载至 /workbench-help。首次升级至支持帮助的版本会自动创建空卷。若已存在同名卷且来源不符，升级会停止。NAS 上的正式文件、临时文件及备份有自己的版本和时点，请一并核对。
 
 升级步骤
@@ -21,22 +21,30 @@
 3. 在新解压目录打开 PowerShell。先检查原镜像、运行状态和卷名，记录后再明确执行 Apply。直接运行脚本不传参数也会执行 Apply。
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Status
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Apply
-4. 脚本校验镜像和迁移程序，停止原容器并确认没有其他运行容器占用原卷，以只读方式复制原卷到 nas-design-workbench-state-v129- 加随机编号的新卷。复制后核验文件摘要、SQLite 完整性、外键及源版本。新容器启动后，脚本检查服务健康状态并确认数据库版本为 0033_project_categories，检查字段索引表、搜索修订号及外键。v1.1.24 至 v1.1.26 从 0031_usage_upload_details 自动迁移。v1.1.27 和 v1.1.28 从 0032_search_fields 自动迁移，保留原项目分类和路径。旧卷和镜像均保留。
-5. 看到 Updated 与新卷名后，在浏览器访问原工作台地址下的 /api/health，确认 version 为 1.1.29，mode 为 prod，database_available 为 true。打开登录页「帮助」，用原账号登录后也应能在顶栏找到「帮助」。
-6. 仅在首次提供培训资料时，核验并完整解压独立帮助包，在帮助包目录运行以下命令。
+4. 脚本校验镜像和迁移程序，停止原容器并确认没有其他运行容器占用原卷，以只读方式复制原卷到 nas-design-workbench-state-v130- 加随机编号的新卷。复制后核验文件摘要、SQLite 完整性、外键及源版本。新容器启动后，脚本检查服务健康状态并确认数据库版本为 0034_briefings（从 v1.1.29 的 0033_project_categories 迁移时新增简报表、投递回执表和访问时间索引），检查简报表、投递回执表、字段索引表、搜索修订号及外键。v1.1.24 至 v1.1.26 从 0031_usage_upload_details 自动迁移。v1.1.27 和 v1.1.28 从 0032_search_fields 自动迁移，保留原项目分类和路径。旧卷和镜像均保留。
+5. 看到 Updated 与新卷名后，在浏览器访问原工作台地址下的 /api/health，确认 version 为 1.1.30，mode 为 prod，database_available 为 true。打开登录页「帮助」，用原账号登录后也应能在顶栏找到「帮助」。
+6. 仅在首次提供培训资料时，核验并完整解压独立基础帮助包 nas-workbench-help-v1.1.27.zip，在帮助包目录运行以下命令。
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Help.ps1 -Target Docker
    验证可查阅手册、播放视频、切换课程和拖动进度。登录前也能访问，请只使用适合内网全员阅读的资料。帮助卷单独保留，业务库备份不包含培训资料。后续应用升级沿用该卷，不需要重复安装。若暂不提供培训资料，不影响登录和业务功能。
-   更新图文手册时，核对并解压独立的 nas-workbench-manual-v1.1.29.zip，按包内 README.txt 在该目录执行 Update-Manual.ps1 -Target Docker，保留原视频。登录前后分别检查手册版本与上传人模板。应用回退不改变手册，手册回退由同一脚本追加 -Action Rollback 执行。
+   更新图文手册时，核对并解压独立的 nas-workbench-manual-v1.1.29.zip，按包内 README.txt 在该目录执行以下命令，保留原视频。
+   powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Target Docker
+   登录前后分别检查手册版本与上传人模板。应用回退不改变手册，手册回退由同一脚本追加 -Action Rollback 执行。
 7. 核对原账号角色、已存功能开关、历史项目、检索结果、送审单、永久链接、企业对照表和看板。若升级前处于恢复只读模式，须保留只读状态直到完成核验并确认同一 NAS 工作区只有一个写入实例。
+8. 在允许写入的环境中，以管理员进入「使用看板 → AI 运营简报」。任选已有统计数据的日期，生成日报并对照原看板，查看「钉钉预览」。简报、投递回执与密钥设置保存在应用数据卷。升级保留历史资产与向量，无需为简报重建索引。
+
+简报与钉钉（可选）
+• AI 总结、日周月计划、规则告警和钉钉推送默认关闭。定时任务按北京时间执行。AI 总结沿用已有百炼文本模型，模型不可用时保留本地统计。
+• 没有机器人也可在站内查阅。申请钉钉企业内部应用机器人后，确认容器能通过 HTTPS 访问 api.dingtalk.com。在可信内网通过 HTTPS 管理入口打开「简报设置」，填写 Client ID、Client Secret、Robot Code 和接收群聊 openConversationId 或成员 userId。保存后可验证应用凭据。确认「发送测试」会向授权目标真实发送消息。
+• 启用钉钉推送后，手动报告需单独确认发送。自动推送定时简报和规则告警互相独立。开启「自动记录告警」且接收人勾选「告警」时会自动发送告警。首次启用前核实接收范围。恢复只读环境暂停生成与投递。
 
 日常管理
-请保留当前更新目录及生成的 compose-*.yml。Status 只显示当前镜像、运行状态和活动卷。Stop 和 Start 要求当前镜像已是 1.1.29。按需选择一条命令，不要顺序执行全部动作。
+请保留当前更新目录及生成的 compose-*.yml。Status 只显示当前镜像、运行状态和活动卷。Stop 和 Start 要求当前镜像已是 1.1.30。按需选择一条命令，不要顺序执行全部动作。
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Status
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Stop
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Start
 
 回退
-在新版新增的记录会留在新版卷。请先暂停使用，备份或导出需要保留的新增记录，记下新版活动卷名，再执行
+新增的简报与回执会留在新版卷，已发送到钉钉的消息不会因回退而撤回。请先暂停自动推送、告警和业务写入，等待在途任务结束，备份或导出需要保留的新增记录，记下新版活动卷名，再执行
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Rollback
 Rollback 仅适用于本次升级创建的随机编号卷和配套覆盖文件。首次安装的 clean 卷不支持该操作。脚本切回上一步的镜像和原活动卷，新卷继续保留。旧版可能没有「帮助」入口，帮助卷保留至下次升级时复用。核对 Status、健康接口、卷名和原页面版本。回退后应使用原部署对应的运维工具。
 升级后新增的业务记录不会自动合并回旧库。若已发生入库、改稿或删除，请先核对新旧卷与 NAS 实际档案的一致性，再开放访问。不要让两套实例同时写入同一个 NAS 工作区。

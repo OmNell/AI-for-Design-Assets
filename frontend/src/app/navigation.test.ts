@@ -21,10 +21,12 @@ it('普通账号和终审账号都能从主导航维护企业对照表', () => {
 })
 
 it('登录后可返回原页，仅接受工作台内的路径', () => {
-  for (const path of ['/usage', '/company-map', '/remix', '/remix/17', '/projects/9?remix=1', '/products/12', '/files/10']) {
+  for (const path of ['/usage', '/company-map', '/remix', '/remix/17', '/projects/9?remix=1', '/products/12', '/files/10',
+    '/admin/briefings', '/admin/briefings?report=15']) {
     expect(safeLoginReturn(path)).toBe(true)
   }
-  for (const path of ['//elsewhere/12', '/products/12?next=//elsewhere', '/company-map?next=//elsewhere', '/remix/../other']) {
+  for (const path of ['//elsewhere/12', '/products/12?next=//elsewhere', '/company-map?next=//elsewhere', '/remix/../other',
+    '/admin/briefings?report=0', '/admin/briefings?report=15&next=//elsewhere']) {
     expect(safeLoginReturn(path)).toBe(false)
   }
 })
