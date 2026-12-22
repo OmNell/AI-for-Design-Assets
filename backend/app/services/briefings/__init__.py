@@ -60,7 +60,7 @@ class BriefingService:
         report = Briefing(kind=kind, start=start, end=end, title=f"{TITLES[kind]} · {span}",
             slot=f"{kind}/{start}" if scheduled else None, source="scheduled" if scheduled else "manual",
             status="queued", requested_by=actor, revision=cfg.revision,
-            options=cfg.model_dump(include={"sections", "ai_enabled", "depth"}))
+            options=cfg.model_dump(include={"sections", "ai_enabled", "depth", "ding_people"}))
         session.add(report)
         session.flush()
         self.jobs.enqueue("briefing_collect", {"report_id": report.id}, session=session)
@@ -78,10 +78,9 @@ class BriefingService:
             authorize(self.auth, session, report.requested_by)
             settings = self.auth.config
             data = stats.collect(session, report.start, report.end,
-                [*settings.usage.excluded_usernames, settings.nas.system_user], now=utcnow(), review=settings.review)
-            sections = report.options["sections"]
-            data["metrics"] = [m for m in data["metrics"] if m["section"] in sections]
-            data["sections"] = [s for s in data["sections"] if s["key"] in sections]
+                [*settings.usage.excluded_usernames, settings.nas.system_user], now=utcnow(),
+                review=settings.review, sections=report.options["sections"])
+            data["ding_people"] = report.options.get("ding_people", False)
         with self.write() as session:
             report = session.get(Briefing, ident)
             authorize(self.auth, session, report.requested_by)

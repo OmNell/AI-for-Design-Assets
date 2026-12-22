@@ -48,6 +48,8 @@ class Preferences(Revision):
     weekly: Schedule = Schedule(time="09:30")
     monthly: Schedule = Schedule(time="10:00")
     ding_enabled: bool = False
+    # 历史配置未授权外发人员和操作对象，升级时保留汇总推送。
+    ding_people: bool = Field(default=False, strict=True)
     auto_send: bool = False
     alerts_enabled: bool = False
     download_limit: int = Field(default=20, ge=1, le=10000, strict=True)

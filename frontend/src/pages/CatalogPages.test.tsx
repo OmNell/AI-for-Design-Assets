@@ -23,6 +23,8 @@ const brief = { id: 55, file_id: 75, kind: 'set', product_code: 'P001-001', disp
 const file = { id: 72, name: '中文设计.pdf', rel_path: '01定稿文件/中文设计.pdf', size: 1024, mtime: 1720000000000, status: 'active', link_url: domain + '/l/file', is_image: false }
 
 beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.open = true } })
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.open = false } })
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   query = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   host = document.createElement('div')
@@ -482,4 +484,90 @@ it('关闭正式下载后不展示整项目、资料夹与多选入口', async (
   expect(host.textContent).not.toContain('下载整个项目')
   expect(host.textContent).not.toContain('下载所选文件')
   expect(host.querySelector('input[aria-label="选择资料夹 01定稿文件"]')).toBeNull()
+})
+
+it('项目文件夹的列表和缩略图仅在点预览后获取 PDF，关闭释放，遇到 NAS 变更先确认', async () => {
+  const release = vi.fn()
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:project'), revokeObjectURL: release }))
+  const fetcher = mockFetch(url => {
+    if (url === '/api/projects/42') return { project, products_list: [], folders: [], history: [], logs: [] }
+    if (url === '/api/projects/42/files') return [file, { ...file, id: 74, name: '待处理.docx', can_preview: false, rel_path: '01定稿文件/待处理.docx' }]
+    if (url.startsWith('/api/files/72/preview?')) return url.includes('allow_changed=false')
+      ? Response.json({ code: 'content_changed', message: '文件已变化' }, { status: 409 })
+      : new Response('%PDF-1.5', { headers: { 'Content-Type': 'application/pdf' } })
+    return []
+  })
+  mount('/projects/42', <ProjectPage />)
+  await seen('01定稿文件')
+  act(() => projectButton('01定稿文件')!.click())
+  await seen(file.name)
+  expect(host.querySelector('button[aria-label="预览 待处理.docx"]')).toBeNull()
+  const previewButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="预览 ${file.name}"]`)!
+  expect(previewButton()).not.toBeNull()
+  expect(fetcher.mock.calls.some(([url]) => url.includes('/preview'))).toBe(false)
+  act(() => host.querySelector<HTMLButtonElement>('button[aria-label="缩略图视图"]')!.click())
+  await act(async () => previewButton().click())
+  const dialog = document.querySelector('dialog')!
+  expect(dialog.querySelector('iframe')).toBeNull()
+  expect(fetcher.mock.calls.some(([url]) => url.includes('allow_changed=true'))).toBe(false)
+  await act(async () => [...dialog.querySelectorAll('button')].find(el => el.textContent === '查看当前 NAS 文件')!.click())
+  expect(dialog.querySelector('iframe')?.getAttribute('src')).toBe('blob:project')
+  expect(dialog.querySelector('a[target="_blank"]')?.getAttribute('href')).toBe('blob:project')
+  expect(dialog.querySelector('a[href*="original=true"]')).toBeNull()
+  expect(host.textContent).not.toContain('文件详情')
+  act(() => [...dialog.querySelectorAll('button')].find(el => el.textContent === '关闭')!.click())
+  expect(release).toHaveBeenCalledWith('blob:project')
+  expect(document.querySelector('iframe')).toBeNull()
+})
+
+it.each(['/files/72', '/l/file'])('下载暂停时 %s 可以预览 Office 转换件，不触发原文件下载和二创', async path => {
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:pdf'), revokeObjectURL: vi.fn() }))
+  const fetcher = mockFetch(url => {
+    if (url === '/api/l/file') return { kind: 'file', target_id: 72, project_id: 42, status: 'active', url: file.link_url }
+    if (url === '/api/files/72/check?purpose=preview') return { ...file, name: '企业提案.PPTX', can_preview: true, warning: null }
+    if (url.startsWith('/api/files/72/preview?')) return new Response('%PDF-1.7', { headers: { 'Content-Type': 'application/pdf' } })
+    return []
+  })
+  mount(path, <FeatureAvailability.Provider value={{ 'catalog.download': '暂停' }}>{path.startsWith('/l') ? <AssetLinkPage /> : <FilePage />}</FeatureAvailability.Provider>)
+  await seen('预览文档')
+  await act(async () => projectButton('预览文档')!.click())
+  expect(host.querySelector('iframe')?.title).toBe('企业提案.PPTX PDF 预览')
+  expect(host.textContent).toContain('版式可能与原文件略有差异')
+  expect(fetcher.mock.calls.some(([url]) => url.includes('/download') || url.includes('/remix'))).toBe(false)
+  act(() => projectButton('关闭预览')!.click())
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:pdf')
+})
+
+it('原始 PDF 在下载暂停时不发出预览请求', async () => {
+  const get = mockFetch(() => ({ ...file, can_preview: true }))
+  mount('/files/72', <FeatureAvailability.Provider value={{ 'catalog.download': '暂停' }}><FilePage /></FeatureAvailability.Provider>)
+  await seen('原始 PDF 预览需开启下载权限')
+  expect(projectButton('预览文档')).toBeUndefined()
+  expect(get).toHaveBeenCalledTimes(1)
+})
+
+it('资料动图使用静态预览，不显示二创或原图入口', async () => {
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:image'), revokeObjectURL: vi.fn() }))
+  const get = mockFetch(url => url.includes('/check')
+    ? { ...file, name: '宣传.GIF', is_image: true, can_preview: true }
+    : new Response('JPEG', { headers: { 'Content-Type': 'image/jpeg' } }))
+  mount('/files/72', <FeatureAvailability.Provider value={{}}><FilePage /></FeatureAvailability.Provider>)
+  await seen('预览图片')
+  await act(async () => projectButton('预览图片')!.click())
+  expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:image')
+  expect(host.textContent).toContain('仅展示首帧')
+  expect(host.textContent).not.toContain('打开原图')
+  expect(get.mock.calls.some(([url]) => url.startsWith('/api/remix'))).toBe(false)
+})
+
+it('预览接口返回意外 HTML 时不内嵌内容或创建新窗口链接', async () => {
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(), revokeObjectURL: vi.fn() }))
+  mockFetch(url => url.includes('/check') ? { ...file, can_preview: true } :
+    new Response('<html>登录超时</html>', { headers: { 'Content-Type': 'text/html' } }))
+  mount('/files/72', <FilePage />)
+  await seen('预览文档')
+  await act(async () => projectButton('预览文档')!.click())
+  expect(host.textContent).toContain('文件预览格式异常')
+  expect(URL.createObjectURL).not.toHaveBeenCalled()
+  expect(host.querySelector('iframe')).toBeNull()
 })

@@ -104,7 +104,8 @@ class Configuration:
         store(session, "briefings", {"options": options, "secret_enc": secret, "owner": actor})
         OplogService(session).write(actor, "admin", "修改简报设置", "briefing", None,
             {"revision": old.revision}, {"revision": options["revision"], "targets": len(body.targets),
-            "ding_enabled": body.ding_enabled, "auto_send": body.auto_send, "alerts_enabled": body.alerts_enabled,
+            "ding_enabled": body.ding_enabled, "ding_people": body.ding_people,
+            "auto_send": body.auto_send, "alerts_enabled": body.alerts_enabled,
             "secret_changed": bool(raw or body.clear_secret)}, "成功", host)
         return self.public(session)
 

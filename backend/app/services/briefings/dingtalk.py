@@ -1,10 +1,12 @@
-"""钉钉企业内部应用机器人。只发脱敏 Markdown，凭据只随当次请求使用。"""
+"""钉钉企业内部应用机器人。发送已预览的 Markdown，凭据只随当次请求使用。"""
 from __future__ import annotations
 
 import asyncio
 import json
 
 import httpx
+
+MESSAGE_BYTES = 3500
 
 
 class DingTalkError(Exception):
@@ -91,7 +93,7 @@ def send(*, client_id: str, client_secret: str, robot_code: str, target_type: st
     """一次仅对一个群或企业成员发送。返回代表钉钉已受理，不代表对方已读。"""
     if target_type not in {"group", "user"} or not _valid_id(target_id) or not _valid_id(robot_code):
         raise DingTalkError("请填写有效的 Robot Code 和收件目标")
-    if not text.strip() or not title.strip() or len(text.encode()) > 3500 or len(title.encode()) > 128:
+    if not text.strip() or not title.strip() or len(text.encode()) > MESSAGE_BYTES or len(title.encode()) > 128:
         raise DingTalkError("简报消息为空或过长，请缩短后再发送")
     target = {"openConversationId": target_id} if target_type == "group" else {"userIds": [target_id]}
     message = {

@@ -282,6 +282,9 @@ class SearchService:
                     "degraded": result.degraded, "core": redactor.clean(result.core), "version": result.scoring_version, "field_generation": result.field_generation,
                 }
                 parsed["groups"] = [g.model_dump() for g in result.groups]
+            else:
+                # 用同一检索意图关联已脱敏的词和看板回执，重试不重复计数。
+                parsed["intent_id"] = intent_id
             log = SearchLog(user_id=login.user.id, query=query, parsed=parsed,
                             mode=result.mode, result_count=len(result.products) + len(result.projects),
                             duration_ms=elapsed, index_generation=result.index_generation,

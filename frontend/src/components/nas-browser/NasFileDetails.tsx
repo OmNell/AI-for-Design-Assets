@@ -3,17 +3,22 @@ import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getNasInfo, getNasPreview, nasDownloadUrl } from '../../api/nasBrowser'
 import { formatBytes } from '../../lib/terms'
-import { Badge, Button, ContextPane, ErrorState, LoadingState } from '../ui'
+import { supportsPreview } from '../../lib/filePreview'
+import { PreviewButton } from '../AssetPreview'
+import { ZoomImage } from '../review/ImageViewer'
+import { Badge, Button, ContextPane, Dialog, ErrorState, LoadingState } from '../ui'
 import { nasTime, nasType } from './NasFileList'
 
 function ImagePreview({ path, name }: { path: string; name: string }) {
   const [url, setUrl] = useState('')
   const [error, setError] = useState('')
+  const [open, setOpen] = useState(false)
   useEffect(() => {
     const controller = new AbortController()
     let objectUrl = ''
     void getNasPreview(path, controller.signal).then(blob => {
       if (controller.signal.aborted) return
+      if (!['image/jpeg', 'image/png'].includes(blob.type)) throw new Error('无法加载图片预览')
       objectUrl = URL.createObjectURL(blob)
       setUrl(objectUrl)
     }).catch((reason: unknown) => {
@@ -25,7 +30,15 @@ function ImagePreview({ path, name }: { path: string; name: string }) {
     }
   }, [path])
   if (error) return <ErrorState>{error}</ErrorState>
-  return url ? <img className="max-h-64 w-full rounded-md bg-slate-50 object-contain" alt={name + '预览'} src={url} />
+  return url ? <>
+    <button type="button" aria-label="预览图片" aria-haspopup="dialog" className="w-full text-center" onClick={() => setOpen(true)}>
+      <img className="max-h-64 w-full rounded-md bg-slate-50 object-contain" alt={name + '预览'} src={url} />
+      <span className="ui-link mt-2 block text-xs">放大查看</span>
+    </button>
+    <Dialog open={open} wide title={name} onClose={() => setOpen(false)}>
+      <div className="h-[calc(94dvh-7rem)]"><ZoomImage image={{ status: 'ready', url }} name={name} /></div>
+    </Dialog>
+  </>
     : <LoadingState>正在加载预览…</LoadingState>
 }
 
@@ -50,8 +63,11 @@ export function NasFileDetails({ root, path, onClose, onOpen }: { root: string; 
     {info.isPending ? <LoadingState /> : info.isError ? <ErrorState retry={() => void info.refetch()}>{info.error.message}</ErrorState> : item && <div className="space-y-3">
       <h3 className="break-all font-semibold">{item.name}</h3>
       {!item.is_dir && <Badge>{item.catalog_status === 'unverified' ? '入库身份未核验' : '未纳入资产库'}</Badge>}
-      {item.kind === 'image' ? available('nas.preview') ? <ImagePreview key={path + item.modified_at} path={path} name={item.name} /> : <UnderConstruction>预览功能</UnderConstruction> :
-        !item.is_dir && available('nas.download') && <p className="text-sm text-slate-500">此格式可下载后查看</p>}
+      {!item.is_dir && (supportsPreview(item.name, item.can_preview)
+        ? !available('nas.preview') ? <UnderConstruction>预览功能</UnderConstruction>
+          : item.kind === 'image' ? <ImagePreview key={path + item.modified_at} path={path} name={item.name} />
+            : <PreviewButton nasPath={item.path} name={item.name} declared={item.can_preview} />
+        : available('nas.download') && <p className="text-sm text-slate-500">此格式可下载后查看</p>)}
       <dl className="space-y-1 text-sm">
         <div><dt className="font-medium">类型</dt><dd>{nasType(item)}</dd></div>
         {!item.is_dir && <div><dt className="font-medium">大小</dt><dd>{formatBytes(item.size)}</dd></div>}

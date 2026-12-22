@@ -862,3 +862,29 @@ it('并排审核补充套装时只加载已确认的已入库单品，确认空�
   act(() => button('标签（只读）').click())
   expect(host.textContent).toContain('已确认无本批次关联单品')
 })
+
+it('审核预览新旧 Office 文件沿用冻结版本，旧件有变更时禁止跳过确认', async () => {
+  const requests: string[] = []
+  const original = { id: 52, rel_path: '05 详情页/稿件.docx', size: 20, mtime: 1, fingerprint: 'a'.repeat(64) }
+  const uploaded = { ...original, id: 61, fingerprint: 'b'.repeat(64) }
+  vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:review'), revokeObjectURL: vi.fn() }))
+  serve(url => {
+    if (url.includes('/preview')) {
+      requests.push(url)
+      return url.startsWith('/api/files/') ? response({ code: 'content_changed', message: '旧件已变更' }, 409)
+        : new Response('%PDF-1.7', { headers: { 'Content-Type': 'application/pdf' } })
+    }
+    return auditData({ review: reviewData('待初审', { products: [] }),
+      supplement: { added: 0, replaced: 1, skipped: 0, kept_both: 0, materials: [{ original, uploaded }] } })
+  })
+  audit()
+  await until(() => !!button('并排预览新旧文档'))
+  expect(requests).toEqual([])
+  act(() => button('并排预览新旧文档').click())
+  await until(() => !!host.querySelector('[aria-label="新上传文档"] iframe'))
+  expect(host.querySelector('[aria-label="当前文档"]')?.textContent).toContain('NAS 上的内容已经变化')
+  expect(requests).toContain('/api/review/1/supplement-files/61/preview?version=fixture')
+  expect(button('查看当前 NAS 文件')).toBeUndefined()
+  act(() => button('收起新旧文档').click())
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:review')
+})

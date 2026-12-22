@@ -20,6 +20,7 @@ class FileEntry(BaseModel):
     kind: Literal["folder", "image", "file"]
     is_dir: bool
     extension: str
+    can_preview: bool
     size: int
     modified_at: datetime
 

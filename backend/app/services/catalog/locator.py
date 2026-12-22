@@ -80,23 +80,31 @@ def reference(session: Session, file_id: int, *, for_relocation: bool = True) ->
     return Reference(file, project, physical(file), occupied)
 
 
-def _measure(stream: BinaryIO) -> tuple[int, str]:
+def _check_limit(size: int, max_bytes: int | None) -> None:
+    if max_bytes is not None and size > max_bytes:
+        raise AppError("preview_too_large", f"文件超过 {max_bytes // 1024 ** 2} MiB，无法在线预览", 413)
+
+
+def _measure(stream: BinaryIO, max_bytes: int | None = None) -> tuple[int, str]:
     digest = hashlib.sha256()
     length = 0
     while chunk := stream.read(CHUNK_SIZE):
         length += len(chunk)
+        _check_limit(length, max_bytes)
         digest.update(chunk)
     stream.seek(0)
     return length, digest.hexdigest()
 
 
-def _open(fs: NasFs, target: str, ref: Reference) -> ReadAsset:
+def _open(fs: NasFs, target: str, ref: Reference, max_bytes: int | None = None) -> ReadAsset:
     stat = fs.stat(target)
     if stat.is_dir:
         raise NasNotFound("登记位置没有文件")
     stream = fs.open_read(target)
     try:
-        size, digest = _measure(stream)
+        # 先由本人 NAS 会话确认可读，超限资料不再从网络读完整文件计算指纹。
+        _check_limit(stat.size, max_bytes)
+        size, digest = _measure(stream, max_bytes)
         after = fs.stat(target)
         if size != stat.size or stat != after:
             raise AppError("file_unstable", "NAS 文件正在变化，请稍后重试", 409)
@@ -215,15 +223,17 @@ class AssetLocator:
                         return None
         return matched[0] if matched else None
 
-    def open(self, fs: NasFs, ref: Reference, login: LoginContext, host: str, *, relocate: bool = True) -> ReadAsset:
+    def open(self, fs: NasFs, ref: Reference, login: LoginContext, host: str, *, relocate: bool = True,
+             max_bytes: int | None = None) -> ReadAsset:
         if ref.file.fingerprint_kind != "full":
             raise AppError("invalid_fingerprint", "文件缺少完整指纹，请联系管理员", 409)
         path = self.paths.join(Region.FORMAL, ref.project.current_path, ref.relative)
         try:
-            opened = _open(fs, path, ref)
+            opened = _open(fs, path, ref, max_bytes)
         except NasNotFound:
             if not relocate:
                 raise AppError("file_missing", "登记位置未找到文件，请核对后重试", 404) from None
+            _check_limit(ref.file.size, max_bytes)
             try:
                 found = self._relocated(fs, ref)
             except NasNotFound:
@@ -232,7 +242,7 @@ class AssetLocator:
                 self._record(ref, "missing", ref.project.current_path, ref.relative, login, host)
                 raise AppError("file_missing", "文件已不存在或无法唯一定位", 404) from None
             root, relative = found
-            opened = _open(fs, self.paths.join(Region.FORMAL, root, relative), ref)
+            opened = _open(fs, self.paths.join(Region.FORMAL, root, relative), ref, max_bytes)
             try:
                 if opened.digest != ref.file.fingerprint or opened.size != ref.file.size:
                     raise AppError("file_unstable", "NAS 文件正在变化，请稍后重试", 409)

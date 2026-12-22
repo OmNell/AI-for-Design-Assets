@@ -59,7 +59,7 @@ export function BriefingSettings({ initial, onClose, onSaved }: {
   return <form className="space-y-4" onSubmit={e => {
     e.preventDefault()
     if (problem || busy || !changed) return
-    if (clear || recipients.length || (draft.ai_enabled && !initial.ai_enabled)) setDialog('save')
+    if (clear || recipients.length || (draft.ai_enabled && !initial.ai_enabled) || (draft.ding_people && !initial.ding_people)) setDialog('save')
     else save.mutate()
   }}>
     <fieldset disabled={busy} className="briefing-setup min-w-0">
@@ -72,6 +72,7 @@ export function BriefingSettings({ initial, onClose, onSaved }: {
                 ? [...draft.sections, section] : draft.sections.filter(s => s !== section) })} />{sectionLabels[section]}
             </label>)}
           </div>
+          <p className={hint}>勾选「人员活跃」「检索」「上传与文件」可分别查看谁登录、搜了什么和上传了哪些项目。成员操作由工作台按日志整理。</p>
           <div className="space-y-2 border-t border-slate-100 pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label className={checkClass}><Checkbox checked={draft.ai_enabled} onChange={e => edit({ ai_enabled: e.target.checked })} />启用 AI 总结</label>
@@ -172,6 +173,11 @@ export function BriefingSettings({ initial, onClose, onSaved }: {
             onChange={e => edit({ ding_enabled: e.target.checked, auto_send: e.target.checked && draft.auto_send })} />启用钉钉推送</label>
           <label className={checkClass}><Checkbox checked={draft.auto_send} disabled={!draft.ding_enabled}
             onChange={e => edit({ auto_send: e.target.checked })} />自动推送定时简报</label>
+          <div className="space-y-2 rounded-lg bg-slate-50 p-3">
+            <label className={checkClass}><Checkbox checked={!!draft.ding_people}
+              onChange={e => edit({ ding_people: e.target.checked })} />钉钉简报附带成员操作</label>
+            <p className={hint}>对之后生成的日报、周报和月报生效。消息可包含成员姓名、登录时间、检索词、项目名和文件名示例。请核对接收人和群成员范围。</p>
+          </div>
           <p className={hint}>手动生成的简报需在预览中确认发送。开启钉钉推送和规则告警后，告警会自动发给勾选「告警」的接收人。</p>
         </div>
       </Panel>
@@ -180,7 +186,7 @@ export function BriefingSettings({ initial, onClose, onSaved }: {
       <div className="min-w-0 flex-1 basis-44">
         {problem || save.error || verify.error ? <ErrorState>{problem || save.error?.message || verify.error?.message}</ErrorState>
           : <p role="status" className={changed ? 'text-amber-800' : 'text-slate-600'}>
-            {changed ? '有未保存的修改' : verify.data?.message || (save.isSuccess ? '简报设置已保存' : '仅脱敏汇总可发送到钉钉')}
+            {changed ? '有未保存的修改' : verify.data?.message || (save.isSuccess ? '简报设置已保存' : draft.ding_people ? '新简报推送含成员操作' : '新简报推送仅含汇总')}
           </p>}
       </div>
       <div className="flex flex-wrap gap-2">
@@ -200,6 +206,7 @@ export function BriefingSettings({ initial, onClose, onSaved }: {
         : dialog === 'discard' ? <p>返回后本次编辑的内容将丢失。</p> : <div className="space-y-2">
           {clear && <p className="text-red-700">将清除已保存的钉钉应用密钥。</p>}
           {draft.ai_enabled && <p>生成简报时，AI 模型将收到脱敏后的统计数据。</p>}
+          {draft.ding_people && <p className="rounded-lg bg-amber-50 p-3 text-amber-900">钉钉接收人可看到成员姓名和操作示例，包括检索词及上传资料名称。请确认接收范围，保存后重新生成简报并核对预览。</p>}
           {recipients.length > 0 && <>
             <p>保存后将按以下配置自动向钉钉发送消息。</p>
             <ul className="space-y-2 rounded-lg bg-amber-50 p-3 text-amber-900 [overflow-wrap:anywhere]">

@@ -299,3 +299,72 @@ def test_generic_retry_cannot_replay_report_or_delivery(client):
     for job in jobs:
         result = client.post(f"/api/admin/jobs/{job.id}/retry")
         assert result.status_code == 409 and result.json()["code"] == "briefing_retry"
+
+
+def test_personal_digest_uses_local_facts_for_preview_and_delivery(client, robot, monkeypatch):
+    from app.services.usage import record_upload
+
+    assert not current(client)["ding_people"]
+    member = login(client)["id"]
+    query = {"mode": "quick", "query": "蓝色水杯", "intent_id": "a" * 32}
+    for _ in range(2):
+        assert client.post("/api/search", json=query).status_code == 200
+    with client.app.state.database.session() as session:
+        record_upload(session, member, "B001", "私密目录/杯身设计.pdf", "a", 123, "new",
+                      folder_name="P2026-0001-企业全称-春日礼盒")
+    login(client, "admin-demo")
+    original = generate(client)["data"]
+    assert "杯身设计.pdf" in str(original["people"])
+    assert not original["ding_people"] and "member-demo" not in original["preview"]
+
+    save(client, **DING, ding_enabled=True, ding_people=True, ai_enabled=True)
+    called = []
+
+    def summarize(_client, data, depth):
+        called.append(data)
+        assert list(data) == ["metrics"]
+        return "本期已汇总。"
+
+    monkeypatch.setattr(ai, "summarize", summarize)
+    report = generate(client)
+    assert report["mode"] == "ai" and called
+    data = report["data"]
+    text = data["preview"]
+    assert data["ding_people"] and "成员操作" in text
+    for term in ("member-demo", "admin-demo", "登录1次", "检索1次", "快捷「蓝色水杯」", "零结果",
+                 "上传1个文件", "春日礼盒", "杯身设计.pdf"):
+        assert term in text
+    assert not any(term in str(called) for term in ("member-demo", "admin-demo", "蓝色水杯", "春日礼盒", "杯身设计.pdf"))
+    assert not any(term in text for term in ("企业全称", "私密目录", "P2026-0001", SECRET, "B001"))
+    path = f"{REPORTS}/{report['id']}/send"
+    assert client.post(path, json=SEND).status_code == 200
+    idle(client)
+    assert len(robot) == 1 and robot[0]["text"] == text
+
+    historical = generate(client)
+    save(client, ding_people=False)
+    blocked = client.post(f"{REPORTS}/{historical['id']}/send", json={**SEND, "revision": 2})
+    assert blocked.status_code == 409 and blocked.json()["code"] == "briefing_changed"
+    assert len(robot) == 1
+
+
+def test_auto_send_member_actions_only_for_selected_sections(client, robot):
+    from app.services.usage import record_search, record_upload
+
+    uid = login(client)["id"]
+    now = utcnow()
+    with client.app.state.database.session() as session:
+        session.get(UsageCoverage, 1).started_at = now - timedelta(days=3)
+        record_upload(session, uid, "B", "不应发出.png", "a", 21, "main", now=now)
+        record_search(session, uid, "no-term", "quick", "failed", now=now)
+    login(client, "admin-demo")
+    save(client, **DING, ding_enabled=True, ding_people=True, auto_send=True, sections=["search"],
+         daily=dict(enabled=True, time="09:00"))
+    service = client.app.state.briefings
+    due_at = now.astimezone(CST).replace(hour=9, minute=30) + timedelta(days=1)
+    service.tick(due_at)
+    idle(client)
+    assert len(robot) == 1
+    text = robot[0]["text"]
+    assert "member-demo" in text and "失败" in text and "检索1次" in text
+    assert not any(value in text for value in ("admin-demo", "上传", "登录", "不应发出"))

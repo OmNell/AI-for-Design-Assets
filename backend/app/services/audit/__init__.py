@@ -4,7 +4,6 @@ from __future__ import annotations
 import hashlib
 import secrets
 import json
-from io import BytesIO
 from threading import BoundedSemaphore
 
 from sqlalchemy import delete, select
@@ -28,9 +27,9 @@ from app.services.ingest import IngestService
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, Region
 from app.services.postops.executor import PostopExecutor
 from app.services.postops.supplement import frozen_comparison
-from app.services.catalog.media import is_image, public_error
+from app.services.catalog.media import public_error
+from app.services.file_preview import Preview, can_preview, preview_material
 from app.services.thumbs import is_main_image
-from app.services.thumbs.images import ImageDecodeError, PREVIEW_MAX_BYTES, render_preview
 from app.services.upload.service import STAGED
 from app.services.oplog import OplogService
 from app.services.preflight import standard_folders
@@ -325,16 +324,17 @@ class AuditService:
     def _preview_source(self, session: Session, login: LoginContext, batch_id: int, file_id: int,
                         version: str | None) -> tuple[str, int, str]:
         UploadService._check_login(session, login)
+        self.auth.features.require(session, business=True)
         user = self._user(session, login.user)
         batch = self._batch(session, batch_id)
         if batch.kind != "supplement":
-            raise AppError("preview_not_found", "没有待比较的补充图片", 404)
+            raise AppError("preview_not_found", "没有待比较的补充资料", 404)
         if version is None and user.id == batch.owner_id and batch.status in (STAGED, "待核对", REJECTED):
             file = session.get(BatchFile, file_id)
             if (file is None or file.batch_id != batch.id or file.removed or file.conflict != "conflict"
                     or file.upload_status != "done" or file.fingerprint_kind != "full" or not file.fingerprint
                     or is_main_image(file)):
-                raise AppError("preview_not_found", "没有待比较的补充图片", 404)
+                raise AppError("preview_not_found", "没有待比较的补充资料", 404)
             relative, size, sha = file.rel_path, file.size, file.fingerprint
         else:
             if user.id != batch.owner_id:
@@ -345,39 +345,20 @@ class AuditService:
             comparison = frozen_comparison(snapshot.content)
             file = next((row.uploaded for row in comparison.materials if row.uploaded.id == file_id), None)
             if file is None:
-                raise AppError("preview_not_found", "没有待比较的补充图片", 404)
+                raise AppError("preview_not_found", "没有待比较的补充资料", 404)
             relative, size, sha = file.rel_path, file.size, file.fingerprint
-        if not is_image(relative):
+        if not can_preview(relative):
             raise AppError("preview_unsupported", "该格式仅显示文件大小、时间和 SHA-256", 415)
         return self.postop.paths.join(Region.TEMP, batch.temp_path, relative), size, sha
 
-    @staticmethod
-    def _preview_picture(fs: NasFs, path: str, size: int, sha: str) -> bytes:
-        if size > PREVIEW_MAX_BYTES:
-            raise AppError("preview_too_large", "图片超过 48 MiB，请核对文件大小、时间和 SHA-256", 413)
+    def _preview_file(self, login: LoginContext, fs: NasFs, path: str, size: int, sha: str) -> Preview:
         info = fs.stat(path)
-        changed = AppError("content_changed", "NAS 图片与本轮文件指纹不一致", 409)
         if info.is_dir or info.size != size:
-            raise changed
-        digest = hashlib.sha256()
-        with fs.open_read(path) as stream, BytesIO() as source:
-            remaining = size
-            while remaining:
-                chunk = stream.read(min(remaining, 1024 * 1024))
-                if not chunk:
-                    raise changed
-                source.write(chunk)
-                digest.update(chunk)
-                remaining -= len(chunk)
-            if stream.read(1) or digest.hexdigest() != sha:
-                raise changed
-            source.seek(0)
-            try:
-                return render_preview(source, 1600)
-            except ImageDecodeError as error:
-                raise AppError("image_invalid", str(error), 422) from None
+            raise AppError("content_changed", "NAS 资料与本轮文件指纹不一致", 409)
+        with fs.open_read(path) as stream:
+            return preview_material(self.auth, login, "review", path.rsplit("/", 1)[-1], stream, size, 1600, sha)
 
-    def supplement_preview(self, batch_id: int, file_id: int, version: str | None, login: LoginContext, host: str) -> bytes:
+    def supplement_preview(self, batch_id: int, file_id: int, version: str | None, login: LoginContext, host: str) -> Preview:
         if not self.preview_slots.acquire(timeout=8):
             raise AppError("preview_busy", "预览繁忙，请稍后重试", 503)
         try:
@@ -385,10 +366,10 @@ class AuditService:
                 source = self._preview_source(session, login, batch_id, file_id, version)
                 fs = self.auth.pool.pin(login.session_id)
             try:
-                picture = self._preview_picture(fs, *source)
+                content = self._preview_file(login, fs, *source)
                 with self.auth.lock, self.auth.database.session() as session:
                     if self._preview_source(session, login, batch_id, file_id, version) != source:
-                        raise AppError("content_changed", "补充图片已变化，请刷新后重试", 409)
+                        raise AppError("content_changed", "补充资料已变化，请刷新后重试", 409)
             except (AppError, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable) as error:
                 self._record_supplement_preview(login, file_id, host, public_error(error)[0])
                 raise
@@ -397,13 +378,13 @@ class AuditService:
         finally:
             self.preview_slots.release()
         self._record_supplement_preview(login, file_id, host, "allowed")
-        return picture
+        return content
 
     def _record_supplement_preview(self, login: LoginContext, file_id: int, host: str, outcome: str) -> None:
         with self.auth.database.session() as session:
             session.add(AccessLog(user_id=login.user.id, session_id=login.session_id, kind="supplement_preview",
                                   target_id=file_id, logical_id=secrets.token_urlsafe(16), outcome=outcome, client_host=host))
-            OplogService(session).write(login.user.id, ",".join(login.user.roles), "预览补充图片", "batch_file",
+            OplogService(session).write(login.user.id, ",".join(login.user.roles), "预览补充资料", "batch_file",
                                         str(file_id), None, {"outcome": outcome}, "成功" if outcome == "allowed" else "异常", host)
 
     # ---- 审核动作 ----

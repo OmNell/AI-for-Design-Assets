@@ -12,7 +12,7 @@ import { BriefingsPage } from './BriefingsPage'
 const settings: Settings = {
   revision: 4, ai_enabled: false, ai_ready: true, ai_model: '模拟模型', depth: 'standard', sections: ['uploads'],
   daily: { enabled: false, time: '09:00' }, weekly: { enabled: false, time: '09:30' }, monthly: { enabled: false, time: '10:00' },
-  alerts_enabled: false, download_limit: 20, auto_send: false, allow_external: true, ding_enabled: true,
+  alerts_enabled: false, download_limit: 20, auto_send: false, allow_external: true, ding_enabled: true, ding_people: false,
   client_id: 'demo', robot_code: 'robot', has_secret: true,
   targets: [
     { type: 'user', label: '告警专用', id: 'alice', reports: false, alerts: true },
@@ -199,4 +199,53 @@ it('测试消息必须确认，不向服务端回传只读字段和未修改的�
   for (const field of ['client_secret', 'clear_secret', 'has_secret', 'ai_ready', 'ai_model', 'allow_external']) {
     expect(writes[2].body).not.toHaveProperty(field)
   }
+})
+
+const personalReport: Detail = {
+  ...report,
+  data: {
+    ...report.data!, ding_people: true, preview: '测试成员 · 上传 1 个文件 · 春日茶礼',
+    people: [
+      { name: '测试成员', actions: [
+        { section: 'activity', text: '登录 2 次', count: 2, details: ['12-12 08:05', '12-12 09:01'] },
+        { section: 'uploads', text: '上传 1 个文件', count: 1, details: ['春日茶礼 设计原稿.pdf'] },
+      ] },
+      { name: '检索成员', actions: [{ section: 'search', text: '检索 1 次', count: 1, details: ['快捷「陶瓷」 · 零结果'] }] },
+    ],
+  },
+}
+
+it('成员操作按类型筛选，预览仅显示消息快照，关闭明细后阻止重发含成员的历史简报', async () => {
+  const { writes } = mount(settings, personalReport)
+  await until(() => has('登录 2 次'))
+  const panel = container.querySelector('section[aria-label="成员操作"]')!
+  expect(panel.textContent).toContain('12-12 08:05')
+  const filter = panel.querySelector('select')!
+  act(() => { filter.value = 'search'; filter.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(panel.textContent).toContain('快捷「陶瓷」')
+  expect(panel.textContent).not.toContain('登录 2 次')
+  click('钉钉预览')
+  const modal = document.querySelector('dialog')!
+  expect(modal.textContent).toContain('测试成员 · 上传 1 个文件 · 春日茶礼')
+  expect(modal.textContent).not.toContain('设计原稿.pdf')
+  expect(modal.textContent).toContain('请按当前设置重新生成简报')
+  expect(modal.querySelector('select')).toBeNull()
+  expect(writes).toHaveLength(0)
+})
+
+it('启用钉钉成员操作需要确认，设置不会改写历史消息', async () => {
+  const { writes } = mount()
+  await until(() => has('简报设置'))
+  click('简报设置')
+  toggle('钉钉简报附带成员操作')
+  click('保存设置')
+  expect(writes).toHaveLength(0)
+  expect(document.querySelector('dialog')!.textContent).toContain('成员姓名和操作示例')
+  click('确认保存')
+  await until(() => has('简报设置已保存'))
+  expect(writes[0].body).toMatchObject({ ding_people: true })
+  click('返回简报')
+  await until(() => has('钉钉预览'))
+  click('钉钉预览')
+  expect(document.querySelector('dialog')!.textContent).toContain('这份简报生成时未启用成员操作')
 })

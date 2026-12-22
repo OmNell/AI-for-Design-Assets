@@ -22,14 +22,14 @@ export interface ProjectQuery { only_with_products?: boolean; q: string; won: ''
 export interface ProjectPage { items: ProjectRow[]; total: number; page: number; page_size: number }
 export interface FileRow {
   id: number; name: string; rel_path: string; size: number; mtime: number; status: string; category: string
-  link_url: string | null; is_image: boolean; remix_shared?: boolean
+  link_url: string | null; is_image: boolean; can_preview?: boolean; remix_shared?: boolean
 }
 export interface ProductDetail {
   id: number; product_code: string; display_name: string; kind: 'item' | 'set'; status: string
   free_text: string; file_id: number; product_url: string | null; project: ProjectRow; related: ProductBrief[]
   tags: { key: string; label: string; value: string; terms: string[]; source: string; confirmation_status: string }[]
 }
-export interface FileCheck { id: number; name: string; size: number; status: string; is_image: boolean; warning: string | null; url: string }
+export interface FileCheck { id: number; name: string; size: number; status: string; is_image: boolean; can_preview?: boolean; warning: string | null; url: string }
 export interface DownloadItem { file_id: number; name: string | null; size: number | null; url: string | null; error: string | null; code: string | null }
 export interface DownloadProgress { status: 'pending' | 'sending' | 'sent' | 'interrupted' | 'failed'; message: string | null }
 export interface ResolvedLink {

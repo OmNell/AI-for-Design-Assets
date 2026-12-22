@@ -7,6 +7,7 @@ export interface NasEntry {
   name: string
   kind: Exclude<BrowseKind, 'all'>
   is_dir: boolean
+  can_preview?: boolean
   extension: string
   size: number
   modified_at: string

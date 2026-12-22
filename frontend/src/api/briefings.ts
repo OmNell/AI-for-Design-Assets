@@ -11,6 +11,7 @@ export type Settings = Record<Period, { enabled: boolean; time: string }> & {
   depth: 'short' | 'standard' | 'detailed'
   sections: Section[]
   ding_enabled: boolean
+  ding_people: boolean
   auto_send: boolean
   alerts_enabled: boolean
   download_limit: number
@@ -42,7 +43,13 @@ export interface Summary {
 export interface Metric {
   key: string; label: string; value: number | null; previous: number | null; unit: string; section: Section
 }
+export interface MemberActivity {
+  name: string
+  actions: { section: Section; count: number; text: string; details: string[] }[]
+}
 export interface Content {
+  people?: MemberActivity[]
+  ding_people?: boolean
   coverage: 'complete' | 'partial' | 'unavailable'
   notes: string[]
   metrics: Metric[]

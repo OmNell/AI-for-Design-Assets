@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Header, Request, Response
 from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, feature_access, require_login, require_role
 from app.api.dependencies import require_login_context
+from app.api.preview import PREVIEW_RESPONSES, preview_response
 from app.services.auth.service import LoginContext
 from app.services.catalog.media import NO_CACHE
 from app.db.models import User
@@ -65,11 +66,11 @@ def read(batch_id: int, request: Request, user: User = Depends(require_login)) -
     return request.app.state.audit.read(batch_id, user)
 
 
-@router.get("/review/{batch_id}/supplement-files/{file_id}/preview")
+@router.get("/review/{batch_id}/supplement-files/{file_id}/preview", responses=PREVIEW_RESPONSES)
 def supplement_preview(batch_id: int, file_id: int, request: Request, version: str | None = None,
                        login: LoginContext = Depends(require_login_context)) -> Response:
-    picture = request.app.state.audit.supplement_preview(batch_id, file_id, version, login, client_host(request))
-    return Response(picture, media_type="image/jpeg", headers=NO_CACHE)
+    content = request.app.state.audit.supplement_preview(batch_id, file_id, version, login, client_host(request))
+    return preview_response(content)
 
 
 @router.post("/review/{batch_id}/claim", response_model=AuditResponse,

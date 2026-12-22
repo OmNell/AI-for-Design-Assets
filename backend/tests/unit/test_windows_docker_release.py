@@ -81,6 +81,27 @@ def test_help_is_a_shared_read_only_volume_on_install_and_upgrade():
         assert "AI 运营简报" in text and "告警" in text and "钉钉" in text
 
 
+def test_preview_socket_is_a_separate_installer_managed_volume():
+    compose = yaml.safe_load((DEPLOY / "compose.yaml").read_text(encoding="utf-8"))
+    install = (DEPLOY / "Install.ps1").read_text(encoding="utf-8-sig")
+    upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
+    preview = yaml.safe_load((DEPLOY / "preview/compose.yaml").read_text(encoding="utf-8"))
+    volume = "nas-design-workbench-office-v1"
+    for script in (install, upgrade):
+        assert f"$previewVolume = '{volume}'" in script
+        assert "io.nas-workbench.purpose=office-socket" in script
+        assert "Assert-PreviewVolume -Create" in script
+        assert "Assert-PreviewMount $web" in script
+    assert install.index("Assert-PreviewVolume -Create") < install.index("Invoke-Docker @compose up")
+    assert upgrade.index("Assert-PreviewVolume -Create") < upgrade.index("Invoke-Docker stop --timeout 45 $web.Id", upgrade.index("$next ="))
+    override = yaml.safe_load(upgrade.split('@"\n', 1)[1].split('\n"@', 1)[0])
+    for definition in (compose, override, preview):
+        assert definition["volumes"]["preview"] == {"name": volume, "external": True}
+    for guide in ("升级说明.txt", "INSTALL.md"):
+        text = (DEPLOY / guide).read_text(encoding="utf-8")
+        assert volume in text and "钉钉简报附带成员操作" in text
+
+
 @pytest.mark.parametrize(("patch", "schema"), [
     (22, "0030_usage_dashboard"),
     (23, "0030_usage_dashboard"),
@@ -90,6 +111,7 @@ def test_help_is_a_shared_read_only_volume_on_install_and_upgrade():
     (27, "0032_search_fields"),
     (28, "0032_search_fields"),
     (29, "0033_project_categories"),
+    (30, "0034_briefings"),
 ])
 def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
@@ -149,16 +171,16 @@ def test_stage_preserves_original_and_checks_copied_schema(tmp_path, schema):
     assert STAGE["entries"](old) == before
 
 
-@pytest.mark.parametrize("schema", ["0031_usage_upload_details", "0032_search_fields", "0033_project_categories"])
+@pytest.mark.parametrize("schema", ["0031_usage_upload_details", "0032_search_fields", "0033_project_categories", "0034_briefings"])
 def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_path, schema):
-    """迁移 v1.1.26 至 v1.1.29 数据时，保留原卷、档案、向量与索引。"""
+    """从 v1.1.26 至 v1.1.30 升级时，保留原卷、档案、向量、索引与简报回执。"""
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import func, select
 
     from app.db.database import BACKEND_DIR, Database
     from app.db.models import (AiCall, Briefing, BriefingDelivery, CatalogFile, FieldIndex, FieldVector, Job, Product,
-                               ProductEmbedding, ProductFieldEmbedding, ProductTag, Project, SearchRevision, utcnow)
+                               ProductEmbedding, ProductFieldEmbedding, ProductTag, Project, SearchRevision, User, utcnow)
     from app.services.backup.format import inventory
 
     old, new = tmp_path / "original", tmp_path / "upgrade"
@@ -173,12 +195,14 @@ def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_pa
         with source.engine.begin() as conn:
             config.attributes["connection"] = conn
             command.upgrade(config, schema)
-        has_fields = schema in {"0032_search_fields", "0033_project_categories"}
+        has_briefings = schema == "0034_briefings"
+        has_categories = has_briefings or schema == "0033_project_categories"
+        has_fields = has_categories or schema == "0032_search_fields"
         revision = 0
         with source.session() as session:
             session.add(Project(id=1, project_code="P1", company_name="历史企业", won=True,
                                 project_name="历史项目", folder_name="P1_历史企业_历史项目"))
-            if schema == "0033_project_categories":
+            if has_categories:
                 for identifier, category in enumerate(("paused", "self_developed"), 2):
                     session.add(Project(id=identifier, project_code=f"P{identifier}", company_name="历史企业",
                                         won=category, project_name="分类测试", folder_name=f"P{identifier}-历史企业-分类测试"))
@@ -203,6 +227,16 @@ def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_pa
                                                   source_hash="c" * 64, text_hash="b" * 64))
                 session.flush()
                 revision = session.get(SearchRevision, 1).revision
+            if has_briefings:
+                session.add(User(id=7, username="admin-test"))
+                session.flush()
+                day = utcnow().date()
+                session.add(Briefing(id=1, kind="daily", start=day, end=day, title="升级前日报", source="manual",
+                                     requested_by=7, revision=1, status="ready", options={"sections": ["activity"]},
+                                     data={"preview": "历史汇总"}))
+                session.flush()
+                session.add(BriefingDelivery(id=1, report_id=1, target_key="test", label="测试群", actor_id=7,
+                                             revision=1, automatic=False, status="sent", attempts=1))
     finally:
         source.close()
     original = inventory(old / "data/app.db")
@@ -220,9 +254,14 @@ def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_pa
         assert all(upgraded[name] == data for name, data in original.items())
         assert upgraded["field_vectors"]["count"] == int(has_fields)
         with target.session() as session:
-            for model in (AiCall, Job, Briefing, BriefingDelivery):
+            for model in (AiCall, Job):
                 assert session.scalar(select(func.count()).select_from(model)) == 0
-            if schema == "0033_project_categories":
+            for model in (Briefing, BriefingDelivery):
+                assert session.scalar(select(func.count()).select_from(model)) == int(has_briefings)
+            if has_briefings:
+                assert session.get(Briefing, 1).data == {"preview": "历史汇总"}
+                assert session.get(BriefingDelivery, 1).status == "sent"
+            if has_categories:
                 assert session.scalars(select(Project.won).order_by(Project.id)).all() == [True, "paused", "self_developed"]
             for model in (FieldIndex, FieldVector, ProductFieldEmbedding):
                 assert session.scalar(select(func.count()).select_from(model)) == int(has_fields)

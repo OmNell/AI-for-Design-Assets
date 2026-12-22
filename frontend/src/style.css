@@ -21,6 +21,7 @@
   .ui-badge { display: inline-block; max-inline-size: 100%; white-space: normal; vertical-align: middle; }
   .tag-list > li { min-inline-size: 0; max-inline-size: 100%; }
   .ui-dialog { width: min(35rem, calc(100% - 2rem)); max-height: 85dvh; padding: clamp(1rem, 3vw, 1.5rem); }
+  .ui-dialog-wide { width: min(92rem, calc(100% - 1.5rem)); max-height: 96dvh; padding: 1rem; white-space: normal; text-align: left; }
   .ui-table-scroll { min-inline-size: 0; max-inline-size: 100%; overflow-x: auto; }
   .ui-table { @apply w-full border-collapse text-left text-sm; }
   .ui-table thead { @apply border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500; }
@@ -58,6 +59,12 @@
 .asset-file-table { container: asset-table / inline-size; }
 @container asset-table (max-width: 520px) {
   [data-file-time] { display: none; }
+  .ui-table th, .ui-table td { padding-inline: .5rem; }
+  [data-file-actions] { width: 5rem; }
+}
+@container asset-table (max-width: 390px) {
+  [data-file-size], [data-file-type] { display: none; }
+  .ui-table th, .ui-table td { padding-inline: .375rem; }
 }
 
 .app-shell {

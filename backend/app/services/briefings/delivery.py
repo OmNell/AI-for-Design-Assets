@@ -48,6 +48,9 @@ class Outbox:
             raise AppError("ding_disabled", "钉钉或该接收目标未启用此类消息", 403)
         if report.status != "ready" or report.data["coverage"] == "unavailable":
             raise AppError("not_ready", "简报尚未完成或该时段无采集数据", 409)
+        if report.data.get("ding_people") and report.data.get("people"):
+            if not cfg.ding_people or not set(report.options["sections"]).issubset(cfg.sections):
+                raise AppError("briefing_changed", "成员操作推送已关闭或栏目已减少，请按当前设置重新生成简报", 409)
         key = target_key(target)
         row = session.scalar(select(BriefingDelivery).filter_by(report_id=report.id, target_key=key))
         if row is not None:

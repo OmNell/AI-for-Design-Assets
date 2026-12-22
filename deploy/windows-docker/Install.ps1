@@ -3,11 +3,12 @@
 param([string]$ConfigPath = (Join-Path $PSScriptRoot 'config.yaml'))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$tag = 'nas-design-workbench:1.1.30'
+$tag = 'nas-design-workbench:1.1.31'
 $project = 'nas-design-workbench'
-$volume = 'nas-design-workbench-state-v130-clean'
+$volume = 'nas-design-workbench-state-v131-clean'
 $owner = 'windows-docker-v1'
 $helpVolume = 'nas-design-workbench-help'
+$previewVolume = 'nas-design-workbench-office-v1'
 $composePath = Join-Path $PSScriptRoot 'compose.yaml'
 $compose = @('compose', '--project-name', $project, '--project-directory', $PSScriptRoot, '-f', $composePath)
 
@@ -28,6 +29,26 @@ function Assert-HelpVolume([switch]$Create) {
     }
 }
 
+function Assert-PreviewVolume([switch]$Create) {
+    if ($Create -and @(Invoke-Docker volume ls --format '{{.Name}}') -notcontains $previewVolume) {
+        $null = Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.purpose=office-socket' $previewVolume
+    }
+    $info = @(Invoke-Docker volume inspect $previewVolume | Out-String | ConvertFrom-Json)[0]
+    $customOptions = $info.PSObject.Properties['Options'] -and $null -ne $info.Options -and @($info.Options.PSObject.Properties).Count
+    if ($info.Driver -ne 'local' -or $customOptions -or $info.Labels.'io.nas-workbench.distribution' -ne $owner -or
+        $info.Labels.'io.nas-workbench.purpose' -ne 'office-socket') {
+        throw 'Expected a local workbench preview socket volume. Check its origin before continuing.'
+    }
+}
+
+function Assert-PreviewMount($Web) {
+    $mounts = @($Web.Mounts | Where-Object { $_.Destination -eq '/run/preview' })
+    if ($mounts.Count -ne 1 -or $mounts[0].Type -ne 'volume' -or $mounts[0].Name -ne $previewVolume -or
+        $mounts[0].RW -ne $false -or $Web.Config.Env -notcontains 'NASWB_OFFICE_SOCKET=/run/preview/office.sock') {
+        throw 'Expected the preview socket volume to be mounted read-only at /run/preview.'
+    }
+}
+
 function Assert-HelpMount($Web) {
     $helpMounts = @($Web.Mounts | Where-Object { $_.Destination -eq '/workbench-help' })
     if ($helpMounts.Count -ne 1 -or $helpMounts[0].Type -ne 'volume' -or $helpMounts[0].Name -ne $helpVolume -or
@@ -38,7 +59,7 @@ function Assert-HelpMount($Web) {
 
 function Assert-VolumeOwner {
     $info = @(Invoke-Docker volume inspect $volume | Out-String | ConvertFrom-Json)[0]
-    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.30') {
+    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.31') {
         throw 'The target volume belongs to another installation.'
     }
 }
@@ -77,7 +98,9 @@ try {
         }
         Assert-VolumeOwner
         Assert-HelpVolume
+        Assert-PreviewVolume
         Assert-HelpMount $web
+        Assert-PreviewMount $web
         if (!$web.State.Running) { Invoke-Docker start $web.Id | Out-Host }
     } else {
         $inputFile = (Get-Item -LiteralPath $ConfigPath).FullName
@@ -92,8 +115,9 @@ try {
         Invoke-Docker image load --input (Join-Path $PSScriptRoot 'workbench-image.tar.gz') | Out-Host
         if ((Invoke-Docker image inspect --format '{{.Os}}/{{.Architecture}}' $tag) -ne 'linux/amd64') { throw 'Unexpected image architecture.' }
         Assert-HelpVolume -Create
+        Assert-PreviewVolume -Create
         if ($volumes -notcontains $volume) {
-            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.30' $volume | Out-Host
+            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.31' $volume | Out-Host
             Assert-VolumeOwner
         }
         $init = Join-Path $PSScriptRoot 'init-volume.py'
@@ -106,7 +130,8 @@ try {
         if ($health -eq 'healthy') {
             $web = @(Invoke-Docker inspect $id | Out-String | ConvertFrom-Json)[0]
             Assert-HelpMount $web
-            Write-Host "Workbench 1.1.30 is healthy. State volume: $volume. Help volume: $helpVolume"
+            Assert-PreviewMount $web
+            Write-Host "Workbench 1.1.31 is healthy. State volume: $volume. Help volume: $helpVolume"
             return
         }
         if ($health -eq 'unhealthy') { break }

@@ -29,7 +29,7 @@ function Workspace({ userId }: { userId: number }) {
     <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 className="text-xl font-semibold">{editing ? '简报设置' : 'AI 运营简报'}</h1>
-        <p className="mt-1 text-slate-500">按北京时间汇总<Link className="ui-link mx-1" to="/usage">使用看板</Link>记录，明细仅供管理员在站内查看。</p>
+        <p className="mt-1 text-slate-500">按北京时间汇总<Link className="ui-link mx-1" to="/usage">使用看板</Link>记录，可按成员查看操作并预览钉钉消息。</p>
       </div>
       {!editing && data && !error && <Button primary={false} onClick={() => setEditing(true)}><Icon name="settings" />简报设置</Button>}
     </div>
@@ -101,6 +101,7 @@ function Library({ settings, userId }: { settings: Settings; userId: number }) {
         <Badge tone={settings.ding_enabled && settings.allow_external ? 'success' : 'neutral'}>
           {!settings.allow_external ? '当前环境禁止钉钉外发' : settings.ding_enabled ? '钉钉已启用' : '钉钉未启用'}
         </Badge>
+        <Badge tone={settings.ding_people ? 'warning' : 'neutral'}>{settings.ding_people ? '钉钉简报含成员操作' : '钉钉简报仅含汇总'}</Badge>
       </div>
       <div className="flex flex-wrap items-center gap-3">
         <div role="group" aria-label="简报周期" className="flex rounded-lg bg-slate-100 p-1">

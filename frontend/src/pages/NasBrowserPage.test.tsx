@@ -16,6 +16,8 @@ const image: NasEntry = { name: '礼盒 主图.jpg', path: '05 详情页/礼盒 
 const pdf: NasEntry = { name: '说明.pdf', path: '说明.pdf', is_dir: false, kind: 'file', extension: 'pdf', size: 64, modified_at }
 
 beforeEach(() => {
+  Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, value: function (this: HTMLDialogElement) { this.open = true } })
+  Object.defineProperty(HTMLDialogElement.prototype, 'close', { configurable: true, value: function (this: HTMLDialogElement) { this.open = false } })
   localStorage.clear()
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: vi.fn(() => 'blob:preview'), revokeObjectURL: vi.fn() }))
@@ -136,4 +138,35 @@ it('在 NAS 列表和缩略图跨目录选择文件，打包缺失会明确提�
     await click(button('清空选择'))
     expect(button('下载所选文件（2）')).toBeUndefined()
   } finally { anchor.mockRestore() }
+})
+
+it('NAS 文档在列表与文件详情可按需预览，正确传递特殊字符并在错误后重试', async () => {
+  const entry = { ...pdf, path: '项目 + #1 & 交接.docx', name: '项目 + #1 & 交接.docx', extension: 'docx', can_preview: true }
+  const requests: URL[] = []
+  vi.stubGlobal('fetch', vi.fn(async (href: string) => {
+    const url = new URL(href, 'http://localhost')
+    if (url.pathname.endsWith('/list')) return Response.json(directory('', [], [entry]))
+    if (url.pathname.endsWith('/info')) return Response.json({ ...entry, catalog_status: 'unmanaged' })
+    requests.push(url)
+    if (requests.length === 1) return Response.json({ code: 'preview_busy', message: '预览繁忙' }, { status: 503 })
+    return new Response('%PDF-1.7', { headers: { 'Content-Type': 'application/pdf' } })
+  }))
+  mount()
+  await until(() => !!button('预览 ' + entry.name))
+  await click(button(entry.name))
+  await until(() => !!button('预览文档'))
+  expect(requests).toHaveLength(0)
+  await click(button('预览文档'))
+  expect(document.querySelector('dialog')?.textContent).toContain('预览繁忙')
+  expect(requests[0].pathname).toBe('/api/nas-browser/preview')
+  expect(requests[0].searchParams.get('path')).toBe(entry.path)
+  expect(requests[0].searchParams.get('size')).toBe('1600')
+  await click(button('重试', document))
+  expect(document.querySelector('dialog iframe')?.getAttribute('src')).toBe('blob:preview')
+  await click(button('关闭', document))
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:preview')
+  await click(button('缩略图视图'))
+  await click(button('预览 ' + entry.name))
+  expect(document.querySelector('dialog iframe')?.getAttribute('src')).toBe('blob:preview')
+  expect(host.querySelector('img[loading="lazy"]')).toBeNull()
 })

@@ -5,7 +5,8 @@ import { Link, Navigate, useParams } from 'react-router'
 import { useQuery } from '@tanstack/react-query'
 import { checkFile, getFindings, getLink } from '../api/catalog'
 import { ApiError } from '../api/client'
-import { AssetPreview } from '../components/AssetPreview'
+import { AssetPreview, pdfRestriction } from '../components/AssetPreview'
+import { isOriginalImage, isPdf, supportsPreview } from '../lib/filePreview'
 import { CopyLink } from '../components/CopyLink'
 import { formatBytes } from '../lib/terms'
 import { describeError, triggerDownload } from '../lib/download'
@@ -43,6 +44,7 @@ function FileView({ id, url, historical, operations }: { id: number; url?: strin
   if (query.isPending) return <Panel><p role="status">正在检查文件权限…</p></Panel>
   if (query.isError) return <Notice message={query.error instanceof ApiError && query.error.status === 410 ? '该文件已物理删除' : query.error.message} />
   const file = query.data
+  const showPreview = canPreview && supportsPreview(file.name, file.can_preview) && (canDownload || !isPdf(file.name))
   const download = () => {
     if (file.warning && !window.confirm(`${file.warning}\n仍要下载当前 NAS 文件？`)) return
     try { triggerDownload(file.url) } catch (reason) { setError(describeError(reason)) }
@@ -54,15 +56,16 @@ function FileView({ id, url, historical, operations }: { id: number; url?: strin
     <p className="mt-2 text-sm text-slate-600">{file.is_image ? '图片' : (file.name.includes('.') ? file.name.split('.').at(-1)?.toUpperCase() : '文件')} · {formatBytes(file.size)}</p>
     {file.warning && <p role="alert" className="mt-3 rounded-xl bg-amber-100 p-3 text-sm text-amber-900">{file.warning}</p>}
     <div className="mt-4 flex flex-wrap items-center gap-2">
-      {canRemix && !historical && file.status === 'active' && file.is_image && !file.warning && <FileRemix file={id} />}
-      {file.is_image && canPreview && <Button primary={false} onClick={() => setShow(value => !value)}>{show ? '关闭预览' : '预览图片'}</Button>}
+      {canRemix && !historical && file.status === 'active' && file.is_image && isOriginalImage(file.name) && !file.warning && <FileRemix file={id} />}
+      {showPreview && <Button primary={false} aria-expanded={show} onClick={() => setShow(value => !value)}>{show ? '关闭预览' : file.is_image ? '预览图片' : '预览文档'}</Button>}
+      {canPreview && !canDownload && isPdf(file.name) && <p className="text-sm text-slate-600">{pdfRestriction}</p>}
       {canDownload && <Button onClick={download}>下载文件</Button>}
       {url && <CopyLink url={url} />}
       {operations && <Link to={operations} className="ui-button ui-secondary">资产操作与历史</Link>}
     </div>
     {!canDownload && <div className="mt-4"><UnderConstruction>下载功能</UnderConstruction></div>}
     {error && <p role="alert" className="mt-3 text-red-800">{error}</p>}
-  </Panel>{show && canPreview && <Panel><AssetPreview fileId={id} name={file.name} warning={file.warning} /></Panel>}</div>
+  </Panel>{show && showPreview && <Panel><AssetPreview fileId={id} name={file.name} warning={file.warning} /></Panel>}</div>
 }
 
 export function FilePage() {

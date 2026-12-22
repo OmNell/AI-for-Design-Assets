@@ -15,9 +15,11 @@ from app.schemas.catalog import (AssetFinding, CatalogRevision, FileRow, FolderC
                                  ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage, ProjectRow, TagRow)
 from app.services.ai.field_catalog import FIXED_FIELDS, fixed_fields
 from app.services.auth.service import AuthService, LoginContext
+from app.services.file_preview import can_preview
 from app.services.nas import NasNotFound, NasPermissionDenied, Region
 from app.services.oplog import OplogService
 from app.services.preflight import FINAL_FOLDER, LEGACY_FINAL_FOLDER, PROCESS_FOLDER, REQUIRED, standard_folders
+from app.services.thumbs.images import is_preview_image
 from .bundles import DownloadBundles
 from .locator import AssetLocator
 from .media import MediaService, is_image
@@ -260,7 +262,7 @@ class CatalogService:
                 products_list=[self._brief(session, row, relations[row.id]) for row in products],
                 folders=[FolderCount(name=name, count=counts.get(name, 0)) for name in standard_folders(roots)],
                 history=[HistoryRow(id=row.id, file_id=row.file_id, old_rel_path=row.old_rel_path, new_rel_path=row.new_rel_path,
-                                    can_preview=is_image(path) and status in ("active", "replaced", "voided") and not row.expected_missing,
+                                    can_preview=can_preview(path) and status in ("active", "replaced", "voided") and not row.expected_missing,
                                     reason=row.reason, created_at=row.created_at) for row, path, status in history],
                 logs=log_page.items, log_total=log_page.total, log_next_before_id=log_page.next_before_id)
 
@@ -281,7 +283,8 @@ class CatalogService:
                 name = row.rel_path.rsplit("/", 1)[-1]
                 link = self.link_id(session, "file", row.id)
                 result.append(FileRow(id=row.id, name=name, rel_path=row.rel_path, size=row.size, mtime=row.mtime,
-                    status=row.status, category=folder, link_id=link, link_url=self.url(link), is_image=is_image(name),
+                    status=row.status, category=folder, link_id=link, link_url=self.url(link), is_image=is_preview_image(name),
+                    can_preview=can_preview(name),
                     remix_shared=bool(shared and row.fingerprint_kind == "full" and is_image(name))))
             return result
 

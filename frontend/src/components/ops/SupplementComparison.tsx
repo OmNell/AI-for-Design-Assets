@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { supplementPreviewUrl, type SupplementComparison } from '../../api/audit'
 import { formatBytes } from '../../lib/terms'
+import { isPreviewImage, supportsPreview } from '../../lib/filePreview'
 import { AssetPreview } from '../AssetPreview'
 import { Button, Panel } from '../ui'
 
@@ -9,17 +10,18 @@ export function SupplementPictures({ batchId, version, original, uploaded }: {
   original: { id: number; rel_path: string }; uploaded: { id: number; rel_path: string }
 }) {
   const [open, setOpen] = useState(false)
+  const kind = isPreviewImage(uploaded.rel_path) ? '资料图片' : '文档'
   return <div className="mt-2">
     <Button primary={false} aria-expanded={open} onClick={() => setOpen(value => !value)}>
-      {open ? '收起新旧资料图片' : '并排预览新旧资料图片'}
+      {open ? '收起新旧' : '并排预览新旧'}{kind}
     </Button>
-    {open && <div className="mt-3 grid grid-cols-2 gap-3">
-      <section className="min-w-0" aria-label="当前资料图片">
-        <h4 className="mb-2 text-sm font-medium">当前资料图片</h4>
+    {open && <div className="mt-3 grid gap-3 md:grid-cols-2">
+      <section className="min-w-0" aria-label={'当前' + kind}>
+        <h4 className="mb-2 text-sm font-medium">当前{kind}</h4>
         <AssetPreview fileId={original.id} name={original.rel_path} verifiedOnly compact />
       </section>
-      <section className="min-w-0" aria-label="新上传资料图片">
-        <h4 className="mb-2 text-sm font-medium">新上传资料图片</h4>
+      <section className="min-w-0" aria-label={'新上传' + kind}>
+        <h4 className="mb-2 text-sm font-medium">新上传{kind}</h4>
         <AssetPreview fileId={uploaded.id} name={uploaded.rel_path} verifiedOnly compact
           stagedUrl={supplementPreviewUrl(batchId, uploaded.id, version)} />
       </section>
@@ -43,7 +45,7 @@ export function SupplementAuditComparison({ comparison, batchId, version }: {
           <dd className="break-all">SHA-256 {file.fingerprint}</dd>
         </div>)}
       </dl>
-      {version && /\.(jpe?g|png)$/i.test(uploaded.rel_path) &&
+      {version && supportsPreview(uploaded.rel_path) &&
         <SupplementPictures key={version} batchId={batchId} version={version} original={original} uploaded={uploaded} />}
     </section>)}
   </div></Panel>

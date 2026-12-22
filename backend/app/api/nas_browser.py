@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 
 from app.api.catalog import AssetResponse, Transfer
 from app.api.dependencies import client_host, feature_access, require_login_context
+from app.api.preview import PREVIEW_RESPONSES, preview_response
 from app.errors import AppError, error_response
 from app.schemas.nas_browser import BrowseQuery, DirectoryPage, FileInfo
 from app.services.auth.service import LoginContext
@@ -36,19 +37,19 @@ def info(request: Request, response: Response, login: Login, path: PathQuery = "
     return request.app.state.nas_browser.info(login, path)
 
 
-@router.get("/preview", responses={200: {"content": {"image/jpeg": {}}}})
+@router.get("/preview", responses=PREVIEW_RESPONSES)
 def preview(request: Request, login: Login, path: PathQuery, size: Literal["300", "1600"] = "1600") -> Response:
     browser: NasBrowser = request.app.state.nas_browser
     host = client_host(request)
     try:
-        item, image = browser.preview(login, path, int(size))
+        item, content = browser.preview(login, path, int(size))
     except (NasError, AppError) as error:
         if size == "1600":
             browser.audit.record(login, "nas_preview", host, None, public_error(error)[0])
         raise
     if size == "1600":
         browser.audit.record(login, "nas_preview", host, item.path, "allowed")
-    return Response(image, media_type="image/jpeg", headers=NO_CACHE)
+    return preview_response(content)
 
 
 @router.get("/download")

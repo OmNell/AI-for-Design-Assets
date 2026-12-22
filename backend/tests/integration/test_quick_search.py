@@ -77,6 +77,9 @@ def test_search_intent_retries_failures_and_zero_results(published_search, monke
     assert totals() == (1, 1, 0, 0)
     assert not search(flow, "P999", mode="quick", intent_id="b" * 32)["projects"]
     assert totals() == (2, 2, 0, 1)
+    with flow.client.app.state.database.session() as session:
+        logs = session.scalars(select(SearchLog).filter_by(mode="quick").order_by(SearchLog.id)).all()
+        assert [row.parsed["intent_id"] for row in logs[-3:]] == [key, key, "b" * 32]
 
 
 def test_quick_indexes_and_actual_match_fields(assets):

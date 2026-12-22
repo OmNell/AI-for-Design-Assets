@@ -214,3 +214,62 @@ def test_admin_tables_are_bounded_without_truncating_totals_or_n_plus_one(datase
         assert len(rows(populated, key)) == 12
     for key in ("active", "files", "sensitive"):
         assert metrics(populated)[key] == 30
+
+
+def test_member_login_successes_only_cst_same_display_names_and_redaction(dataset):
+    db, staff, bot = dataset
+    second = User(username="staff2", display_name="设计甲")
+    db.add(second)
+    db.flush()
+    for uid, outcome, minute in ((staff, "成功", -1), (staff, "成功", 0), (staff, "失败", 1),
+                                (second.id, "成功", 60), (staff, "成功", 1439),
+                                (staff, "成功", 1440), (bot, "成功", 45)):
+        db.add(Oplog(user_id=uid, ts=START + timedelta(minutes=minute), action="登录", role="uploader",
+                     object_type="user", result=outcome, client_host="本机"))
+    for key, query in enumerate(("红色杯子", "密钥=FAKE", "https://test.invalid", "[已省略]", "123@abc.cn",
+                                 "令牌：保密", "13800001111", "**@所有人**", "例子\n- 伪造", "D:/保密/示例")):
+        record_search(db, staff, str(key), "semantic", "results", now=START)
+        db.add(SearchLog(user_id=staff, ts=START, duration_ms=10, result_count=4, mode="semantic",
+                         query=query, parsed={"v21": {"intent_id": str(key)}}, ai_usage=[], warnings=[], targets={}))
+    # 同一 intent_id 也不能跨人、跨模式串词。
+    record_search(db, second.id, "0", "quick", "zero", now=START)
+    db.add(SearchLog(user_id=second.id, ts=START, duration_ms=1, result_count=0, mode="semantic",
+                     query="其他模式", parsed={"v21": {"intent_id": "0"}}, ai_usage=[], warnings=[], targets={}))
+    db.flush()
+    data = report(db)
+    assert metrics(data)["logins"] == 3
+    first, other = data["people"]
+    assert first["name"] != other["name"]
+    assert all(p["name"].startswith("设计甲") for p in data["people"])
+    login, search = first["actions"]
+    assert login["count"] == 2 and login["details"] == ["03-02 23:59", "03-02 00:00"]
+    assert search["count"] == 10 and "AI「红色杯子」 · 首屏返回 4 项结果" in str(search)
+    assert "词未记录" in str(other) and "红色杯子" not in str(other)
+    assert not any(term in str(data["people"]) for term in ("本机", "其他模式", "FAKE", "https", "13800001111",
+                                                           "123@", "保密", "已省略", "伪造", "所有人"))
+
+
+def test_member_digest_retains_all_people_and_bounded_ding_message(dataset):
+    from app.db.models import Briefing
+    from app.services.briefings.presentation import preview
+
+    db, staff, _ = dataset
+    for i in range(30):
+        record_upload(db, staff, str(i), f"图{i}.png", "f", 10, "new", now=START + timedelta(seconds=i))
+    for i in range(110):
+        person = User(username=f"成员甲{i}")
+        db.add(person)
+        db.flush()
+        record_upload(db, person.id, f"批次{i}", "样例.pdf", "f", 10, "new", now=START)
+    data = report(db)
+    assert len(data["people"]) == 111
+    first = data["people"][0]["actions"][0]
+    assert first["count"] == 30 and len(first["details"]) == 12
+    data.update(ding_people=True, summary="本期统计")
+    briefing = Briefing(title="月度运营简报", kind="monthly", mode="local")
+    link = "https://example.invalid/reports?id=1"
+    rendered = preview(briefing, data, link)
+    assert "设计甲" in rendered and "上传30个文件" in rendered and "另有" in rendered
+    assert len(rendered.encode()) <= 3500 and rendered.endswith(f"]({link})")
+    data.pop("ding_people")
+    assert "设计甲" not in preview(briefing, data, link)

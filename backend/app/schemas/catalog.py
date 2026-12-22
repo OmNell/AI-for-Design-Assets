@@ -101,6 +101,7 @@ class FileRow(BaseModel):
     link_id: str | None
     link_url: str | None
     is_image: bool
+    can_preview: bool
     remix_shared: bool
 
 
@@ -136,6 +137,7 @@ class FileCheck(BaseModel):
     size: int
     status: str
     is_image: bool
+    can_preview: bool
     warning: str | None
     url: str
 

@@ -146,6 +146,10 @@ def build(base: Path, base_sha: str, windows: Path, out: Path) -> Path:
         version = project["project"]["version"]
         app = make_tar(runtime(source, windows, revision, version), stamp, app=True)
         package = {name: source.extractfile("deploy/windows-docker/" + name).read() for name in INSTALLER}
+        # 独立转换器只在需要 Office 预览时构建。与 Web 端共用同一提交的转换逻辑。
+        for name in ("compose.yaml", "Dockerfile", ".dockerignore", "server.py"):
+            package["preview/" + name] = source.extractfile("deploy/windows-docker/preview/" + name).read()
+        package["preview/office_converter.py"] = source.extractfile("backend/app/services/office_converter.py").read()
         package[SAMPLE] = source.extractfile("backend/" + SAMPLE).read()
         notes = source.extractfile("deploy/windows-docker/" + NOTES).read().decode("utf-8-sig")
         package[NOTES] = notes.replace("{{REVISION}}", revision).replace("\n", "\r\n").encode("utf-8-sig")

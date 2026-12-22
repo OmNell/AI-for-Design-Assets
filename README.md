@@ -1,8 +1,9 @@
 # 设计资产工作台
 
-**新增[AI 运营简报与钉钉接入](docs/AI运营简报.md)**　管理员可在使用看板生成日、周、月报，按需配置百炼总结与钉钉企业内部应用机器人。自动计划、告警与外发默认关闭。
+**v1.1.31 · 成员操作简报与文件在线预览 · 2026-12-22**　[全部文档](docs/README.md) · [版本日志](docs/CHANGELOG.md) · [GitHub 历史发布](https://github.com/OmNell/AI-for-Design-Assets/releases)
 
-**v1.1.30 · AI 运营简报与钉钉推送 · 2026-12-18**　[全部文档](docs/README.md) · [版本日志](docs/CHANGELOG.md) · [GitHub 历史发布](https://github.com/OmNell/AI-for-Design-Assets/releases)
+- [AI 运营简报](docs/AI运营简报.md#按成员查看和推送)可按成员查看登录、检索、上传及审核记录。钉钉默认只发汇总。管理员核对接收范围后可开启「钉钉简报附带成员操作」，保存并重新生成简报。
+- [文件在线预览](deploy/README.md#在线预览)覆盖项目文件夹、NAS 浏览和补充审核。图片与 PDF 可直接查看。Word、PPT 和 Excel 由内网 LibreOffice 转换为 PDF，需另行启用转换服务。
 
 公司内网的设计资产管理系统。业务人员从浏览器上传项目，核对商品、套装和 AI 标签，经两级审核后发布到 NAS。工作台提供资产浏览、自然语言检索、下载、二创、项目变更、使用统计和维护恢复。数据库迁移头为 `0034_briefings`。
 
@@ -17,12 +18,12 @@
 
 ## 选择部署方式
 
-从 [GitHub 发布页下载 v1.1.30](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.30) 的安装包与同名 `.sha256` 文件。正在使用 v1.1.27 至 v1.1.29 的实例可直接升级，独立帮助资料继续复用。
+从 [GitHub 发布页下载 v1.1.31](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.31) 的安装包与同名 `.sha256` 文件。v1.1.30 可直接升级到 v1.1.31，数据库仍为 `0034_briefings`，已有简报、机器人配置和独立帮助资料继续复用。
 
 | 环境 | 安装文件 | 使用说明 |
 |---|---|---|
-| Windows x64 上的 Docker Desktop，Linux 容器 | `nas-design-workbench-v1.1.30-windows-docker-update.zip` | 含 linux/amd64 镜像。[首次安装](deploy/windows-docker/INSTALL.md)用 `Install.ps1`。已有 v1.1.17 至 v1.1.29 实例按[升级说明](deploy/windows-docker/升级说明.txt)用 `Upgrade.ps1 -Action Apply`。 |
-| Windows 原生服务 | `nas-workbench-v1.1.30-windows.zip` | 需要 Python 3.12、NSSM 和依赖源。按[部署手册](deploy/README.md)选择原生安装或原生升级。 |
+| Windows x64 上的 Docker Desktop，Linux 容器 | `nas-design-workbench-v1.1.31-windows-docker-update.zip` | 含 linux/amd64 主应用镜像。[首次安装](deploy/windows-docker/INSTALL.md)用 `Install.ps1`。已有 v1.1.17 至 v1.1.30 实例按[升级说明](deploy/windows-docker/升级说明.txt)用 `Upgrade.ps1 -Action Apply`。Office 预览需按[第 7 节](deploy/windows-docker/INSTALL.md#7-可选启用-office-预览)从包内 `preview` 目录构建或导入转换镜像并启动。 |
+| Windows 原生服务 | `nas-workbench-v1.1.31-windows.zip` | 需要 Python 3.12、NSSM 和依赖源。按[部署手册](deploy/README.md)选择原生安装或原生升级。 |
 
 **操作手册 v1.1.29 · 2026-12-17**　已安装帮助资料的主机请用[独立更新包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip)和[校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip.sha256)按说明[单独更新手册](deploy/README.md#单独更新操作手册)。新主机先[安装 v1.1.27 基础包](deploy/README.md#帮助资料一次安装)。视频、解说与章节保持原版。应用日常升级继续复用独立帮助目录或卷。
 
@@ -30,7 +31,7 @@
 
 按现有部署方式选一个应用包，核对 SHA-256，停写并备份数据库、配置、密钥及原安装目录。Docker 在数据卷副本上迁移，保留原卷和镜像。回退前先处理新版新增数据。原生服务回退也需要与旧程序匹配的数据库和密钥。不要让两个实例同时向同一套 NAS 业务区写入。
 
-**升级索引**　原有综合向量继续使用。新库表随服务启动迁移，升级不会自动付费补建全库字段向量。需要独立字段语义时，由管理员在「AI 设置 → 向量索引 → 独立字段向量」核对估算、构建、校验并启用。历史商品无需重新上传或识图。
+**升级索引**　原有综合向量继续使用。从旧版升级时，服务启动会执行尚未应用的迁移。升级不会自动付费补建全库字段向量。需要独立字段语义时，由管理员在「AI 设置 → 向量索引 → 独立字段向量」核对估算、构建、校验并启用。历史商品无需重新上传或识图。
 
 ## 从文件夹到检索结果
 
@@ -38,7 +39,7 @@
 2. 上传**一个项目根目录**，例如 `P2026-0012-青禾食品-中秋礼盒`。新目录使用半角 `-`，已存在的下划线格式仍可解析。历史无号项目使用 `H-青禾食品-中秋礼盒` 并填写实际年份。首批至少有一张非空单品或套装主图。向已有项目补充资料从补充流程进入。
 3. 选择已中标、未中标、暂停项目或自研项目，四类上传格式相同。将过程稿放进项目根目录的 `中间过程文件`。预检后核对编号、企业和项目。服务器一次上传一个项目，等待时保留页面，到号自动开始。核对预描述、识别结果及 11 个标签，明确确认未知值与套装关系。新增和替换主图须有对应版本的成功视觉识别证据。
 4. 提交冻结待审内容。初审和终审须由不同账号完成。发起人或提交人具备对应角色时可审核本人批次。审核决定和执行进度分开查看，终审通过后仍需完成文件、档案、综合向量及数据库发布。
-5. 在「全部资产」区分 NAS 实时目录与工作台正式资产。项目详情可跨目录勾选下载，也能点「下载整个项目」获取当前正式文件 ZIP。NAS 文件浏览可多选文件打包。普通 NAS 文件不会自动获得商品身份。改稿、换图、移动、作废、恢复、物理删除等变更从项目发起，按操作类型申请和审核。
+5. 在「全部资产」区分 NAS 实时目录与工作台正式资产。点击文件旁的「预览」可打开受支持的图片与文档。项目详情可跨目录勾选下载，也能点「下载整个项目」获取当前正式文件 ZIP。NAS 文件浏览可多选文件打包。普通 NAS 文件不会自动获得商品身份。改稿、换图、移动、作废、恢复、物理删除等变更从项目发起，按操作类型申请和审核。
 6. 「智能检索」默认快速匹配。切换 AI 搜索后可自动判断，或指定重点字段、值和“优先／必须”。商品按 90、70、50、30 分逐档展开。点击「展开详情」查看其余信息，点击分数核对证据、成员和限分原因。匹配度由[业务评分规则](docs/AI检索-评分规则.md)计算，不能解读为模型概率。低于 30 分不展示。
 
 ## 获取源码
@@ -48,7 +49,7 @@ git clone https://github.com/OmNell/AI-for-Design-Assets.git
 cd AI-for-Design-Assets
 ```
 
-已有副本在干净的 `main` 分支执行 `git pull --ff-only origin main`。复核本次发行的源代码可查看标签 `v1.1.30`。文档维护提交可以晚于发行标签。
+已有副本在干净的 `main` 分支执行 `git pull --ff-only origin main`。复核本次发行的源代码可查看标签 `v1.1.31`。文档维护提交可以晚于发行标签。
 
 ## 开发环境
 
@@ -161,11 +162,11 @@ python scripts/run_exam.py --url http://127.0.0.1:8081 --user 验收账号 --exa
 
 ## Windows 发布与上线验收
 
-使用干净的同一提交运行 [build_release.py](scripts/build_release.py)，再运行 [build_windows_docker.py](scripts/build_windows_docker.py)。以下命令用于构建 v1.1.30，要求本地有 `v1.1.29` 标签及上一版经过核验的 Docker 包。输出文件已存在时使用独立输出目录，勿覆盖正式介质。
+使用干净的同一提交运行 [build_release.py](scripts/build_release.py)，再运行 [build_windows_docker.py](scripts/build_windows_docker.py)。以下命令用于构建 v1.1.31，要求本地有 `v1.1.30` 标签及上一版经过核验的 Docker 包。输出文件已存在时使用独立输出目录，勿覆盖正式介质。
 
 ```sh
-python scripts/build_release.py --version v1.1.30
-python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.29-windows-docker-update.zip --base-sha 497405b26c380d6b1b148dd3e71aecd978f83a8ec22f341f03375ed88c4c1b3b --windows dist/nas-workbench-v1.1.30-windows.zip
+python scripts/build_release.py --version v1.1.31
+python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.30-windows-docker-update.zip --base-sha 4db41457b9d8cce1535fe070ec283d1e196ce99c8f602008e5799e0f9d396e13 --windows dist/nas-workbench-v1.1.31-windows.zip
 ```
 
 发布时同步前后端、锁文件、脚本、镜像和目标卷名，检查数据库来源版本及回滚路径。Windows ZIP 清单、Docker 镜像标签和 Git 标签须指向同一源码。逐一核对发布附件的大小和 SHA-256，保留[验收与待办记录](docs/PROGRESS.md)。

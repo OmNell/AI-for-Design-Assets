@@ -1,5 +1,6 @@
 import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type PropsWithChildren, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import { Icon } from './icons'
+import { isPreviewImage } from '../../lib/filePreview'
 
 export function Button({ children, className = '', primary = true, danger = false, loading = false, disabled, type = 'button', ...props }:
   ButtonHTMLAttributes<HTMLButtonElement> & { primary?: boolean; danger?: boolean; loading?: boolean }) {
@@ -75,9 +76,8 @@ export function ViewSwitch({ view, onChange }: { view: 'list' | 'grid'; onChange
 }
 
 export function FileIcon({ name, folder = false }: { name?: string; folder?: boolean }) {
-  const ext = name?.includes('.') ? name.split('.').at(-1)?.toUpperCase().slice(0, 5) : undefined
   return <span aria-hidden="true" className={`inline-flex shrink-0 items-center justify-center rounded-md p-2 ${folder ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'}`}>
-    <Icon name={folder ? 'folder' : ext && ['PNG', 'JPG', 'JPEG'].includes(ext) ? 'image' : 'file'} />
+    <Icon name={folder ? 'folder' : name && isPreviewImage(name) ? 'image' : 'file'} />
   </span>
 }
 

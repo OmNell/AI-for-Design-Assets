@@ -67,7 +67,7 @@ export function NasBrowserPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <form className="flex min-w-0 flex-1 gap-2" onSubmit={event => { event.preventDefault(); change({ q: search.trim() }) }}>
+          <form className="flex min-w-0 flex-[1_1_16rem] gap-2" onSubmit={event => { event.preventDefault(); change({ q: search.trim() }) }}>
             <Input aria-label="搜索当前目录文件名" placeholder="搜索当前目录文件名" value={search} maxLength={255}
               onChange={event => setSearch(event.target.value)} />
             <Button type="submit">查找</Button>

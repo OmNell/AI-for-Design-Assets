@@ -9,9 +9,9 @@ import { describeError, triggerDownload } from '../../lib/download'
 import { formatBytes } from '../../lib/terms'
 import { projectOpenPath } from '../../lib/permanentLinks'
 import { CopyLink } from '../CopyLink'
-import { AssetPreview } from '../AssetPreview'
+import { PreviewButton } from '../AssetPreview'
 import { RemixEntry, RemixProjectLink, useRemixAvailable } from '../remix/RemixEntry'
-import { Badge, Button, Dialog, ErrorState, FileThumbnail, Icon, LoadingState } from '../ui'
+import { Badge, Button, ErrorState, FileThumbnail, Icon, LoadingState } from '../ui'
 
 export function useAssetOperations() {
   return useAuthStore(state => state.user?.roles.some(role => ['uploader', 'first_reviewer', 'final_reviewer'].includes(role)) ?? false)
@@ -67,19 +67,14 @@ export function ProductDetails({ id }: { id: number }) {
 export function FileDetails({ id, row, history, historyPreviewable }: { id: number; row?: FileRow; history?: string; historyPreviewable?: boolean }) {
   const available = useFeatureVisibility()
   const canDownload = available('catalog.download')
-  const canPreview = available('catalog.preview')
   const query = useQuery({ queryKey: ['catalog-file', id], queryFn: () => checkFile(id), enabled: canDownload })
-  const [preview, setPreview] = useState(false)
   const [error, setError] = useState('')
   if (!canDownload) return <div className="space-y-3">
     {row && <><h3 className="break-words font-semibold">{row.name}</h3><p className="text-xs text-slate-500">{row.rel_path} · {formatBytes(row.size)}</p></>}
     {history && <p className="break-words text-xs text-slate-500">{history}</p>}
-    {canPreview && (row?.is_image ?? historyPreviewable) && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
+    <PreviewButton fileId={id} name={row?.name ?? history ?? '历史文件'} declared={row?.can_preview ?? historyPreviewable} />
     <CopyLink url={row?.link_url ?? null} />
     <UnderConstruction>下载功能</UnderConstruction>
-    <Dialog open={preview && canPreview} title="文件预览" onClose={() => setPreview(false)}>
-      {preview && canPreview && <AssetPreview fileId={id} name={row?.name ?? history ?? '历史文件'} />}
-    </Dialog>
   </div>
   if (query.isPending) return <LoadingState>正在检查文件权限…</LoadingState>
   if (query.isError) return <ErrorState retry={() => void query.refetch()}>{query.error.message}</ErrorState>
@@ -98,10 +93,9 @@ export function FileDetails({ id, row, history, historyPreviewable }: { id: numb
     {error && <ErrorState>{error}</ErrorState>}
     <div className="flex flex-wrap items-center gap-2">
       <Button onClick={load}><Icon name="download" />下载文件</Button>
-      {file.is_image && canPreview && <Button primary={false} onClick={() => setPreview(true)}>预览图片</Button>}
+      <PreviewButton fileId={id} name={file.name} warning={file.warning} declared={historyPreviewable ?? file.can_preview ?? row?.can_preview} />
       <CopyLink url={row?.link_url ?? null} />
       <Link className="ui-link" to={`/files/${id}`}>打开文件详情</Link>
     </div>
-    <Dialog open={preview && canPreview} title="文件预览" onClose={() => setPreview(false)}>{preview && <AssetPreview fileId={id} name={file.name} warning={file.warning} />}</Dialog>
   </div>
 }

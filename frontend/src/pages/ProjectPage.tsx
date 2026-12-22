@@ -7,6 +7,7 @@ import { classificationSearch, allClasses, DirectoryTree } from '../components/c
 import { FileDetails, ProductDetails, ProjectDetails, useAssetOperations } from '../components/catalog/AssetDetails'
 import { Badge, Breadcrumb, Button, Checkbox, ContextPane, EmptyState, ErrorState, FileIcon, FileThumbnail, Icon, LoadingState, Panel, Select, Table, ViewSwitch } from '../components/ui'
 import { CopyLink } from '../components/CopyLink'
+import { PreviewButton } from '../components/AssetPreview'
 import { GroupCheckbox, useBundleDownload } from '../components/BundleDownload'
 import { RemixEntry, RemixProjectFileEntry, useRemixAvailable } from '../components/remix/RemixEntry'
 import { formatBytes } from '../lib/terms'
@@ -185,14 +186,17 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                 {canDownload && views.files === 'grid' && inFolder.length > 0 && <label className="m-3 flex items-center gap-2 text-sm">{group()}全选当前目录及子目录</label>}
                 {views.files === 'list' ? <div className="asset-file-table"><Table label="项目文件"><thead><tr>
                   <th className="w-10" title="全选当前目录及子目录">{group()}</th>
-                  <th>名称</th><th>大小</th><th data-file-time>修改时间</th><th>操作</th></tr></thead><tbody>
-                  {directories.map(name => <tr key={name}><td>{group(name)}</td><td><button type="button" className="flex w-full min-w-0 items-center gap-2 text-left font-medium" onClick={() => enter(prefix + name)}><FileIcon folder /><span className="min-w-0 break-all">{name}</span></button></td><td>—</td><td data-file-time>—</td><td /></tr>)}
+                  <th>名称</th><th data-file-size>大小</th><th data-file-time>修改时间</th><th data-file-actions>操作</th></tr></thead><tbody>
+                  {directories.map(name => <tr key={name}><td>{group(name)}</td><td><button type="button" className="flex w-full min-w-0 items-center gap-2 text-left font-medium" onClick={() => enter(prefix + name)}><FileIcon folder /><span className="min-w-0 break-all">{name}</span></button></td><td data-file-size>—</td><td data-file-time>—</td><td /></tr>)}
                   {listed.map(row => <tr key={row.id} className={pick?.kind === 'file' && pick.row.id === row.id ? 'bg-blue-50' : ''}
                     onClick={() => setPick({ kind: 'file', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.id}`) : undefined}>
                     <td onClick={event => event.stopPropagation()}>{canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.has(row.id)} onChange={event => toggle([row.id], event.target.checked)} />}</td>
                     <td className="max-w-[25rem]"><button type="button" onClick={() => setPick({ kind: 'file', row })} className="flex w-full min-w-0 items-center gap-2 text-left"><FileIcon name={row.name} /><span title={row.name} className="line-clamp-2 min-w-0 break-all font-medium">{row.name}</span></button></td>
-                    <td className="whitespace-nowrap text-xs">{formatBytes(row.size)}</td><td data-file-time className="whitespace-nowrap text-xs text-slate-500">{new Date(row.mtime).toLocaleString('zh-CN')}</td>
-                    <td className="whitespace-nowrap">{canDownload && <><Link to={`/files/${row.id}`} className="ui-link mr-2">打开</Link><button type="button" disabled={busy} className="ui-button ui-secondary" onClick={event => { event.stopPropagation(); void download(row.id) }}>下载</button></>}</td>
+                    <td data-file-size className="whitespace-nowrap text-xs">{formatBytes(row.size)}</td><td data-file-time className="whitespace-nowrap text-xs text-slate-500">{new Date(row.mtime).toLocaleString('zh-CN')}</td>
+                    <td><div className="flex flex-wrap items-center gap-2 whitespace-nowrap">
+                      <PreviewButton inList fileId={row.id} name={row.name} declared={row.can_preview} />
+                      {canDownload && <><Link to={`/files/${row.id}`} className="ui-link">打开</Link><button type="button" disabled={busy} className="ui-button ui-secondary" onClick={event => { event.stopPropagation(); void download(row.id) }}>下载</button></>}
+                    </div></td>
                   </tr>)}
                 </tbody></Table></div> : <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,9.5rem),1fr))] gap-3 p-3">
                   {directories.map(name => <div key={name} className="relative min-w-0 rounded-lg border border-slate-200 hover:bg-blue-50">
@@ -204,7 +208,10 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                     {canDownload && <Checkbox aria-label={`选择 ${row.name}`} checked={selected.has(row.id)} onChange={event => toggle([row.id], event.target.checked)} className="absolute left-4 top-4" />}
                     <button type="button" className="w-full text-left" onClick={() => setPick({ kind: 'file', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.id}`) : undefined}>
                       <FileThumbnail name={row.name} /><span className="mt-2 block break-all font-medium">{row.name}</span><span className="text-xs text-slate-500">{formatBytes(row.size)}</span></button>
-                    {canDownload && <Link to={`/files/${row.id}`} className="ui-link mt-1 block text-xs">打开详情</Link>}
+                    <div className="mt-2 flex flex-wrap gap-3 text-xs">
+                      <PreviewButton inList fileId={row.id} name={row.name} declared={row.can_preview} />
+                      {canDownload && <Link to={`/files/${row.id}`} className="ui-link">打开详情</Link>}
+                    </div>
                   </div>)}
                 </div>}
                 </>}
@@ -250,8 +257,11 @@ function ProjectBrowser({ data }: { data: ProjectDetail }) {
                   <td className="break-all">{row.reason === 'external_replacement' ? row.old_rel_path :
                     <button type="button" className="text-left font-medium" onClick={() => setPick({ kind: 'history', row })} onDoubleClick={canDownload ? () => navigate(`/files/${row.file_id}`) : undefined}>{row.old_rel_path}</button>}</td>
                   <td className="break-words">{row.reason === 'external_replacement' ? '外部覆盖已通过双审，原件不可用' : row.reason}</td><td className="whitespace-nowrap">{new Date(row.created_at).toLocaleDateString('zh-CN')}</td>
-                  <td>{canDownload && row.reason !== 'external_replacement' && <Link to={`/files/${row.file_id}`} className="ui-link whitespace-nowrap">打开</Link>}
-                    {operations && <Link to={`/projects/${id}/operations?file=${row.file_id}`} className="ui-button ui-secondary mt-1">版本操作</Link>}</td>
+                  <td><div className="flex flex-wrap items-center gap-2">
+                    {row.reason !== 'external_replacement' && <PreviewButton inList fileId={row.file_id} name={row.old_rel_path} declared={row.can_preview} />}
+                    {canDownload && row.reason !== 'external_replacement' && <Link to={`/files/${row.file_id}`} className="ui-link whitespace-nowrap">打开</Link>}
+                    {operations && <Link to={`/projects/${id}/operations?file=${row.file_id}`} className="ui-button ui-secondary">版本操作</Link>}
+                  </div></td>
                 </tr>)}
               </tbody></Table> : <EmptyState title="暂无历史版本" />)}
           </div>

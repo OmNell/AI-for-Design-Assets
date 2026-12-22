@@ -1,5 +1,14 @@
 # 开发与版本变更日志
 
+## v1.1.31 · 2026-12-22
+
+[应用与校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.31) · [与 v1.1.30 比较](https://github.com/OmNell/AI-for-Design-Assets/compare/v1.1.30...v1.1.31) · [部署与回退](../deploy/README.md)
+
+- [AI 运营简报](AI运营简报.md#按成员查看和推送)新增成员操作列表。按本人成功登录、检索意图、上传项目与文件、入库归属、审核决定、预览与下载放行分别汇总。支持姓名和操作类型筛选，检索结果标注首屏数量，旧记录缺少关联时保留统计。
+- 钉钉新增「钉钉简报附带成员操作」，默认关闭。开启后重新生成并核对预览。外发保留次数与可容纳的示例，站内保留完整成员列表。成员操作从本地记录整理，简报模型继续只接收脱敏指标。
+- 项目目录、文件详情、永久链接、历史版本、NAS 浏览和补充审核支持 [PDF、Office 与更多图片预览](../deploy/README.md#在线预览)。保留权限、原件下载开关、文件变更及审核版本校验。Office 文档按需排队转换为 PDF，不修改原件。
+- Windows Docker 支持从 v1.1.30 的新装卷和升级卷复制升级，沿用 `0034_briefings`。主应用包内含 [Office 转换服务的构建文件](../deploy/windows-docker/INSTALL.md#7-可选启用-office-预览)，需单独构建或导入镜像并启动。原生服务可使用本机 LibreOffice。独立手册和教学视频继续复用。
+
 ## v1.1.30 · 2026-12-18
 
 [应用与校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.30) · [与 v1.1.29 比较](https://github.com/OmNell/AI-for-Design-Assets/compare/v1.1.29...v1.1.30) · [部署与回退](../deploy/README.md)

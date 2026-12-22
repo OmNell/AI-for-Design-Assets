@@ -13,6 +13,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from starlette.types import Message, Receive, Scope, Send
 
 from app.api.dependencies import client_host, feature_access, require_login_context
+from app.api.preview import PREVIEW_RESPONSES, preview_response
 from app.errors import AppError, error_response
 from app.schemas.catalog import (AssetFinding, CatalogRevision, DownloadItem, DownloadManyRequest, DownloadProgress, FileCheck, FileRow,
                                  ProductDetail, ProjectDetail, ProjectFilters, ProjectLogPage, ProjectPage, ProjectRow)
@@ -86,17 +87,17 @@ def thumbnail(product_id: int, size: int, request: Request, login: Login, transf
     media = request.app.state.catalog.media
     picture, headers = media.preview(media.main_image_id(product_id), size, login, client_host(request),
                                      product_id=product_id, transfer=transfer)
-    return Response(picture, media_type="image/jpeg", headers=headers)
+    return preview_response(picture, headers)
 
 
-@router.get("/api/files/{file_id}/preview")
+@router.get("/api/files/{file_id}/preview", responses=PREVIEW_RESPONSES)
 def preview(file_id: int, request: Request, login: Login, size: int = 1600, allow_changed: bool = False,
             original: bool = False, transfer: Transfer = None) -> Response:
     if original:
         return _stream(file_id, request, login, allow_changed, transfer, inline=True)
-    picture, headers = request.app.state.catalog.media.preview(file_id, size, login, client_host(request),
+    content, headers = request.app.state.catalog.media.preview(file_id, size, login, client_host(request),
                                                                allow_changed=allow_changed, transfer=transfer)
-    return Response(picture, media_type="image/jpeg", headers=headers)
+    return preview_response(content, headers)
 
 
 class AssetResponse(StreamingResponse):

@@ -7,6 +7,7 @@ import { updateOperation, type OperationData, type OperationInput, type Suppleme
 import { confirmBatch, getBatch, getPreDescriptions } from '../../api/upload'
 import type { ReviewProduct } from '../../api/review'
 import { formatBytes } from '../../lib/terms'
+import { supportsPreview } from '../../lib/filePreview'
 import { TerminateBatchButton } from '../TerminateBatchButton'
 import { Thumb } from '../review/Thumb'
 import { AssetPreview } from '../AssetPreview'
@@ -50,7 +51,7 @@ function ConflictFiles({ data, choices, onChoice, replacedMains = new Set<number
             <p className="mt-1 break-all">SHA-256 {row.fingerprint || '—'}</p>
             {mainImage && <Thumb batchId={data.batch_id} fileId={row.id} version={row.fingerprint ?? ''} size={300} alt={`新主图 ${row.rel_path}`} className="mt-2 max-h-36 max-w-48" />}</div>
         </div>}
-        {row.conflict === 'conflict' && old && !mainImage && /\.(jpe?g|png)$/i.test(row.rel_path)
+        {row.conflict === 'conflict' && old && !mainImage && supportsPreview(row.rel_path)
           && (!version || choices[row.id] === 'replace') &&
           <SupplementPictures key={version ?? 'draft'} batchId={data.batch_id} version={version} original={old} uploaded={row} />}
         {row.conflict === 'conflict' && (onChoice ? <label className="mt-3 block text-sm">冲突处理

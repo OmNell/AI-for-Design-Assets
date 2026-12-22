@@ -21,14 +21,16 @@ from app.db.models import AccessLog, CatalogFile, IngestPlan, Product, Project, 
 from app.errors import AppError
 from app.schemas.catalog import DownloadItem, DownloadProgress, FileCheck
 from app.services.auth.service import AuthService, LoginContext
+from app.services.document_preview import MAX_DOCUMENT_BYTES, is_document
+from app.services.file_preview import Preview, can_preview, preview_material
 from app.services.nas import NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, Region
 from app.services.oplog import OplogService
-from app.services.thumbs.images import ImageDecodeError, VARIANT_SIZES, cached_variant, render_preview, render_variants
+from app.services.thumbs.images import (IMAGE_SUFFIXES, PREVIEW_MAX_BYTES, ImageDecodeError, VARIANT_SIZES, cached_variant,
+                                        is_preview_image, render_preview, render_variants)
 from app.services.upload.service import UploadService
 from .locator import AssetLocator, CHUNK_SIZE, ReadAsset, reference
 
 NO_CACHE = {"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"}
-IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
 LARGE_PREVIEW_BYTES = 16 * 1024 * 1024
 
 
@@ -127,13 +129,20 @@ class MediaService:
             self._check_login(session, login)
             # 整包按登记清单读取，不为每个成员重新装载整项目或扫描其他目录。
             ref = reference(session, file_id, for_relocation=not bundle)
+            max_bytes = None
+            if feature == "catalog.preview" and not is_image(ref.file.rel_path):
+                self.auth.features.require(session, feature, business=True)
+                if is_document(ref.file.rel_path):
+                    max_bytes = MAX_DOCUMENT_BYTES
+                elif is_preview_image(ref.file.rel_path):
+                    max_bytes = PREVIEW_MAX_BYTES
             fs = self.auth.pool.pin(login.session_id)
         asset = None
         try:
             # 全部下载和大文件的指纹校验使用计算队列。小图浏览及网络发送不占用席位。
             queued = bundle or feature == "catalog.download" or ref.file.size >= LARGE_PREVIEW_BYTES
             with self.auth.compute.foreground("下载校验") if queued else nullcontext():
-                asset = self.locator.open(fs, ref, login, host, relocate=not bundle)
+                asset = self.locator.open(fs, ref, login, host, relocate=not bundle, max_bytes=max_bytes)
             with self.auth.lock, self.auth.database.session() as session:
                 self._check_login(session, login)
                 current = reference(session, file_id, for_relocation=False)
@@ -240,7 +249,7 @@ class MediaService:
             if asset.warning:
                 params["allow_changed"] = "true"
             return FileCheck(id=file_id, name=asset.name, size=asset.size, status=asset.status,
-                is_image=is_image(asset.name), warning=asset.warning,
+                is_image=is_preview_image(asset.name), can_preview=can_preview(asset.name), warning=asset.warning,
                 url=f"/api/files/{file_id}/{purpose}?{urlencode(params)}")
 
     def many(self, file_ids: list[int], login: LoginContext, host: str) -> list[DownloadItem]:
@@ -283,42 +292,51 @@ class MediaService:
         return cached_variant(directory, size) if directory is not None else None
 
     def preview(self, file_id: int, size: int, login: LoginContext, host: str, *,
-                product_id: int | None = None, allow_changed: bool = False, transfer: str | None = None) -> tuple[bytes, dict[str, str]]:
+                product_id: int | None = None, allow_changed: bool = False, transfer: str | None = None) -> tuple[Preview, dict[str, str]]:
         if size not in VARIANT_SIZES:
             raise AppError("invalid_thumbnail_size", "图片尺寸不支持", 422)
         try:
             with self.open(file_id, login, host, feature="catalog.preview") as asset:
-                if not is_image(asset.name):
+                if not can_preview(asset.name) or (product_id is not None and not is_image(asset.name)):
                     raise AppError("preview_unsupported", "该格式请下载后查看", 415)
                 if asset.warning and not allow_changed:
                     raise AppError("content_changed", asset.warning, 409)
-                directory = self.thumbnail_directory(file_id, asset.digest)
-                picture = cached_variant(directory, size) or self._official_thumb(asset, product_id, size)
-                if picture is None:
-                    with self.auth.database.session() as session:
-                        paused = "ops.thumbnail_rebuild" in self.auth.features.unavailable(session)
-                    if paused and product_id is not None:
-                        return thumbnail_placeholder(size), {**NO_CACHE, "X-Asset-Thumbnail": "paused"}
-                    if paused:
-                        picture = render_preview(asset.stream, size)
-                    else:
-                        missing = tuple(candidate for candidate in VARIANT_SIZES if cached_variant(directory, candidate) is None)
-                        if missing:
-                            render_variants(asset.stream, directory, missing)
-                        picture = cached_variant(directory, size)
-                        if picture is None:
-                            raise ImageDecodeError("图片缩略图无法读取")
+                if is_image(asset.name):
+                    picture = self._image_preview(asset, product_id, size)
+                    if picture is None:
+                        return Preview(thumbnail_placeholder(size)), {**NO_CACHE, "X-Asset-Thumbnail": "paused"}
+                    content = Preview(picture)
+                else:
+                    content = preview_material(self.auth, login, "catalog", asset.name, asset.stream,
+                                               asset.size, size, asset.digest)
                 warning = bool(asset.warning)
         except ImageDecodeError:
             self.record(login, "preview", file_id, host, "decode_error", transfer)
             if product_id is not None:
-                return thumbnail_placeholder(size), {**NO_CACHE, "X-Asset-Thumbnail": "placeholder"}
+                return Preview(thumbnail_placeholder(size)), {**NO_CACHE, "X-Asset-Thumbnail": "placeholder"}
             raise AppError("image_invalid", "图片无法解码，请下载后查看", 422) from None
         except (AppError, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable) as error:
             self.record(login, "preview", file_id, host, public_error(error)[0], transfer)
             raise
         self.record(login, "preview", file_id, host, "warning" if warning else "allowed", transfer)
-        return picture, {**NO_CACHE, **({"X-Asset-Warning": "content_changed"} if warning else {})}
+        return content, {**NO_CACHE, **({"X-Asset-Warning": "content_changed"} if warning else {})}
+
+    def _image_preview(self, asset: ReadAsset, product_id: int | None, size: int) -> bytes | None:
+        directory = self.thumbnail_directory(asset.reference.file.id, asset.digest)
+        picture = cached_variant(directory, size) or self._official_thumb(asset, product_id, size)
+        if picture is not None:
+            return picture
+        with self.auth.database.session() as session:
+            paused = "ops.thumbnail_rebuild" in self.auth.features.unavailable(session)
+        if paused:
+            return None if product_id is not None else render_preview(asset.stream, size)
+        missing = tuple(candidate for candidate in VARIANT_SIZES if cached_variant(directory, candidate) is None)
+        if missing:
+            render_variants(asset.stream, directory, missing)
+        picture = cached_variant(directory, size)
+        if picture is None:
+            raise ImageDecodeError("图片缩略图无法读取")
+        return picture
 
     def main_image_id(self, product_id: int) -> int:
         with self.auth.database.session() as session:

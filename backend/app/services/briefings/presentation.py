@@ -5,9 +5,11 @@ from datetime import date, datetime, time, timedelta
 from app.db.models import Briefing
 from app.errors import AppError
 from app.services.usage import CST
+from .dingtalk import MESSAGE_BYTES
 
 TITLES = {"daily": "运营日报", "weekly": "运营周报", "monthly": "运营月报", "alert": "运营预警"}
 DAY = timedelta(days=1)
+_MARKDOWN = str.maketrans("*_`~|#", "＊＿｀～｜＃")
 
 
 def period(kind: str, selected: date, today: date) -> tuple[date, date]:
@@ -67,8 +69,42 @@ def local_summary(metrics: list[dict]) -> str:
     return "本期" + "，".join(f"{m['label']} {m['value']}{m['unit']}" for m in list(values.values())[:3]) + "。"
 
 
+def _people_lines(people: list[dict], budget: int) -> str:
+    """先尽量装下全部人员和操作次数，余量优先补充项目、文件和检索词。只按完整条目截取。"""
+    title = f"#### 成员操作 · {len(people)} 人（北京时间，明细节选）"
+    budget -= len(title.encode())
+    items, examples = [], []
+    footer = ""
+    priority = {"uploads": 0, "search": 1, "activity": 2, "review": 3}
+    for i, member in enumerate(people):
+        actions = member["actions"]
+        parts = [a["text"].replace(" ", "") for a in actions]
+        head = f'\n- **{member["name"].translate(_MARKDOWN)}** · '
+        cost = len((head + "，".join(parts)).encode())
+        left = len(people) - i - 1
+        notice = f"\n\n另有 {left} 人，请在工作台查看。" if left else ""
+        if cost + len(notice.encode()) > budget:
+            if not items:
+                return title + f"\n\n共 {len(people)} 人，请在工作台查看。"
+            break
+        footer = notice
+        budget -= cost
+        items.append((head, parts))
+        for j, action in enumerate(actions):
+            for k, detail in enumerate(action["details"][:3]):
+                examples.append((k, priority.get(action["section"], 4), i, j, detail))
+    budget -= len(footer.encode())
+    for _, _, i, j, detail in sorted(examples):
+        extra = f"（{detail.translate(_MARKDOWN)}）"
+        cost = len(extra.encode())
+        if cost <= budget:
+            items[i][1][j] += extra
+            budget -= cost
+    return title + "".join(head + "，".join(parts) for head, parts in items) + footer
+
+
 def preview(report: Briefing, data: dict, link: str) -> str:
-    """只读本地受控摘要和数字。明细、备注、配置、日志原文均不进入消息。"""
+    """明细只取显式开启的受控成员摘要，不读取站内表格、备注或日志原文。"""
     lines = [f"### 设计资产工作台 · {report.title}"]
     if data["coverage"] == "partial":
         lines.append("本期数据尚不完整，仅统计已采集部分。")
@@ -80,7 +116,7 @@ def preview(report: Briefing, data: dict, link: str) -> str:
     else:
         # 每个主题合并为一行，异常数有值时才突出。站内保留全部数字和对比区间。
         groups = (
-            ("active", "uploaders", "files", "projects"),
+            ("active", "logins", "uploaders", "files", "projects"),
             ("approved", "rejected", "reject_rate", "overdue", "repeated_rejections"),
             ("searches", "zero", "failed", "low"),
             ("previews", "downloads", "interrupted"),
@@ -97,9 +133,12 @@ def preview(report: Briefing, data: dict, link: str) -> str:
                 bullets.append("- " + " · ".join(f"{m['label']} {m['value']}{m['unit']}" for m in items))
     if bullets:
         lines.append("\n".join(bullets))
-    if link:
-        lines.append(f"[在工作台查看详情（管理员）]({link})")
+    links = [f"[在工作台查看详情（管理员）]({link})"] if link else []
+    if report.kind != "alert" and data.get("ding_people") and data.get("people"):
+        remaining = MESSAGE_BYTES - len("\n\n".join(lines + links).encode()) - 2
+        lines.append(_people_lines(data["people"], remaining))
+    lines.extend(links)
     text = "\n\n".join(lines)
-    if len(text.encode()) > 3500:
+    if len(text.encode()) > MESSAGE_BYTES:
         raise ValueError("简报超过机器人消息长度上限")
     return text

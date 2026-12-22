@@ -12,16 +12,23 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 VARIANT_SIZES = (300, 1600, 1024)
 PREVIEW_MAX_BYTES = 48 * 1024 * 1024
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png")
+MATERIAL_FORMATS = {".bmp": "BMP", ".gif": "GIF", ".webp": "WEBP", ".tif": "TIFF", ".tiff": "TIFF"}
+
+
+def is_preview_image(name: str) -> bool:
+    return name.lower().endswith((*IMAGE_SUFFIXES, *MATERIAL_FORMATS))
 
 
 class ImageDecodeError(Exception):
     """可安全向用户展示的图像解码失败原因。"""
 
 
-def _decode(source: BinaryIO, pixel_limit: int | None = Image.MAX_IMAGE_PIXELS) -> Image.Image:
+def _decode(source: BinaryIO, pixel_limit: int | None = Image.MAX_IMAGE_PIXELS,
+            formats: tuple[str, ...] = ("JPEG", "PNG")) -> Image.Image:
     try:
-        # 预检允许的主图格式只有 JPEG 和 PNG，避免启用无关解码器。
-        with Image.open(source, formats=("JPEG", "PNG")) as original:
+        # 主图和二创只允许 JPEG、PNG。资料预览按扩展名单独启用解码器，只读取首帧。
+        with Image.open(source, formats=formats) as original:
             original.seek(0)
             if pixel_limit is not None and original.width * original.height > pixel_limit:
                 raise ImageDecodeError("图片像素过大，无法生成缩略图")
@@ -42,8 +49,10 @@ def _decode(source: BinaryIO, pixel_limit: int | None = Image.MAX_IMAGE_PIXELS) 
         raise ImageDecodeError("图片损坏或无法解码") from None
 
 
-def render_preview(source: BinaryIO, size: int) -> bytes:
-    with _decode(source, 24_000_000) as image, io.BytesIO() as output:
+def render_preview(source: BinaryIO, size: int, *, material_name: str = "") -> bytes:
+    decoder = MATERIAL_FORMATS.get(Path(material_name).suffix.lower())
+    formats = (decoder,) if decoder else ("JPEG", "PNG")
+    with _decode(source, 24_000_000, formats) as image, io.BytesIO() as output:
         image.thumbnail((size, size), Image.Resampling.LANCZOS)
         image.save(output, format="JPEG", quality=85)
         return output.getvalue()

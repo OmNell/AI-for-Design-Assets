@@ -1,4 +1,4 @@
-"""只读简报快照。metrics 使用固定文案和数字，所有业务明细限站内 sections。"""
+"""只读简报快照。模型只接收固定指标，站内明细与受控的成员摘要分开生成。"""
 from __future__ import annotations
 
 import calendar
@@ -21,6 +21,7 @@ from app.services.usage import CST, _local
 from app.services.usage.members import read_members
 from app.services.usage.sensitive import read_sensitive
 from app.services.usage.uploads import _relative
+from .people import collect_people, login_events
 
 _LIMIT = 12
 _DAY = timedelta(days=1)
@@ -30,6 +31,7 @@ METRICS = (
     ("files", "上传文件", "个", "uploads"),
     ("projects", "新增入库项目", "个", "projects"),
     ("searches", "主动检索", "次", "search"),
+    ("logins", "成功登录", "次", "activity"),
     ("uploaders", "上传人数", "人", "uploads"),
     ("bytes", "上传数据量", "B", "uploads"),
     ("new_files", "新项目上传", "个", "uploads"),
@@ -93,6 +95,8 @@ class _Period:
     start: date
     end: date
     excluded: list[str]
+    since: datetime | None = None
+    through: datetime | None = None
 
     def includes(self, column):
         return column.not_in(select(User.id).where(User.username.in_(self.excluded)))
@@ -104,7 +108,12 @@ class _Period:
         def utc(day):
             return datetime.combine(day, time.min, CST).astimezone(timezone.utc)
 
-        return (column >= utc(self.start)) & (column < utc(self.end + _DAY))
+        events = (column >= utc(self.start)) & (column < utc(self.end + _DAY))
+        if self.since:
+            events &= column >= self.since.astimezone(timezone.utc)
+        if self.through:
+            events &= column <= self.through.astimezone(timezone.utc)
+        return events
 
 
 def _label(value: str | None) -> str | None:
@@ -300,6 +309,7 @@ def _system(session, period, stats, tables):
 
 def _aggregate(session: Session, period: _Period, tables: dict | None = None) -> dict:
     stats = {}
+    stats["logins"] = session.scalar(select(func.count()).where(login_events(period)))
     _usage(session, period, stats, tables)
     _reviews(session, period, stats, tables)
     _search(session, period, stats, tables)
@@ -323,7 +333,7 @@ def _previous_start(start: date, end: date) -> date | None:
 
 
 def collect(session: Session, start: date, end: date, excluded: list[str], *,
-            now: datetime, review: ReviewConfig) -> dict[str, Any]:
+            now: datetime, review: ReviewConfig, sections: list[str] | None = None) -> dict[str, Any]:
     """按北京时间自然日汇总。未采集不填零，未结束、覆盖不完整时不做环比。"""
     today = _local(now).date()
     if start > end or end > today:
@@ -331,6 +341,8 @@ def collect(session: Session, start: date, end: date, excluded: list[str], *,
     coverage = session.get(UsageCoverage, 1)
     started = _local(coverage.started_at) if coverage else None
     stats, previous, tables = {}, {}, {}
+    selected = set(_SECTIONS if sections is None else sections)
+    people = []
     notes = []
     if started is None or started.date() > end or started > _local(now):
         status = "unavailable"
@@ -342,7 +354,9 @@ def collect(session: Session, start: date, end: date, excluded: list[str], *,
         if end == today:
             notes.append(f"本期尚未结束，数据截至北京时间 {_local(now):%Y-%m-%d %H:%M}。")
         status = "partial" if partial or end == today else "complete"
-        stats = _aggregate(session, _Period(max(start, started.date()), end, excluded), tables)
+        period = _Period(max(start, started.date()), end, excluded, since=started, through=_local(now))
+        stats = _aggregate(session, period, tables)
+        people = collect_people(session, period, selected)
         stats.update(_waiting(session, now, review))
         earlier = _previous_start(start, end)
         if status == "partial":
@@ -355,7 +369,17 @@ def collect(session: Session, start: date, end: date, excluded: list[str], *,
     if excluded:
         notes.append("已应用看板排除账号设置。全站待审、敏感操作和系统任务保留全部账号。")
     metrics = [dict(key=key, label=label, unit=unit, section=section, value=stats.get(key), previous=previous.get(key))
-               for key, label, unit, section in METRICS]
-    sections = [dict(key=key, title=title, columns=columns, rows=tables.get(key, []), note=note)
-                for key, (title, columns, note) in _SECTIONS.items()]
-    return dict(coverage=status, notes=notes, metrics=metrics, sections=sections)
+               for key, label, unit, section in METRICS if section in selected]
+    breakdown = []
+    for key, (title, columns, note) in _SECTIONS.items():
+        if key not in selected:
+            continue
+        rows = tables.get(key, [])
+        if key == "activity":
+            # 人员表也不能带出未选择的业务栏目。
+            keep = [i for i, topic in enumerate(("activity", "activity", "uploads", "projects", "search"))
+                    if topic in selected]
+            columns = [columns[i] for i in keep]
+            rows = [[row[i] for i in keep] for row in rows]
+        breakdown.append(dict(key=key, title=title, columns=columns, rows=rows, note=note))
+    return dict(coverage=status, notes=notes, metrics=metrics, sections=breakdown, people=people)

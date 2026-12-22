@@ -12,10 +12,10 @@ from app.db.models import CatalogFile, Project, User
 from app.errors import AppError
 from app.schemas.nas_browser import BrowseQuery, DirectoryPage, FileEntry, FileInfo
 from app.services.auth.service import AuthService, LoginContext
-from app.services.catalog.media import is_image
+from app.services.file_preview import Preview, can_preview, preview_material
 from app.services.nas.fs import NasStat
 from app.services.nas.paths import safe_join
-from app.services.thumbs.images import ImageDecodeError, PREVIEW_MAX_BYTES, render_preview
+from app.services.thumbs.images import is_preview_image
 from app.services.upload.service import UploadService
 
 from app.services.nas.browser import ReadRoot
@@ -25,8 +25,9 @@ PAGE_SIZE = 60
 
 
 def entry(path: str, name: str, stat: NasStat) -> FileEntry:
-    kind = "folder" if stat.is_dir else "image" if is_image(name) else "file"
+    kind = "folder" if stat.is_dir else "image" if is_preview_image(name) else "file"
     return FileEntry(path=path, name=name, kind=kind, is_dir=stat.is_dir, size=stat.size,
+                     can_preview=not stat.is_dir and can_preview(name),
                      extension="" if stat.is_dir else PurePosixPath(name).suffix.lower().lstrip("."),
                      modified_at=datetime.fromtimestamp(stat.mtime, timezone.utc))
 
@@ -58,7 +59,7 @@ class NasBrowser:
         start = (query.page - 1) * PAGE_SIZE
         matches = [row for row in rows if term in row.name.casefold() and (
             query.kind in ("all", "folder") or
-            not row.stat.is_dir and (is_image(row.name) if query.kind == "image" else not is_image(row.name)))]
+            not row.stat.is_dir and (is_preview_image(row.name) if query.kind == "image" else not is_preview_image(row.name)))]
         page = [entry(safe_join(query.path, row.name) if query.path else row.name, row.name, row.stat)
                 for row in matches[start:start + PAGE_SIZE]]
         return DirectoryPage(root_name=root.root.rsplit("/", 1)[-1], path=query.path, page=query.page, page_size=PAGE_SIZE,
@@ -92,18 +93,11 @@ class NasBrowser:
                 self.auth.features.require(session, feature, business=True)
             yield entry(path, path.rsplit("/", 1)[-1], metadata), stream
 
-    def preview(self, login: LoginContext, path: str, size: int) -> tuple[FileEntry, bytes]:
+    def preview(self, login: LoginContext, path: str, size: int) -> tuple[FileEntry, Preview]:
         if not self.preview_slots.acquire(timeout=8):
             raise AppError("preview_busy", "预览繁忙，请稍后重试", 503)
         try:
             with self.open(login, path, feature="nas.preview") as (item, stream):
-                if item.kind != "image":
-                    raise AppError("preview_unsupported", "此格式请下载后查看", 415)
-                if item.size > PREVIEW_MAX_BYTES:
-                    raise AppError("preview_too_large", "原图过大，请下载后查看", 413)
-                try:
-                    return item, render_preview(stream, size)
-                except ImageDecodeError as error:
-                    raise AppError("preview_unavailable", str(error), 415) from None
+                return item, preview_material(self.auth, login, "nas", item.name, stream, item.size, size)
         finally:
             self.preview_slots.release()

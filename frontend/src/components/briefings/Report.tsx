@@ -4,12 +4,13 @@ import { sendReport, type Content, type Delivery, type Detail, type Metric, type
 import { formatBytes } from '../../lib/terms'
 import { Badge, Button, Dialog, ErrorState, Icon, LoadingState, Select, Table } from '../ui'
 import { kinds, pending, targetName, timestamp } from './format'
+import { MemberActions } from './MemberActions'
 
 const modes = { ai: 'AI 总结', local: '本地汇总', fallback: 'AI 未完成 · 本地汇总', rule: '规则告警' }
 const states = { queued: '排队中', running: '生成中', ready: '已生成', failed: '生成失败' }
 const deliveryLabels = { queued: '等待发送', sending: '发送中', sent: '已受理', failed: '发送失败', unknown: '结果未知' }
 const sources = { manual: '手动生成', scheduled: '定时生成', alert: '自动触发' }
-const primaryKeys = ['active', 'files', 'projects', 'searches']
+const primaryKeys = ['active', 'logins', 'files', 'projects', 'searches']
 
 export function ReportStatus({ report }: { report: Summary }) {
   return <Badge tone={report.status === 'failed' ? 'danger' : pending(report) ? 'warning' : report.kind === 'alert' ? 'warning' : 'info'}>
@@ -46,6 +47,7 @@ export function Report({ report, settings, onUpdate }: ReportProps) {
         <h3 className="mb-2 flex items-center gap-2 font-semibold"><Icon name="file" />{report.kind === 'alert' ? '告警内容' : '运营摘要'}</h3>
         <p className="whitespace-pre-wrap leading-7 text-slate-700">{data.summary}</p>
       </section>
+      {data.people && data.people.length > 0 && <MemberActions people={data.people} />}
       <Breakdown data={data} />
     </>}
     {deliveries.length > 0 && <section className="space-y-3 border-t border-slate-200 pt-4">
@@ -121,7 +123,9 @@ function SendPreview({ report, settings, onUpdate }: ReportProps) {
   const choice = targets.find(entry => String(entry.index) === recipient)
   const retry = choice?.sent?.status === 'failed'
   const available = report.data?.coverage !== 'unavailable'
-  const enabled = available && settings.allow_external && settings.ding_enabled
+  const personal = !!(report.data?.ding_people && report.data.people?.length)
+  const blocked = personal && (!settings.ding_people || report.data?.sections.some(s => !settings.sections.includes(s.key)))
+  const enabled = available && settings.allow_external && settings.ding_enabled && !blocked
   const allowed = enabled && choice && (!choice.sent || retry)
   const confirming = step === 'confirm'
   const verb = retry ? '重试发送' : '发送'
@@ -135,10 +139,13 @@ function SendPreview({ report, settings, onUpdate }: ReportProps) {
         else send.mutate({ index: choice.index, retry })
       }}>{confirming ? '确认' + verb : verb + '到钉钉'}</Button>}>
       <div className="space-y-4 [overflow-wrap:anywhere]">
-        <p className="text-slate-600">仅发送下方脱敏内容，不附带站内明细。</p>
-        <p className="max-h-[38vh] overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-4 leading-6">{report.data?.preview}</p>
+        {personal ? <p className="rounded-lg bg-amber-50 p-3 text-amber-900">这条消息含成员姓名和操作记录，请核对下方内容和接收范围。</p>
+          : <p className="text-slate-600">仅发送下方汇总内容。
+            {settings.ding_people && !report.data?.ding_people && report.kind !== 'alert' && '这份简报生成时未启用成员操作，重新生成后生效。'}</p>}
+        <p className="max-h-[50vh] overflow-auto whitespace-pre-wrap rounded-lg bg-slate-50 p-4 leading-6">{report.data?.preview}</p>
         {!enabled || !targets.length ? <p className="text-slate-500">
-          {!available ? '本期没有采集记录，无法投递。' : !settings.allow_external ? '当前环境禁止钉钉外发。' : '请在简报设置中启用钉钉并为该类型添加接收人。'}
+          {blocked ? '成员操作推送已关闭或统计范围已缩小，请按当前设置重新生成简报。'
+            : !available ? '本期没有采集记录，无法投递。' : !settings.allow_external ? '当前环境禁止钉钉外发。' : '请在简报设置中启用钉钉并为该类型添加接收人。'}
         </p> : confirming && choice ? <p className="rounded-lg bg-amber-50 p-3 text-amber-900">
           将向「{targetName(choice.target)}」发送一条真实消息。请核对接收 ID 和消息内容。<br />{choice.target.id}
         </p> : <label className="block">接收人
