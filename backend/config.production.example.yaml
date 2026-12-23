@@ -29,8 +29,8 @@ remix:
   total_timeout_s: 180
   call_timeout_s: 45
 upload:
-  chunk_mb: 8
-  parallel_files: 3
+  chunk_mb: 16
+  parallel_files: 2
   fingerprint_algorithm: sha256
 purge:
   cooling_days: 30

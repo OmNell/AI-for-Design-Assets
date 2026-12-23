@@ -139,9 +139,9 @@ class MediaService:
             fs = self.auth.pool.pin(login.session_id)
         asset = None
         try:
-            # 全部下载和大文件的指纹校验使用计算队列。小图浏览及网络发送不占用席位。
+            # 上传期间共用一个独立的前台读取校验名额，保留逐文件完整校验。
             queued = bundle or feature == "catalog.download" or ref.file.size >= LARGE_PREVIEW_BYTES
-            with self.auth.compute.foreground("下载校验") if queued else nullcontext():
+            with self.auth.compute.verify_read() if queued else nullcontext():
                 asset = self.locator.open(fs, ref, login, host, relocate=not bundle, max_bytes=max_bytes)
             with self.auth.lock, self.auth.database.session() as session:
                 self._check_login(session, login)

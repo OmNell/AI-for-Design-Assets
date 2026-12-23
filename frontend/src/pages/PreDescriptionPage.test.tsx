@@ -74,6 +74,28 @@ beforeEach(() => {
 })
 afterEach(() => { act(() => root.unmount()); cache.clear(); host.remove(); vi.unstubAllGlobals() })
 
+it.each(['已暂存', '待核对', '已驳回', 'AI 处理失败'])('预描述页在%s时自动显示追加主图，不丢失正在填写的文字', async status => {
+  const item = { ...blank(3, '追加主图', 'item'), thumb_status: 'pending' }
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:image'; static revokeObjectURL = vi.fn() })
+  const fetcher = vi.fn(async (url: string) => {
+    if (url.endsWith('/thumbnail-status')) return result({ files: [{ id: item.batch_file_id, thumb_status: 'done' }] })
+    if (url.includes('/thumbs/')) return new Response('image')
+    return result({ batch_id: 1, status, kind: 'ingest', folder_name: '项目', editable: true, products: [item] })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  vi.useFakeTimers()
+  try {
+    mount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(host.textContent).toContain('缩略图等待生成')
+    type('保留描述')
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(host.querySelector('img[alt="追加主图 大图"]')).not.toBeNull()
+    expect(text().value).toBe('保留描述')
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/thumbnail-status'))).toHaveLength(1)
+  } finally { vi.useRealTimers() }
+})
+
 it('按主图分开保存，从未完成名单移除，并在刷新后用服务端进度启动 AI', async () => {
   const item = blank(1, '磁带音箱', 'item')
   const bundle = blank(2, '茶具礼盒', 'set')

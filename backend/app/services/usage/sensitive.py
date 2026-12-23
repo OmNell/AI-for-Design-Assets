@@ -237,6 +237,7 @@ ERRORS = {
 }
 SETTINGS = {
     "session_hours": "会话时长", "chunk_mb": "分片大小", "parallel_files": "上传并发",
+    "upload_policy": "上传资源策略",
     "overdue_days": "审核逾期天数", "cooling_days": "删除冷静期", "inspection_time": "巡检时间",
     "backup_time": "备份时间", "model_text": "文本模型", "model_vision": "识图模型",
     "model_embed": "向量模型", "base_url": "接口地址", "api_key_set": "密钥配置状态",

@@ -16,6 +16,7 @@ import { changeOwner } from '../api/review'
 import { OwnerModal } from '../components/review/ReviewModals'
 import { AdminLinks } from '../components/AdminLinks'
 import { formatBytes } from '../lib/terms'
+import { UploadControls, UploadMonitor, validUploadThresholds } from '../components/UploadControls'
 
 const linkClass = 'text-sm text-blue-700 underline underline-offset-4'
 const tabs = { inspection: '巡检报告', backup: '备份', cleanup: '临时区清理', batches: '批次管理', jobs: '后台任务', errors: '异常任务', logs: '操作日志', search: '搜索日志', settings: '系统参数', tools: '维护工具' }
@@ -315,24 +316,31 @@ function ParametersForm({ initial }: { initial: SystemParameters }) {
   const [value, setValue] = useState(initial)
   const cache = useQueryClient()
   const save = useMutation({ mutationFn: saveSystem, onSuccess: result => { setValue(result); cache.setQueryData(['maintenance', 'system'], result) } })
-  const counters = { session_hours: '登录会话小时数', chunk_mb: '分片大小（MiB）', parallel_files: '上传并行文件数', overdue_days: '审核超期工作日', cooling_days: '普通作废后删除的冷静期（天）' } as const
-  return <form className="grid grid-cols-3 gap-4" onSubmit={event => { event.preventDefault(); save.mutate(value) }}>
+  const counters = { session_hours: '登录会话小时数', overdue_days: '审核超期工作日', cooling_days: '普通作废后删除的冷静期（天）' } as const
+  const locked = !canEdit || save.isPending
+  const canSave = !locked && (!value.upload_policy || validUploadThresholds(value.upload_policy))
+  return <form className="grid grid-cols-3 gap-4" onSubmit={event => { event.preventDefault(); if (canSave) save.mutate(value) }}
+    onChange={() => { if (save.isSuccess || save.isError) save.reset() }}>
+    <UploadControls value={value} saved={initial.upload_policy} onChange={setValue} disabled={locked} />
     {(Object.keys(counters) as Array<keyof typeof counters>).map(key => <label className="text-sm" key={key}>{counters[key]}
-      <input disabled={!canEdit} className="field mt-1" min={key === 'cooling_days' ? 30 : 1} required type="number" value={value[key]}
+      <input disabled={locked} className="field mt-1" min={key === 'cooling_days' ? 30 : 1} required type="number" value={value[key]}
         onChange={event => setValue({ ...value, [key]: Number(event.target.value) })} /></label>)}
-    <label className="text-sm">每日巡检时间<input disabled={!canEdit} className="field mt-1" required type="time" value={value.inspection_time}
+    <label className="text-sm">每日巡检时间<input disabled={locked} className="field mt-1" required type="time" value={value.inspection_time}
       onChange={event => setValue({ ...value, inspection_time: event.target.value })} /></label>
-    <label className="text-sm">每日备份时间<input disabled={!canEdit} className="field mt-1" required type="time" value={value.backup_time}
+    <label className="text-sm">每日备份时间<input disabled={locked} className="field mt-1" required type="time" value={value.backup_time}
       onChange={event => setValue({ ...value, backup_time: event.target.value })} /></label>
     <div className="col-span-3 flex items-center gap-4"><span className="text-sm">中国标准时间（Asia/Shanghai，UTC+08:00）</span>
-      {canEdit ? <Button disabled={save.isPending} type="submit">保存系统参数</Button> : <UnderConstruction>仍可查看系统参数</UnderConstruction>}
+      {canEdit ? <Button disabled={!canSave} type="submit">保存系统参数</Button> : <UnderConstruction>仍可查看系统参数</UnderConstruction>}
       {save.isSuccess && <span role="status">已保存</span>}</div>
     {save.error && <p role="alert" className="col-span-3 text-red-800">{message(save.error)}</p>}
   </form>
 }
 function Parameters() {
   const data = useQuery({ queryKey: ['maintenance', 'system'], queryFn: getSystem })
-  return <Load loading={data.isPending} error={data.error}>{data.data && <ParametersForm initial={data.data} />}</Load>
+  return <Load loading={data.isPending} error={data.error}>{data.data && <div className="space-y-5">
+    {data.data.upload_policy && <UploadMonitor names={kindNames} />}
+    <ParametersForm key={data.data.upload_policy ? 'policy' : 'legacy'} initial={data.data} />
+  </div>}</Load>
 }
 function Tools() {
   const available = useFeatureVisibility()

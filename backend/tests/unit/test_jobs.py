@@ -64,6 +64,29 @@ def test_compute_queue_serializes_uploads_vectors_and_ingest_but_allows_light_jo
         assert compute.request(3, "上传")
 
 
+def test_high_load_postpones_only_nonurgent_work_and_releases_it(database: Database, tmp_path: Path) -> None:
+    from app.services.upload.resources import UploadBudget, UploadPolicy
+    from app.services.upload.monitor import Monitor
+
+    compute = ComputeQueue()
+    calls = []
+    with make_pool(tmp_path) as pool:
+        queue = JobQueue(database, pool, workers=1, compute=compute)
+        queue.budget = UploadBudget()
+        queue.budget.configure(UploadPolicy(adaptive=True))
+        monitor = Monitor(queue.budget)
+        for now in (10, 13, 16):
+            monitor.adjust(98, now)
+        assert queue.budget.level == 3
+        for kind in ("embed_index", "review_submit"):
+            queue.register(kind, lambda context: calls.append(context.job.kind))
+            queue.enqueue(kind, {})
+        assert queue.run_once() and calls == ["review_submit"]
+        assert not queue.run_once() and compute.summary() == (None, 0)
+        queue._deferred_until -= 31
+        assert queue.run_once() and calls == ["review_submit", "embed_index"]
+
+
 def test_single_worker_does_not_reserve_compute_for_a_later_job(database: Database, tmp_path: Path) -> None:
     compute = ComputeQueue()
     calls = []

@@ -1,13 +1,12 @@
 """批次路由仅解析参数、调用服务；内容经有界分片直接传 NAS。"""
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel
-from starlette.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
 from app.api.action_tracking import ActionRoute, track
 from app.api.dependencies import client_host, require_role, require_login, require_login_context
 from app.db.models import User
-from app.schemas.upload import UploadTurn
+from app.schemas.upload import FileCompletion, ThumbnailStates, UploadTurn
 from app.schemas.auth import Role
 from app.schemas.upload import BatchResponse, BatchSummary, CreateBatchRequest, PrecheckRequest, PrecheckResponse, PreDescriptionInput, PreDescriptionView, ResumeRequest, RetryAiInput, TerminateBatchRequest
 from app.services.auth.service import COOKIE_NAME, UPLOAD_DEVICE_COOKIE, LoginContext
@@ -28,6 +27,7 @@ def thumbnail(id: int, batch_file_id: int, size: int, request: Request,
 
 class ChunkResponse(BaseModel):
     bytes_received: int
+    parallel_files: int | None = None
 
 
 def upload_user(request: Request, id: int, x_upload_token: str | None = Header(default=None)) -> LoginContext:
@@ -82,17 +82,23 @@ def state(id: int, request: Request, compact: bool = False,
     return request.app.state.upload.state(id, login, client_host(request), compact=compact)
 
 
-@router.put("/{id}/files/{file_id}/chunks/{index}", response_model=ChunkResponse)
+@router.put("/{id}/files/{file_id}/chunks/{index}", response_model=ChunkResponse, response_model_exclude_none=True)
 async def chunk(id: int, file_id: int, index: int, request: Request, login: LoginContext = Depends(file_upload_user)) -> ChunkResponse:
-    limit = await run_in_threadpool(request.app.state.upload.body_limit, id, login)
-    data = await request.app.state.upload.read_body(request.stream(), limit)
-    result = await run_in_threadpool(request.app.state.upload.chunk, id, file_id, index, data, login, client_host(request))
+    length = request.headers.get("content-length")
+    size = int(length) if length and len(length) <= 18 and length.isascii() and length.isdigit() else None
+    result = await request.app.state.upload.receive(id, file_id, index, request.stream(), login, client_host(request), size)
     return ChunkResponse(**result)
 
 
-@router.post("/{id}/files/{file_id}/complete", response_model=BatchResponse)
-def complete(id: int, file_id: int, request: Request, login: LoginContext = Depends(file_upload_user)) -> BatchResponse:
-    return request.app.state.upload.complete(id, file_id, login, client_host(request))
+@router.post("/{id}/files/{file_id}/complete", response_model=FileCompletion | BatchResponse)
+def complete(id: int, file_id: int, request: Request, compact: bool = False,
+             login: LoginContext = Depends(file_upload_user)) -> FileCompletion | BatchResponse:
+    return request.app.state.upload.complete(id, file_id, login, client_host(request), compact=compact)
+
+
+@router.get("/{id}/thumbnail-status", response_model=ThumbnailStates)
+def thumbnail_status(id: int, request: Request, login: LoginContext = Depends(cached_login)) -> ThumbnailStates:
+    return request.app.state.upload.thumbnail_status(id, login)
 
 
 @router.post("/{id}/pause", response_model=BatchResponse)

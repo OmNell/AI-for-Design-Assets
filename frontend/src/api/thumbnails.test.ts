@@ -1,9 +1,41 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { getThumbnail } from './thumbnails'
+import { createThumbnailReader, getThumbnail } from './thumbnails'
 import { useAuthStore } from '../stores/auth'
 
 afterEach(() => { vi.unstubAllGlobals(); useAuthStore.getState().clear() })
 const response = (detail: unknown, status = 404) => new Response(JSON.stringify({ detail }), { status })
+
+it('旧服务缺少批量状态接口时只探测一次，后续从批次快照中提取缩略图字段', async () => {
+  const snapshot = (status: string) => Response.json({ files: [
+    { id: 3, thumb_status: status, thumb_error: null, rel_path: '原文件名.jpg', bytes_received: 10 },
+  ] })
+  const fetcher = vi.fn().mockResolvedValueOnce(response('Not Found'))
+    .mockResolvedValueOnce(snapshot('running')).mockResolvedValueOnce(snapshot('done'))
+  vi.stubGlobal('fetch', fetcher)
+  const signal = new AbortController().signal
+  const read = createThumbnailReader(2)
+  expect(await read(signal)).toEqual([{ id: 3, thumb_status: 'running', thumb_error: null }])
+  expect(await read(signal)).toEqual([{ id: 3, thumb_status: 'done', thumb_error: null }])
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/batches/2/thumbnail-status', '/api/batches/2', '/api/batches/2'])
+  expect(fetcher.mock.lastCall?.[1]).toMatchObject({ credentials: 'same-origin', cache: 'no-store', signal })
+})
+
+it.each([401, 403, 404])('无权限或批次不存在（%i）时不降级查询批次详情', async status => {
+  const fetcher = vi.fn().mockResolvedValue(Response.json({ code: 'batch_not_found' }, { status }))
+  vi.stubGlobal('fetch', fetcher)
+  expect(await createThumbnailReader(1)(new AbortController().signal)).toBeNull()
+  expect(fetcher).toHaveBeenCalledTimes(1)
+})
+
+it('仅对服务明确确认的生成中响应延长等待，普通错误仍有限重试', async () => {
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({ code: 'thumbnail_pending', detail: { retryable: true } }, { status: 404 }))
+    .mockResolvedValueOnce(response('not found')).mockResolvedValueOnce(response({}, 503)))
+  const signal = new AbortController().signal
+  expect(await getThumbnail(1, 2, 1600, signal)).toMatchObject({ status: 'pending', generating: true })
+  expect(await getThumbnail(1, 2, 1600, signal)).not.toHaveProperty('generating')
+  expect(await getThumbnail(1, 2, 1600, signal)).not.toHaveProperty('generating')
+})
 
 it('缓存图片请求只携带本人 Cookie，并返回 JPEG Blob', async () => {
   const fetcher = vi.fn().mockResolvedValue(new Response(new Blob(['jpeg'], { type: 'image/jpeg' })))

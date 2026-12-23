@@ -3,9 +3,9 @@
 param([string]$ConfigPath = (Join-Path $PSScriptRoot 'config.yaml'))
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2
-$tag = 'nas-design-workbench:1.1.31'
+$tag = 'nas-design-workbench:1.1.32'
 $project = 'nas-design-workbench'
-$volume = 'nas-design-workbench-state-v131-clean'
+$volume = 'nas-design-workbench-state-v132-clean'
 $owner = 'windows-docker-v1'
 $helpVolume = 'nas-design-workbench-help'
 $previewVolume = 'nas-design-workbench-office-v1'
@@ -59,7 +59,7 @@ function Assert-HelpMount($Web) {
 
 function Assert-VolumeOwner {
     $info = @(Invoke-Docker volume inspect $volume | Out-String | ConvertFrom-Json)[0]
-    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.31') {
+    if ($info.Labels.'io.nas-workbench.distribution' -ne $owner -or $info.Labels.'io.nas-workbench.fresh-version' -ne '1.1.32') {
         throw 'The target volume belongs to another installation.'
     }
 }
@@ -117,7 +117,7 @@ try {
         Assert-HelpVolume -Create
         Assert-PreviewVolume -Create
         if ($volumes -notcontains $volume) {
-            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.31' $volume | Out-Host
+            Invoke-Docker volume create --label "io.nas-workbench.distribution=$owner" --label 'io.nas-workbench.fresh-version=1.1.32' $volume | Out-Host
             Assert-VolumeOwner
         }
         $init = Join-Path $PSScriptRoot 'init-volume.py'
@@ -131,7 +131,7 @@ try {
             $web = @(Invoke-Docker inspect $id | Out-String | ConvertFrom-Json)[0]
             Assert-HelpMount $web
             Assert-PreviewMount $web
-            Write-Host "Workbench 1.1.31 is healthy. State volume: $volume. Help volume: $helpVolume"
+            Write-Host "Workbench 1.1.32 is healthy. State volume: $volume. Help volume: $helpVolume"
             return
         }
         if ($health -eq 'unhealthy') { break }

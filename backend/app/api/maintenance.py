@@ -27,6 +27,11 @@ def settings(request: Request, actor: User = Depends(admin)) -> SystemParameters
     return request.app.state.system.parameters
 
 
+@router.get("/admin/upload-resources")
+def upload_resources(request: Request, actor: User = Depends(admin)) -> dict:
+    return request.app.state.system.resources(actor)
+
+
 @router.put("/settings/system", response_model=SystemParameters,
              dependencies=[track("更新系统参数", "settings")])
 def update_settings(body: SystemParameters, request: Request, actor: User = Depends(admin)) -> SystemParameters:

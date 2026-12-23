@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import os
 from pathlib import Path
 import re
@@ -19,7 +20,8 @@ from app.services.jobs import JobContext, JobFailure, JobQueue
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, Region
 from app.services.nas.factory import create_paths
 from app.services.oplog import OplogService
-from .images import VARIANT_SIZES, ImageDecodeError, cached_variant, render_variants
+from app.services.upload.fingerprint import fingerprint as read_fingerprint
+from .images import VARIANT_SIZES, DigestReader, ImageDecodeError, cached_variant, render_variants
 
 
 def is_main_image(file: BatchFile) -> bool:
@@ -58,43 +60,69 @@ class ThumbService:
         if file.removed or not is_main_image(file):
             return
         version = source_version(file)
-        # 调用方持有认证锁，与 complete 同一事务，重复完成不会派发两次。
-        references = batch.payload.get("thumb_jobs", {})
-        if not isinstance(references, dict):
-            references = {}
-        existing_id = references.get(str(file.id))
-        job = session.get(Job, existing_id) if isinstance(existing_id, int) else None
-        if job is not None and isinstance(job.payload, dict) and job.payload.get("source_version") == version:
+        key = ("active_thumb_jobs", batch.id)
+        if file.thumb_status == "done" and file.fingerprint and file.thumb_fingerprint == file.fingerprint:
             directory = self._directory(batch.id, file.id)
             cached = all((directory / f"{size}.jpg").is_file() for size in VARIANT_SIZES)
-            if cached and retry and job.status == "done":
+            if cached and retry:
                 cached = cached_variant(directory, 1024) is not None
-            if (job.status in ("queued", "running") or job.status == "failed" and not retry
-                    or job.status == "done" and cached and file.thumb_fingerprint == file.fingerprint):
+            if cached:
+                return
+        if file.thumb_status in ("running", "pending"):
+            # 重试完成和 AI 启动可能遇到排队中的主图。一个事务内只查一次未完成任务。
+            if key not in session.info:
+                session.info[key] = set(session.scalars(select(Job.payload["source_version"].as_string()).where(
+                    Job.kind == "thumb", Job.status.in_(("queued", "running")),
+                    Job.payload["batch_id"].as_integer() == batch.id)))
+            if version in session.info[key]:
+                return
+        if file.thumb_status == "failed" and not retry:
+            # 新建主图无须读写整批任务索引。异常重试沿用原有引用，兼容历史批次。
+            refs = batch.payload.get("thumb_jobs")
+            existing_id = refs.get(str(file.id)) if isinstance(refs, dict) else None
+            job = session.get(Job, existing_id) if isinstance(existing_id, int) else None
+            if (job is not None and isinstance(job.payload, dict) and job.status == "failed"
+                    and job.payload.get("source_version") == version):
                 return
         file.thumb_status, file.thumb_error, file.thumb_fingerprint = "pending", None, None
-        job = self.queue.enqueue("thumb", {"batch_id": batch.id, "batch_file_id": file.id, "source_version": version},
-                                 run_as_user_id=actor_id or batch.uploader_id, session=session, run_as_session_id=session_id or batch.upload_session_id)
-        batch.payload = {**batch.payload, "thumb_jobs": {**references, str(file.id): job.id}}
+        self.queue.enqueue("thumb", {"batch_id": batch.id, "batch_file_id": file.id, "source_version": version},
+                           run_as_user_id=actor_id or batch.uploader_id, session=session,
+                           run_as_session_id=session_id or batch.upload_session_id)
+        if key in session.info:
+            session.info[key].add(version)
 
     def on_job_state(self, session: Session, job: Job) -> None:
         source = self._source(session, job)
         if source is None:
             return
-        _, file = source
+        batch, file = source
         file.thumb_status = "pending" if job.status == "queued" else job.status
         file.thumb_error = job.error if job.status == "failed" else None
+        # 仅失败任务需要管理员重试校验。状态与重试指针在同一事务更新。
+        if job.status == "failed":
+            references = batch.payload.get("thumb_jobs")
+            refs = references if isinstance(references, dict) else {}
+            if refs.get(str(file.id)) != job.id:
+                batch.payload = {**batch.payload, "thumb_jobs": {**refs, str(file.id): job.id}}
 
     @staticmethod
     def _render(fs: NasFs, path: str, expected_fingerprint: str, stage: Path) -> None:
         try:
+            before = fs.stat(path)
+            if before.is_dir:
+                raise JobFailure("主图已变为目录，请核对主图", retryable=False)
             with fs.open_read(path) as stream:
-                render_variants(stream, stage)
-                stream.seek(0)
-                digest = hashlib.sha256()
-                while data := stream.read(1024 * 1024):
-                    digest.update(data)
-                if digest.hexdigest() != expected_fingerprint:
+                reader = DigestReader(stream)
+                with io.BufferedReader(reader, buffer_size=256 * 1024) as buffered:
+                    render_variants(buffered, stage)
+                    if reader.finish() != expected_fingerprint:
+                        raise JobFailure("主图内容与完整指纹不一致，请核对主图", retryable=False)
+            # 解码时路径可能已被替换，旧句柄仍能读出原指纹。关闭后重新查路径。
+            if fs.stat(path) != before:
+                raise JobFailure("生成缩略图时主图已变化，请核对主图", retryable=False)
+            if not before.version:
+                # 缺少可靠版本时，同大小和修改时间无法排除改写。重新打开并流式核对。
+                if read_fingerprint(fs, path, before.size) != expected_fingerprint or fs.stat(path) != before:
                     raise JobFailure("主图内容与完整指纹不一致，请核对主图", retryable=False)
         except ImageDecodeError as error:
             raise JobFailure(str(error), retryable=False) from None

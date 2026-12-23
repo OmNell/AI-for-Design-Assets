@@ -186,6 +186,44 @@ def test_cancel_hides_and_removes_cached_thumbnails(client: TestClient) -> None:
     assert not (client.app.state.settings.paths.data_dir / 'thumbs' / 'batch' / str(batch['id'])).exists()
 
 
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_rewriting_image_after_decode_cannot_publish_stale_cache(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, rebuild: bool,
+) -> None:
+    import app.services.thumbs as thumbs
+
+    original = thumbs.render_variants
+    root = client.app.state.settings.paths.dev_nas_dir
+    data = jpeg()
+
+    def rewrite_after_read(source: BinaryIO, destination: Path) -> None:
+        original(source, destination)
+        # 小图已完整读入缓冲区。模拟外部进程原地改写，保证修改时间在低精度系统也能变化。
+        path = next(root.rglob("主图.jpg"))
+        previous = path.stat()
+        path.write_bytes(data[:-1] + b"X")
+        os.utime(path, (previous.st_atime, previous.st_mtime + 5))
+
+    if not rebuild:
+        monkeypatch.setattr(thumbs, "render_variants", rewrite_after_read)
+    batch = upload(client, {"单品/主图.jpg": data})
+    assert client.app.state.jobs.wait_idle()
+    file_id = batch["files"][0]["id"]
+    if rebuild:
+        assert client.get(url(batch)).status_code == 200
+        client.app.state.thumbs.invalidate(batch["id"])
+        monkeypatch.setattr(thumbs, "render_variants", rewrite_after_read)
+    response = client.get(url(batch))
+    assert response.status_code == 404
+    assert "主图已变化" in response.json()["detail"]["reason"]
+    assert not client.app.state.thumbs._directory(batch["id"], file_id).exists()
+    if not rebuild:
+        with client.app.state.database.session() as session:
+            file = session.get(BatchFile, file_id)
+            assert file.thumb_status == "failed" and file.thumb_fingerprint is None
+            assert file.upload_status == "done"
+
+
 def test_cancel_during_render_cannot_republish_cache(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     import app.services.thumbs as thumbs
     original = thumbs.render_variants

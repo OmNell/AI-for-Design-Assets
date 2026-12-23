@@ -22,8 +22,10 @@ from app.services.jobs import JobQueue
 from app.services.features.jobs import maintenance_feature, runnable
 from app.services.oplog import OplogService
 from app.services.upload.service import UploadService
+from app.services.upload.resources import UploadPolicy
 
 SYSTEM_KEY = "system_runtime"
+UPLOAD_POLICY_KEY = "upload_resources"
 ASSET_RECOVERY_CONFIRMED = "asset_recovery_confirmed"
 PUBLICATION_BACKUP_PENDING = "publication_backup_pending"
 PUBLISHED_STATES = ("active", "voided", "deleted")
@@ -37,6 +39,7 @@ class SystemParameters(BaseModel):
     session_hours: int = Field(ge=1, le=168)
     chunk_mb: int = Field(ge=1, le=128)
     parallel_files: int = Field(ge=1, le=32)
+    upload_policy: UploadPolicy = Field(default_factory=UploadPolicy)
     overdue_days: int = Field(ge=1, le=365)
     cooling_days: int = Field(ge=30, le=3650)
     inspection_time: str = Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -107,7 +110,12 @@ class SystemService:
                 cooling_days=config.purge.cooling_days, inspection_time=daily_time(config.schedule.inspection),
                 backup_time=daily_time(config.schedule.backup))
             if row is None:
-                session.add(Setting(key=SYSTEM_KEY, value=data.model_dump(), encrypted=False))
+                session.add(Setting(key=SYSTEM_KEY, value=data.model_dump(exclude={"upload_policy"}), encrypted=False))
+            policy = session.scalar(select(Setting).where(Setting.key == UPLOAD_POLICY_KEY))
+            if policy:
+                data.upload_policy = UploadPolicy.model_validate(policy.value)
+            elif (data.chunk_mb, data.parallel_files) == (16, 2):
+                data.upload_policy = UploadPolicy(mode="balanced")
         self.scheduler = BackgroundScheduler(timezone=CST)
         self._apply(data)
 
@@ -117,6 +125,7 @@ class SystemService:
         config.upload.chunk_mb = data.chunk_mb
         if self.upload is not None:
             self.upload.chunk_bytes = data.chunk_mb * 1024 * 1024
+            self.upload.budget.configure(data.upload_policy)
         config.upload.parallel_files = data.parallel_files
         config.review.overdue_days = data.overdue_days
         config.purge.cooling_days = data.cooling_days
@@ -126,6 +135,15 @@ class SystemService:
             self.scheduler.add_job(self._scheduled, CronTrigger(hour=hour, minute=minute, timezone=CST),
                                    args=[kind], id=kind, replace_existing=True,
                                    coalesce=True, max_instances=1, misfire_grace_time=45)
+
+    def resources(self, actor: User) -> dict:
+        with self.auth.database.session() as session:
+            self.queue._require_admin(session, actor)
+            queued = session.scalar(select(func.count(Job.id)).where(Job.status == "queued"))
+            running = list(session.scalars(select(Job.kind).where(Job.status == "running")))
+        if self.upload is None:
+            raise AppError("upload_unavailable", "上传服务未启动", 503)
+        return {**self.upload.metrics(), "waiting_jobs": queued, "running": running}
 
     def save(self, body: SystemParameters, actor: User, host: str) -> SystemParameters:
         with self.auth.lock:
@@ -140,9 +158,20 @@ class SystemService:
                         if "chunk_bytes" not in batch.payload:
                             batch.payload = {**batch.payload, "chunk_bytes": before["chunk_mb"] * 1024 * 1024,
                                              "parallel_files": before["parallel_files"]}
-                row.value = body.model_dump()
+                # 旧客户端保存普通参数时保留已有策略。旧程序也能读取原 system_runtime。
+                if "upload_policy" not in body.model_fields_set:
+                    body.upload_policy = self.parameters.upload_policy
+                preset = {"eco": (16, 1), "balanced": (16, 2), "performance": (16, 3)}.get(body.upload_policy.mode)
+                if preset and preset != (body.chunk_mb, body.parallel_files):
+                    body.upload_policy = body.upload_policy.model_copy(update={"mode": "custom"})
+                policy = session.scalar(select(Setting).where(Setting.key == UPLOAD_POLICY_KEY))
+                if policy is None:
+                    policy = Setting(key=UPLOAD_POLICY_KEY, encrypted=False)
+                    session.add(policy)
+                policy.value = body.upload_policy.model_dump()
+                row.value = body.model_dump(exclude={"upload_policy"})
                 OplogService(session).write(actor.id, "admin", "更新系统参数", "settings", SYSTEM_KEY,
-                                            before, row.value, "成功", host)
+                                            self.parameters.model_dump(), body.model_dump(), "成功", host)
             self._apply(body)
         return body
 

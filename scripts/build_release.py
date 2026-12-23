@@ -49,6 +49,8 @@ def eligible(path: str) -> bool:
         return True
     if path.startswith("backend/app/static/") and source.suffix in {".html", ".js", ".css", ".svg", ".woff2", ".png", ".ico"}:
         return True
+    if path == "docs/upload/resources.png":
+        return True
     if path in {f"docs/briefings/{name}.png" for name in ("report", "preview", "uploads", "setup")}:
         return True
     if path.startswith("docs/") and source.suffix == ".md":
@@ -106,7 +108,7 @@ def _run(*command: str, cwd: Path = ROOT) -> None:
 def check_version(version: str, root: Path = ROOT) -> None:
     match = VERSION.fullmatch(version)
     if not match:
-        raise ValueError("版本格式应为 v1.1.31 或 v1.1.31-rc.1")
+        raise ValueError("版本格式应为 v1.1.32 或 v1.1.32-rc.1")
     backend = tomllib.loads((root / "backend/pyproject.toml").read_text(encoding="utf-8"))
     frontend = json.loads((root / "frontend/package.json").read_text(encoding="utf-8"))
     lock = json.loads((root / "frontend/package-lock.json").read_text(encoding="utf-8"))
@@ -168,7 +170,7 @@ def build(version: str, dist: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--version", default="v1.1.31")
+    parser.add_argument("--version", default="v1.1.32")
     parser.add_argument("--out", type=Path, default=ROOT / "dist")
     parser.add_argument("--verify", type=Path)
     parser.add_argument("--expected-sha")

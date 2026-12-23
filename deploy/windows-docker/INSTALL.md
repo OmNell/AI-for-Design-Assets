@@ -1,11 +1,13 @@
-# Windows Docker 首次部署 v1.1.31
+# Windows Docker 首次部署 v1.1.32
 
-第 1 至 6 节用于首次安装，第 7 节适用于首次安装和升级后的 Office 预览。已有工作台容器或历史数据卷时，请先核实来源。使用工作台 Windows Docker 包安装的 v1.1.17 至 v1.1.30 实例请阅读同包《升级说明.txt》，运行 `Upgrade.ps1`。迁移其他部署方式时先制定备份恢复方案，勿用首次安装程序接管旧卷。
+第 1 至 6 节用于首次安装，第 7 节适用于首次安装和升级后的 Office 预览。已有工作台容器或历史数据卷时，请先核实来源。使用工作台 Windows Docker 包安装的 v1.1.17 至 v1.1.31 实例请阅读同包《升级说明.txt》，运行 `Upgrade.ps1`。迁移其他部署方式时先制定备份恢复方案，勿用首次安装程序接管旧卷。
+
+在「管理 → 运营管理 → 系统参数 → 上传资源控制」查看队列和资源使用情况。新装默认每片 16 MiB、并行 2 个文件，默认不限速，自动调节默认关闭。升级保留已保存的参数，旧批次沿用创建时的分片大小和并行上限。
 
 ## 1. 主机与网络准备
 
 - Windows x64，Windows PowerShell 5.1 或以上，Docker Desktop 正在运行且使用本机 Linux 容器。检查 `docker context show`、`docker info --format '{{.OSType}}'` 和 `docker compose version`。安装程序只接受本机命名管道端点及 Linux 引擎。
-- 离线包提供 `nas-design-workbench:1.1.31` 镜像，平台为 `linux/amd64`。安装无需在线拉取镜像。生产登录仍需要能从容器访问内网 DNS、NAS 和 SMB TCP 445。使用 AI 时还需要通过 HTTPS 访问已配置的百炼接口。使用钉钉企业内部应用机器人时才需要从容器通过 HTTPS 访问 `api.dingtalk.com`。
+- 离线包提供 `nas-design-workbench:1.1.32` 镜像，平台为 `linux/amd64`。安装无需在线拉取镜像。生产登录仍需要能从容器访问内网 DNS、NAS 和 SMB TCP 445。使用 AI 时还需要通过 HTTPS 访问已配置的百炼接口。使用钉钉企业内部应用机器人时才需要从容器通过 HTTPS 访问 `api.dingtalk.com`。
 - Compose 发布主机 TCP 8080。请在部署前按授权内网网段设置入站访问策略并验证，Docker 安装脚本不负责配置 Windows 防火墙。内网 HTTP 会明文传输登录信息和 Cookie，避免公网、访客网络或未授权代理转发。
 - 在同一共享中准备三个不重叠的业务区。正式区和临时区应同卷，核对实际跨区移动权限。员工按授权读取正式区、写入临时区。终审须能按流程写入正式区。独立系统账号只读正式区、读写备份区，禁止访问临时区。
 
@@ -14,7 +16,7 @@
 对照发布页和 .sha256 文件核对 ZIP 摘要，完整解压到本机固定路径。命令中的磁盘和目录为示例，建议路径不含逗号。请保留安装目录，后续升级要读取原 Compose 文件。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 -LiteralPath 'D:\Staging\nas-design-workbench-v1.1.31-windows-docker-update.zip'
+Get-FileHash -Algorithm SHA256 -LiteralPath 'D:\Staging\nas-design-workbench-v1.1.32-windows-docker-update.zip'
 ```
 
 首次在解压目录运行 `Copy-Item .\config.production.example.yaml .\config.yaml`，用 UTF-8 编辑副本。核对以下字段。
@@ -38,7 +40,7 @@ docker compose ps
 Invoke-RestMethod http://127.0.0.1:8080/api/health
 ```
 
-看到 `Workbench 1.1.31 is healthy` 后核对健康接口版本、`mode=prod` 及 `database_available=true`。健康检查不能证明 NAS 权限和百炼模型已可用。
+看到 `Workbench 1.1.32 is healthy` 后核对健康接口版本、`mode=prod` 及 `database_available=true`。健康检查不能证明 NAS 权限和百炼模型已可用。
 
 1. 用初始管理员 NAS 账号登录「NAS 存储设置」，填写系统账号密码，核对连接与目录后保存。出现「待重启」时在首次安装目录执行 `docker compose restart web`，重新登录并确认应用成功。
 2. 进入「设置」的 AI 设置页，配置百炼密钥、视觉、文本和向量模型。按授权做连接测试，真实请求可能计费。新库先完成正式入库，再按需构建字段索引。
@@ -75,7 +77,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Tar
 
 ## 6. 数据与日常维护
 
-首次安装使用命名卷 `nas-design-workbench-state-v131-clean`。服务通过 `NASWB_CONFIG` 读取 `/state/configuration/config.yaml`。SQLite 和密钥在 `/state/data`。解压目录下的 YAML 仅作初始化输入，修改它、重复安装或仅重启容器不会重写卷内配置。
+首次安装使用命名卷 `nas-design-workbench-state-v132-clean`。服务通过 `NASWB_CONFIG` 读取 `/state/configuration/config.yaml`。SQLite 和密钥在 `/state/data`。解压目录下的 YAML 仅作初始化输入，修改它、重复安装或仅重启容器不会重写卷内配置。
 
 手工调整运行配置前先备份并停服，确认当前活动卷，在受保护的管理环境中只修改所需配置，保留原有密文、路径和文件权限。配置目录、数据和密钥须配套保存。操作完成后启动并重新核验健康、权限和业务状态。不要把卷内容、配置或导出备份上传到代码仓库。
 
@@ -85,7 +87,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Update-Manual.ps1 -Tar
 
 ## 7. 可选启用 Office 预览
 
-先按安装或升级说明完成 v1.1.31 主应用部署。脚本自动创建并校验独立通信卷 `nas-design-workbench-office-v1`，Web 服务只读挂载到 `/run/preview`。如发现同名卷的来源或用途不符，脚本会停止，请先核实卷归属。PDF 与图片不依赖转换服务。
+先按安装或升级说明完成 v1.1.32 主应用部署。脚本自动创建并校验独立通信卷 `nas-design-workbench-office-v1`，Web 服务只读挂载到 `/run/preview`。如发现同名卷的来源或用途不符，脚本会停止，请先核实卷归属。PDF 与图片不依赖转换服务。
 
 在**新版部署包解压根目录**打开 Windows PowerShell。首次构建需要访问 Debian 镜像和软件仓库。
 

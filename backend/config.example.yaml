@@ -25,8 +25,8 @@ nas:
 jobs:
   workers: 4
 upload:
-  chunk_mb: 8
-  parallel_files: 3
+  chunk_mb: 16
+  parallel_files: 2
   append_max_mb: 50
   fingerprint_algorithm: sha256
 ai:

@@ -78,9 +78,9 @@ class NasConfig(Section):
 
 
 class UploadConfig(Section):
-    chunk_mb: int = Field(default=8, gt=0)
+    chunk_mb: int = Field(default=16, gt=0, le=128)
     append_max_mb: int = Field(default=50, gt=0)
-    parallel_files: int = Field(default=3, gt=0)
+    parallel_files: int = Field(default=2, gt=0, le=32)
     fingerprint_algorithm: Literal["sha256"] = "sha256"
     # 只接受旧配置键，计算逻辑始终使用完整 SHA-256。
     full_fingerprint_max_mb: int | None = Field(default=None, gt=0, exclude=True)

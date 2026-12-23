@@ -43,6 +43,26 @@ beforeEach(() => {
 })
 afterEach(() => { act(() => root.unmount()); query.clear(); host.remove(); vi.unstubAllGlobals(); useAuthStore.getState().clear() })
 
+it.each(['已暂存', '待核对', '已驳回', 'AI 处理失败'])('批次详情在%s时自动显示后台生成的主图', async status => {
+  const file = { id: 9, rel_path: '单品/追加主图.jpg', upload_status: 'done', fingerprint: 'v1', thumb_status: 'running' }
+  const item = { id: 1, batch_file_id: file.id, kind: 'item', display_name: '追加主图', tags: {}, flags: [] }
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:image'; static revokeObjectURL = vi.fn() })
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/submission')) return response(null)
+    if (url.endsWith('/thumbnail-status')) return response({ files: [{ id: file.id, thumb_status: 'done' }] })
+    if (url.includes('/thumbs/')) return new Response('image')
+    return response({ ...batch(status), products: [item], files: [file] })
+  }))
+  vi.useFakeTimers()
+  try {
+    detail()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    expect(host.textContent).toContain('缩略图等待生成')
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(host.querySelector('img')?.alt).toContain(file.rel_path)
+  } finally { vi.useRealTimers() }
+})
+
 it('设置页不回填密钥，提交立即清空，保存内容只含可写字段', async () => {
   let submitted: AiSettingsInput | undefined
   let finish: ((value: Response) => void) | undefined

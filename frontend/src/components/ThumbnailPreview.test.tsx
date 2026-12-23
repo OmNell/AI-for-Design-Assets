@@ -7,7 +7,7 @@ import { getThumbnail } from '../api/thumbnails'
 import type { UploadFile } from '../api/upload'
 
 vi.mock('../api/thumbnails', () => ({ getThumbnail: vi.fn() }))
-const file: UploadFile = { id: 1, rel_path: '单品/主图.jpg', size: 10, mtime: 1, upload_status: 'done', bytes_received: 10, fingerprint: 'first', thumb_status: 'pending', thumb_error: null }
+const file: UploadFile = { id: 1, rel_path: '单品/主图.jpg', size: 10, mtime: 1, upload_status: 'done', bytes_received: 10, fingerprint: 'first', thumb_status: 'done', thumb_error: null }
 let root: Root
 let host: HTMLDivElement
 const createUrl = vi.fn(() => 'blob:thumbnail')
@@ -25,17 +25,34 @@ afterEach(() => {
   createUrl.mockReturnValue('blob:thumbnail')
 })
 
-it('未生成时轮询，生成后显示图片并停止；卸载释放缓存 URL', async () => {
+it('已就绪但图片暂不可用时退避重试，卸载释放缓存 URL', async () => {
   vi.mocked(getThumbnail).mockResolvedValueOnce({ status: 'pending', message: '缩略图生成中' }).mockResolvedValueOnce({ status: 'ready', blob: new Blob(['jpeg']) })
   await act(async () => root.render(<ThumbnailPreview batchId={2} file={file} />))
   expect(host.textContent).toContain('缩略图生成中')
-  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
   expect(host.querySelector('img')?.getAttribute('src')).toBe('blob:thumbnail')
   expect(host.querySelector('img')?.alt).toContain('单品/主图.jpg')
   await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
   expect(getThumbnail).toHaveBeenCalledTimes(2)
   act(() => root.render(null))
   expect(revokeUrl).toHaveBeenCalledWith('blob:thumbnail')
+})
+
+it('缓存重建耗时超过 32 秒仍自动恢复，服务端持续异常时有限重试', async () => {
+  const load = vi.mocked(getThumbnail)
+  load.mockResolvedValue({ status: 'pending', generating: true, message: '缩略图生成中' })
+  await act(async () => root.render(<ThumbnailPreview batchId={2} file={file} />))
+  await act(async () => { await vi.advanceTimersByTimeAsync(35_000) })
+  expect(host.textContent).toContain('缩略图生成中')
+  load.mockResolvedValue({ status: 'ready', blob: new Blob(['image']) })
+  await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+  expect(host.querySelector('img')).not.toBeNull()
+
+  load.mockClear().mockResolvedValue({ status: 'pending', message: '网络错误' })
+  await act(async () => root.render(<ThumbnailPreview batchId={3} file={file} />))
+  await act(async () => { await vi.advanceTimersByTimeAsync(120_000) })
+  expect(load).toHaveBeenCalledTimes(5)
+  expect(host.textContent).toContain('请稍后刷新')
 })
 
 it('损坏图片显示失败原因，不再轮询，已有失败元数据无需请求', async () => {

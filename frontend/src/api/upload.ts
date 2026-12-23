@@ -2,7 +2,8 @@ import { type ProjectCategory } from '../lib/projectCategory'
 import type { OperationKind } from './operations'
 import { request } from './client'
 import type { Issue, ManifestEntry } from '../lib/preflight'
-export interface UploadFile { id: number; rel_path: string; size: number; mtime: number; upload_status: string; bytes_received: number; fingerprint: string | null; fingerprint_kind?: string | null; thumb_status: 'pending' | 'running' | 'done' | 'failed' | null; thumb_error: string | null }
+export interface UploadFile { id: number; rel_path: string; size: number; mtime: number; upload_status: string; bytes_received: number; fingerprint: string | null; fingerprint_kind?: string | null; thumb_status: 'pending' | 'running' | 'done' | 'failed' | null; thumb_error: string | null; conflict?: string | null; conflict_choice?: string | null }
+export interface FileCompletion { batch_id: number; batch_status: string; file: UploadFile }
 export interface ProductTag { confirmation_status?: "pending" | "confirmed_value" | "confirmed_unknown"; previous_value?: string | null; value: string; terms: string[]; source: string; ai_value: string; flag: string | null }
 export interface BatchProduct { id: number; batch_file_id: number; kind: 'set' | 'item'; display_name: string; ai_status: string; ai_error: string | null; visual_ai_succeeded?: boolean; tags: Record<string, ProductTag>; free_text: string; flags: string[]; relation_items: { batch_product_id: number; source: string }[]; relation_confirmed: boolean }
 export interface AiProgress { items_total: number; items_done: number; sets_total: number; sets_done: number; failed: number }
@@ -33,10 +34,11 @@ export const getAdminBatches = (status: string, signal?: AbortSignal): Promise<B
 export const getBatchSummaries = (signal?: AbortSignal): Promise<BatchSummary[]> => request('/api/batches/summary', { signal })
 export const getBatch = (id: number): Promise<Batch> => request(`/api/batches/${id}`)
 type UploadTurn = Pick<Batch, 'id' | 'status' | 'queued' | 'queue_ahead' | 'queue_reason' | 'resume_pending'>
-export const getUploadState = (id: number, token?: string | null): Promise<UploadTurn> => request(`/api/batches/${id}/upload-state?compact=true`, { headers: headers(token) })
+export const getUploadState = (id: number, token?: string | null, signal?: AbortSignal): Promise<UploadTurn> => request(`/api/batches/${id}/upload-state?compact=true`, { headers: headers(token), signal })
 export const resumeBatch = (id: number, body: SelectionBody & { acks: string[]; accept_changes: boolean; confirmed_differences?: Record<string, string[]>; prefixes: Record<string, { length: number; sha256: string }> }): Promise<Batch> => request(`/api/batches/${id}/resume`, { method: 'POST', body: JSON.stringify(body) })
-export const sendChunk = (id: number, file: number, index: number, data: Blob, token: string, signal: AbortSignal): Promise<{ bytes_received: number }> => request(`/api/batches/${id}/files/${file}/chunks/${index}`, { method: 'PUT', body: data, headers: { ...headers(token), 'Content-Type': 'application/octet-stream' }, signal })
-export const completeFile = (id: number, file: number, token: string): Promise<Batch> => request(`/api/batches/${id}/files/${file}/complete`, { method: 'POST', headers: headers(token) })
+export const sendChunk = (id: number, file: number, index: number, data: Blob, token: string, signal: AbortSignal): Promise<{ bytes_received: number; parallel_files?: number }> => request(`/api/batches/${id}/files/${file}/chunks/${index}`, { method: 'PUT', body: data, headers: { ...headers(token), 'Content-Type': 'application/octet-stream' }, signal })
+// 旧服务忽略 compact，仍会返回整批快照。
+export const completeFile = (id: number, file: number, token: string, signal: AbortSignal): Promise<FileCompletion | Batch> => request(`/api/batches/${id}/files/${file}/complete?compact=true`, { method: 'POST', headers: headers(token), signal })
 export const pauseBatch = (id: number, token?: string | null, keepalive = false): Promise<Batch> => request(`/api/batches/${id}/pause`, { method: 'POST', headers: headers(token), keepalive })
 export const terminateBatch = (id: number, reason: string): Promise<Batch> => request(`/api/batches/${id}/cancel`, { method: 'POST', body: JSON.stringify({ reason, confirmed: true }) })
 export const confirmBatch = (id: number): Promise<Batch> => request(`/api/batches/${id}/confirm`, { method: 'POST' })

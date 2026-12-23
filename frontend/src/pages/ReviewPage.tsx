@@ -12,6 +12,7 @@ import { clearDraft, draftKey, draftValues, readDraft, recoveryFields, sendDraft
 import { DraftSaver, type SaveStatus } from '../lib/draftSaver'
 import { formatBytes, splitTerms } from '../lib/terms'
 import { useAuthStore } from '../stores/auth'
+import { BatchThumbnailContext, useBatchThumbnails } from '../lib/useBatchThumbnails'
 import { SubmissionStatus, useSubmission } from '../components/review/SubmissionStatus'
 import { ProductList, RoundHistory } from '../components/review/ProductList'
 import { TerminateBatchButton } from '../components/TerminateBatchButton'
@@ -142,6 +143,8 @@ function ReviewWorkspace({ id }: { id: number }) {
   useEffect(() => { try { if (note) localStorage.setItem(`review-note-${user?.id}-${id}`, note); else localStorage.removeItem(`review-note-${user?.id}-${id}`) } catch { /* 存储不可用时备注只保留在本页。 */ } }, [note, id, user?.id])
 
   const data = review.data
+  const [imageRefresh, setImageRefresh] = useState(0)
+  const thumbnails = useBatchThumbnails(id, data?.batch.status, data?.products, imageRefresh)
   const submission = useSubmission(id, valid, receipt => {
     if (receipt.status === 'succeeded') {
       if (data?.batch.status !== '已驳回' || receipt.round > data.batch.round) setNote('')
@@ -339,6 +342,7 @@ function ReviewWorkspace({ id }: { id: number }) {
     {supplementData && <SupplementReviewPanel key={supplementData.revision ?? id} data={supplementData} products={products} editable={editable && available('postop.supplement')} busy={busy}
       preferredProduct={preferredProduct} version={editable ? null : batch.review_snapshot_hash} save={saveSupplement} onDirty={setSupplementDirty} />}
 
+    <BatchThumbnailContext.Provider value={thumbnails}>
     <div className="editor-layout review-layout">
       <div className="ui-panel min-h-0 min-w-0 overflow-hidden p-3"><div className="flex h-full flex-col">
         <div data-testid="product-list" className="editor-list min-h-0 flex-1 overflow-y-auto pr-1"><ProductList batchId={batch.id}
@@ -357,7 +361,8 @@ function ReviewWorkspace({ id }: { id: number }) {
           {original && <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={compareOriginal} onChange={event => setCompareOriginal(event.target.checked)} />对比原主图</label>}
           {selected.kind === 'set' && <label className="flex items-center gap-2 text-xs text-slate-600"><input type="checkbox" checked={sideBySide} onChange={event => setSideBySide(event.target.checked)} />并排显示包含的单品</label>}</div>
         <div className={`review-preview min-h-0 flex-1 ${original && compareOriginal || selected.kind === 'set' && sideBySide ? 'grid grid-cols-2 gap-3' : ''}`}>
-          <ImageViewer key={selected.id} batchId={batch.id} fileId={selected.batch_file_id} version={selected.fingerprint ?? ''} name={selected.display_name} pins={rejectPins.filter(pin => pin.batch_product_id === selected.id)} />
+          <ImageViewer key={`${selected.id}:${imageRefresh}`} batchId={batch.id} fileId={selected.batch_file_id} version={selected.fingerprint ?? ''} name={selected.display_name}
+            pins={rejectPins.filter(pin => pin.batch_product_id === selected.id)} onRetry={() => setImageRefresh(value => value + 1)} />
           {original && compareOriginal && <div className="min-h-0 overflow-y-auto rounded-2xl bg-slate-50 p-2">
             <p className="mb-2 text-xs text-slate-600">原主图 · {original.product_code}</p><AssetPreview fileId={original.file_id} name={original.display_name} />
           </div>}
@@ -378,6 +383,7 @@ function ReviewWorkspace({ id }: { id: number }) {
           onConfirmRelations={() => void runProduct(() => setRelations(id, selected.id, draft), () => setDrafts(value => { const next = { ...value }; delete next[selected.id]; return next }))} /> :
         <p className="p-3 text-sm text-slate-500">选择左侧主图后在这里核对标签。</p>}</div></div>
     </div>
+    </BatchThumbnailContext.Provider>
 
     <div className="ui-panel px-5 py-3"><details data-testid="folders"><summary className="cursor-pointer select-none text-sm font-medium">资料夹文件清单（{data.folders.reduce((sum, folder) => sum + folder.files.length, 0)} 个文件，核对阶段不能增减）</summary>
       <div className="mt-3 grid grid-cols-2 gap-4 xl:grid-cols-5">{data.folders.map(folder => <section key={folder.name} className="min-w-0"><h3 className="mb-2 text-xs font-semibold text-slate-600">{folder.name}（{folder.files.length}）</h3>

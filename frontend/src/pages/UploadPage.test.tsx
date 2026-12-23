@@ -43,6 +43,130 @@ async function draw() {
   await act(async () => host.querySelector<HTMLInputElement>('input[type="radio"]')!.click())
 }
 
+function mainImages(count: number) {
+  return Array.from({ length: count }, (_, i) => ({
+    id: i + 1, rel_path: `单品/样品${i}.jpg`, size: 6, bytes_received: 6,
+    upload_status: 'done', fingerprint: 'image-' + i, thumb_status: 'pending', thumb_error: null,
+  }))
+}
+
+async function openBatch() {
+  await act(async () => root.render(<QueryClientProvider client={query}>
+    <MemoryRouter initialEntries={['/upload?resume=2']}><UploadPage /></MemoryRouter>
+  </QueryClientProvider>))
+}
+
+it('上传中 50 张等待生成的主图在 10 秒内不发出缩略图或状态查询', async () => {
+  vi.useFakeTimers()
+  const files = [...mainImages(50), { id: 51, rel_path: '文件.pdf', size: 10, bytes_received: 4, upload_status: 'partial' }]
+  const fetcher = vi.fn(async (url: string) => url === '/api/batches/2'
+    ? Response.json({ id: 2, status: '上传中', files })
+    : Response.json({ detail: { retryable: true } }, { status: 404 }))
+  vi.stubGlobal('fetch', fetcher)
+  try {
+    await openBatch()
+    expect(host.textContent).toContain('样品0.jpg')
+    expect(host.textContent).toContain('已完成 · 6 B / 6 B')
+    expect(host.textContent).toContain('上传中 · 4 B / 10 B')
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
+    expect(fetcher.mock.calls.length - 1).toBe(0)
+  } finally { vi.useRealTimers() }
+})
+
+it('上传中已就绪的图可直接读取，缓存正在重建时不逐图轮询', async () => {
+  const files = mainImages(3)
+  files[0].thumb_status = 'done'
+  const fetcher = vi.fn(async (url: string) => url === '/api/batches/2'
+    ? Response.json({ id: 2, status: '上传中', files })
+    : Response.json({ code: 'thumbnail_pending', detail: { retryable: true } }, { status: 404 }))
+  vi.stubGlobal('fetch', fetcher)
+  vi.useFakeTimers()
+  try {
+    await openBatch()
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/batches/2', '/api/batches/2/thumbs/1/300'])
+    expect(host.textContent).toContain('缩略图等待生成')
+  } finally { vi.useRealTimers() }
+})
+
+it('已暂存后每批查询一次，2、5、10、15 秒退避，按需取图，失败不循环', async () => {
+  vi.useFakeTimers()
+  const files = mainImages(100)
+  let polls = 0
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === '/api/batches/2') return Response.json({ id: 2, status: '已暂存', files })
+    if (url === '/api/batches/2/thumbnail-status') {
+      polls++
+      return Response.json({ files: files.map(({ id }) => ({ id, thumb_status: polls < 4 ? 'pending' :
+        id === 1 || id === 100 ? 'done' : 'failed', thumb_error: '图片损坏' })) })
+    }
+    return Response.json({ detail: { retryable: false } }, { status: 404 })
+  })
+  vi.stubGlobal('fetch', fetcher)
+  try {
+    await openBatch()
+    expect(host.textContent).not.toContain('样品99.jpg')
+    for (const delay of [2000, 5000, 10000, 15000]) {
+      const before = polls
+      await act(async () => { await vi.advanceTimersByTimeAsync(delay - 1) })
+      expect(polls).toBe(before)
+      await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      expect(polls).toBe(before + 1)
+    }
+    const images = () => fetcher.mock.calls.map(([path]) => path).filter(path => path.includes('/thumbs/'))
+    expect(images()).toEqual(['/api/batches/2/thumbs/1/300'])
+    expect(host.textContent).toContain('图片损坏')
+    await act(async () => button('下一页')!.click())
+    expect(host.textContent).toContain('样品99.jpg')
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(images()).toEqual(['/api/batches/2/thumbs/1/300', '/api/batches/2/thumbs/100/300'])
+    expect(polls).toBe(4)
+  } finally { vi.useRealTimers() }
+})
+
+it('隐藏页面中止在途状态请求，回到前台再查询，卸载后没有残留轮询', async () => {
+  vi.useFakeTimers()
+  const visibility = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const states = vi.fn((_signal: AbortSignal) => new Promise<Response>(() => undefined))
+  vi.stubGlobal('fetch', async (url: string, options: RequestInit) => url === '/api/batches/2'
+    ? Response.json({ id: 2, status: '已暂存', files: mainImages(2) })
+    : states(options.signal!))
+  try {
+    await openBatch()
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    const hide = (hidden: boolean) => {
+      visibility.mockReturnValue(hidden)
+      document.dispatchEvent(new Event('visibilitychange'))
+    }
+    hide(true)
+    expect(states.mock.calls[0][0].aborted).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(states).toHaveBeenCalledTimes(1)
+    hide(false)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(states).toHaveBeenCalledTimes(2)
+    await act(async () => root.render(null))
+    expect(states.mock.calls[1][0].aborted).toBe(true)
+    query.clear()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally { vi.useRealTimers() }
+})
+
+it('已暂存但批量状态服务持续异常时有界重试，保留填写入口', async () => {
+  vi.useFakeTimers()
+  const fetcher = vi.fn(async (url: string) => url === '/api/batches/2'
+    ? Response.json({ id: 2, status: '已暂存', files: mainImages(20) })
+    : Response.json({}, { status: 503 }))
+  vi.stubGlobal('fetch', fetcher)
+  try {
+    await openBatch()
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(fetcher.mock.calls.slice(1)).toEqual(Array(3).fill(['/api/batches/2/thumbnail-status',
+      expect.objectContaining({ credentials: 'same-origin' })]))
+    expect(host.querySelector('a[href="/batches/2/pre-descriptions"]')).toBeTruthy()
+  } finally { vi.useRealTimers() }
+})
+
 it('文件夹经浏览器授权后立即显示读取状态，预检前保留空目录', async () => {
   let supplyFile!: (value: File) => void
   let supplyPrecheck!: (value: Response) => void
@@ -232,7 +356,7 @@ it('新项目按上一次完成的实际传输速度预估耗时', async () => {
     if (path === '/api/batches/precheck') return Response.json(precheck)
     if (path === '/api/batches') return Response.json(batch)
     if (path === '/api/batches/2/files/3/chunks/0') return Response.json({ bytes_received: 6 })
-    if (path === '/api/batches/2/files/3/complete') return Response.json({
+    if (path === '/api/batches/2/files/3/complete?compact=true') return Response.json({
       ...batch, status: '已暂存', upload_token: null, files: [{ ...file, bytes_received: 6, upload_status: 'done' }],
     })
     throw new Error('未预期的接口请求')

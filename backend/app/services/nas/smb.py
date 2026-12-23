@@ -9,15 +9,18 @@ from contextlib import suppress
 from typing import BinaryIO, Callable, Mapping, TypeVar, cast
 
 import smbclient
+from smbclient._io import SMBFileTransaction, query_info
 from smbprotocol.connection import Connection
 from smbprotocol.exceptions import SMBConnectionClosed
+from smbprotocol.file_info import FileBasicInformation, FileFsVolumeInformation, FileInternalInformation, FileStandardInformation
 from smbprotocol.header import Commands, NtStatus
+from smbprotocol.structure import DateTimeField
 from smbprotocol.tree import TreeConnect
 from smbprotocol.session import SMB2SessionSetupResponse, Session, SessionFlags
-from smbprotocol.open import DirectoryAccessMask
+from smbprotocol.open import CreateOptions, DirectoryAccessMask, FileAttributes, FilePipePrinterAccessMask
 
 from .errors import NasLoginError, NasNotFound, NasPermissionDenied, NasSessionExpired, translate
-from .fs import BaseFs, NasStat
+from .fs import BaseFs, NasStat, NasStream
 from .paths import Access, NasPaths, Region, safe_join
 
 T = TypeVar("T")
@@ -180,27 +183,90 @@ class SmbFs(BaseFs):
         self._check_connection()
         return action()
 
-    def _unc(self, path: str) -> str:
+    def _inspect_unc(self, path: str, *, require_parent: bool = False):
         # 禁止重解析点/符号链接把受限目录重定向到其他区域或共享。
         prefix = f"\\\\{self.host}\\{self.share}"
+        target = prefix + "\\" + path.replace("/", "\\")
         for part in path.split("/"):
             prefix += "\\" + part
             try:
                 info = smbclient.lstat(prefix, **self._options())
             except OSError as error:
                 if isinstance(translate(error), NasNotFound):
-                    break
+                    if require_parent and prefix != target:
+                        raise NasNotFound("NAS 上级目录已变化，请重新核对上传目录") from None
+                    return target, None
                 raise
-            if getattr(info, "st_file_attributes", 0) & 0x400:
+            if (getattr(info, "st_file_attributes", 0) & FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT
+                    or stat.S_ISLNK(getattr(info, "st_mode", 0))):
                 raise NasPermissionDenied("不允许通过 NAS 重解析点访问文件")
-        return f"\\\\{self.host}\\{self.share}\\" + path.replace("/", "\\")
+        return target, info
+
+    def _unc(self, path: str) -> str:
+        return self._inspect_unc(path)[0]
 
     def _list(self, path: str) -> list[str]:
         return smbclient.listdir(self._unc(path), **self._options())
 
     def _stat(self, path: str) -> NasStat:
-        info = smbclient.stat(self._unc(path), follow_symlinks=False, **self._options())
-        return NasStat(info.st_size, stat.S_ISDIR(info.st_mode), info.st_mtime)
+        # smbclient.lstat 已以 follow_symlinks=False 读取末级对象的完整状态。
+        _, info = self._inspect_unc(path)
+        if info is None:
+            raise NasNotFound("NAS 文件或目录不存在")
+        return self._status(info)
+
+    @staticmethod
+    def _status(info) -> NasStat:
+        fields = ("st_dev", "st_ino", "st_mtime_ns", "st_chgtime_ns", "st_ctime_ns")
+        version = tuple(getattr(info, name, None) for name in fields)
+        reliable = all(isinstance(n, int) for n in version) and version[1] and version[2] and version[3]
+        return NasStat(info.st_size, stat.S_ISDIR(info.st_mode), info.st_mtime, version if reliable else None)
+
+    def _written_stat(self, stream: BinaryIO) -> NasStat | None:
+        # 与 smbclient 1.16.1 的 stat 使用相同字段，但只查询已打开的独占句柄。
+        # 不用路径另开文件，也不让 SMBFileTransaction 自动重开已关闭的句柄。
+        raw = stream.raw
+        if raw.closed:
+            return None
+        try:
+            with SMBFileTransaction(raw) as transaction:
+                query_info(transaction, FileBasicInformation)
+                query_info(transaction, FileFsVolumeInformation, output_buffer_length=88)
+                query_info(transaction, FileInternalInformation)
+                query_info(transaction, FileStandardInformation)
+        except OSError as error:
+            if getattr(error, "ntstatus", None) in (NtStatus.STATUS_INVALID_INFO_CLASS, NtStatus.STATUS_NOT_SUPPORTED):
+                return None
+            raise
+        basic, volume, identity, standard = transaction.results
+        times = tuple((basic[field].get_value() - DateTimeField.EPOCH_FILETIME) * 100
+                      for field in ("last_write_time", "change_time", "creation_time"))
+        version = (volume["volume_serial_number"].get_value(), identity["index_number"].get_value(), *times)
+        return NasStat(standard["end_of_file"].get_value(), False, times[0] / 1_000_000_000, version)
+
+    def _open_for_append(self, path: str, offset: int) -> tuple[NasStat | None, BinaryIO]:
+        def action() -> tuple[NasStat | None, BinaryIO]:
+            self._check_connection()
+            unc, info = self._inspect_unc(self._check(path, write=True), require_parent=True)
+            before = self._status(info) if info is not None else None
+            self._validate_offset(before, offset)
+            # 只复用本次逐级检查刚获得的 UNC，独占写入，拒绝跨分片缓存路径或句柄。
+            rights = (FilePipePrinterAccessMask.FILE_WRITE_DATA | FilePipePrinterAccessMask.FILE_WRITE_ATTRIBUTES
+                      | FilePipePrinterAccessMask.FILE_WRITE_EA | FilePipePrinterAccessMask.FILE_READ_ATTRIBUTES)
+            raw = smbclient.open_file(unc, mode="ab", desired_access=rights,
+                                      create_options=CreateOptions.FILE_OPEN_REPARSE_POINT,
+                                      **self._options())
+            try:
+                # 在检查和打开之间被替换的重解析点也不跟随，检查实际独占句柄。
+                if raw.raw.fd.file_attributes & FileAttributes.FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise NasPermissionDenied("不允许通过 NAS 重解析点写入文件")
+                stream = NasStream(self, cast(BinaryIO, raw))
+            except Exception:
+                raw.close()
+                raise
+            self._streams.add(stream)
+            return before, stream
+        return self._run(action)
 
     def _open_raw(self, path: str, mode: str) -> BinaryIO:
         options = self._options()

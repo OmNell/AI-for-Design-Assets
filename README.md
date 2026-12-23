@@ -1,7 +1,8 @@
 # 设计资产工作台
 
-**v1.1.31 · 成员操作简报与文件在线预览 · 2026-12-22**　[全部文档](docs/README.md) · [版本日志](docs/CHANGELOG.md) · [GitHub 历史发布](https://github.com/OmNell/AI-for-Design-Assets/releases)
+**v1.1.32 · 上传性能优化与稳定性修复 · 2026-12-23**　[全部文档](docs/README.md) · [版本日志](docs/CHANGELOG.md) · [GitHub 历史发布](https://github.com/OmNell/AI-for-Design-Assets/releases)
 
+- [上传与续传](docs/上传模块性能优化报告.md)减少大批量上传时的等待，修复排队、临时目录恢复和主图预览问题。管理员可在[上传资源控制](deploy/README.md#上传资源控制)查看负载，调整分片、并行数和带宽。
 - [AI 运营简报](docs/AI运营简报.md#按成员查看和推送)可按成员查看登录、检索、上传及审核记录。钉钉默认只发汇总。管理员核对接收范围后可开启「钉钉简报附带成员操作」，保存并重新生成简报。
 - [文件在线预览](deploy/README.md#在线预览)覆盖项目文件夹、NAS 浏览和补充审核。图片与 PDF 可直接查看。Word、PPT 和 Excel 由内网 LibreOffice 转换为 PDF，需另行启用转换服务。
 
@@ -18,12 +19,12 @@
 
 ## 选择部署方式
 
-从 [GitHub 发布页下载 v1.1.31](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.31) 的安装包与同名 `.sha256` 文件。v1.1.30 可直接升级到 v1.1.31，数据库仍为 `0034_briefings`，已有简报、机器人配置和独立帮助资料继续复用。
+从 [GitHub 发布页下载 v1.1.32](https://github.com/OmNell/AI-for-Design-Assets/releases/tag/v1.1.32) 的安装包与同名 `.sha256` 文件。v1.1.31 可直接升级到 v1.1.32，数据库仍为 `0034_briefings`，已有简报、机器人配置和独立帮助资料继续复用。
 
 | 环境 | 安装文件 | 使用说明 |
 |---|---|---|
-| Windows x64 上的 Docker Desktop，Linux 容器 | `nas-design-workbench-v1.1.31-windows-docker-update.zip` | 含 linux/amd64 主应用镜像。[首次安装](deploy/windows-docker/INSTALL.md)用 `Install.ps1`。已有 v1.1.17 至 v1.1.30 实例按[升级说明](deploy/windows-docker/升级说明.txt)用 `Upgrade.ps1 -Action Apply`。Office 预览需按[第 7 节](deploy/windows-docker/INSTALL.md#7-可选启用-office-预览)从包内 `preview` 目录构建或导入转换镜像并启动。 |
-| Windows 原生服务 | `nas-workbench-v1.1.31-windows.zip` | 需要 Python 3.12、NSSM 和依赖源。按[部署手册](deploy/README.md)选择原生安装或原生升级。 |
+| Windows x64 上的 Docker Desktop，Linux 容器 | `nas-design-workbench-v1.1.32-windows-docker-update.zip` | 含 linux/amd64 主应用镜像。[首次安装](deploy/windows-docker/INSTALL.md)用 `Install.ps1`。已有 v1.1.17 至 v1.1.31 实例按[升级说明](deploy/windows-docker/升级说明.txt)用 `Upgrade.ps1 -Action Apply`。Office 预览需按[第 7 节](deploy/windows-docker/INSTALL.md#7-可选启用-office-预览)从包内 `preview` 目录构建或导入转换镜像并启动。 |
+| Windows 原生服务 | `nas-workbench-v1.1.32-windows.zip` | 需要 Python 3.12、NSSM 和依赖源。按[部署手册](deploy/README.md)选择原生安装或原生升级。 |
 
 **操作手册 v1.1.29 · 2026-12-17**　已安装帮助资料的主机请用[独立更新包](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip)和[校验文件](https://github.com/OmNell/AI-for-Design-Assets/releases/download/v1.1.29/nas-workbench-manual-v1.1.29.zip.sha256)按说明[单独更新手册](deploy/README.md#单独更新操作手册)。新主机先[安装 v1.1.27 基础包](deploy/README.md#帮助资料一次安装)。视频、解说与章节保持原版。应用日常升级继续复用独立帮助目录或卷。
 
@@ -49,7 +50,7 @@ git clone https://github.com/OmNell/AI-for-Design-Assets.git
 cd AI-for-Design-Assets
 ```
 
-已有副本在干净的 `main` 分支执行 `git pull --ff-only origin main`。复核本次发行的源代码可查看标签 `v1.1.31`。文档维护提交可以晚于发行标签。
+已有副本在干净的 `main` 分支执行 `git pull --ff-only origin main`。复核本次发行的源代码可查看标签 `v1.1.32`。文档维护提交可以晚于发行标签。
 
 ## 开发环境
 
@@ -162,11 +163,11 @@ python scripts/run_exam.py --url http://127.0.0.1:8081 --user 验收账号 --exa
 
 ## Windows 发布与上线验收
 
-使用干净的同一提交运行 [build_release.py](scripts/build_release.py)，再运行 [build_windows_docker.py](scripts/build_windows_docker.py)。以下命令用于构建 v1.1.31，要求本地有 `v1.1.30` 标签及上一版经过核验的 Docker 包。输出文件已存在时使用独立输出目录，勿覆盖正式介质。
+使用干净的同一提交运行 [build_release.py](scripts/build_release.py)，再运行 [build_windows_docker.py](scripts/build_windows_docker.py)。以下命令用于构建 v1.1.32，要求本地有 `v1.1.31` 标签及上一版经过核验的 Docker 包。输出文件已存在时使用独立输出目录，勿覆盖正式介质。
 
 ```sh
-python scripts/build_release.py --version v1.1.31
-python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.30-windows-docker-update.zip --base-sha 4db41457b9d8cce1535fe070ec283d1e196ce99c8f602008e5799e0f9d396e13 --windows dist/nas-workbench-v1.1.31-windows.zip
+python scripts/build_release.py --version v1.1.32
+python scripts/build_windows_docker.py --base dist/nas-design-workbench-v1.1.31-windows-docker-update.zip --base-sha ef558c464c8a473ca3d76464cbd57e858cd2e6ef6707a953f7e2eca8b851bc18 --windows dist/nas-workbench-v1.1.32-windows.zip
 ```
 
 发布时同步前后端、锁文件、脚本、镜像和目标卷名，检查数据库来源版本及回滚路径。Windows ZIP 清单、Docker 镜像标签和 Git 标签须指向同一源码。逐一核对发布附件的大小和 SHA-256，保留[验收与待办记录](docs/PROGRESS.md)。

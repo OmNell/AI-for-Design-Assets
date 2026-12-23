@@ -95,6 +95,22 @@ class UploadFileResponse(BaseModel):
     conflict_choice: str | None = None
 
 
+class FileCompletion(BaseModel):
+    batch_id: int
+    batch_status: str
+    file: UploadFileResponse
+
+
+class ThumbnailState(BaseModel):
+    id: int
+    thumb_status: str
+    thumb_error: str | None
+
+
+class ThumbnailStates(BaseModel):
+    files: list[ThumbnailState]
+
+
 class BatchSummary(BaseModel):
     id: int
     owner_id: int

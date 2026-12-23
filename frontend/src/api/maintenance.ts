@@ -4,10 +4,44 @@ import { request } from './client'
 const api = '/api/admin'
 const post = <T>(path: string, data: unknown = {}): Promise<T> => request(path, { method: 'POST', body: JSON.stringify(data) })
 export type SystemJob = 'inspection' | 'backup'
+export interface UploadPolicy {
+  mode: 'eco' | 'balanced' | 'performance' | 'custom'
+  limit_mib: number
+  adaptive: boolean
+  recover: number
+  busy: number
+  high: number
+  critical: number
+}
+export interface UploadResources {
+  scope: 'system' | 'container'
+  cpu: number | null
+  memory: number | null
+  process_cpu: number | null
+  process_rss: number | null
+  mode: UploadPolicy['mode']
+  limit_mib: number
+  adaptive: boolean
+  level: number
+  bytes_per_second: number
+  received: number
+  total_bytes: number
+  files: number
+  completed: number
+  parallel: number | null
+  chunk_bytes: number | null
+  task: string | null
+  waiting_uploads: number
+  waiting_jobs: number
+  running: string[]
+}
+export const getUploadResources = (signal: AbortSignal): Promise<UploadResources> =>
+  request('/api/admin/upload-resources', { signal })
 export interface SystemParameters {
   session_hours: number
   chunk_mb: number
   parallel_files: number
+  upload_policy?: UploadPolicy
   overdue_days: number
   cooling_days: number
   inspection_time: string

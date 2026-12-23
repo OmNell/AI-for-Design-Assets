@@ -112,6 +112,7 @@ def test_preview_socket_is_a_separate_installer_managed_volume():
     (28, "0032_search_fields"),
     (29, "0033_project_categories"),
     (30, "0034_briefings"),
+    (31, "0034_briefings"),
 ])
 def test_upgrade_accepts_clean_and_upgraded_volumes_only_for_matching_version(patch, schema):
     upgrade = (DEPLOY / "Upgrade.ps1").read_text(encoding="utf-8-sig")
@@ -173,7 +174,7 @@ def test_stage_preserves_original_and_checks_copied_schema(tmp_path, schema):
 
 @pytest.mark.parametrize("schema", ["0031_usage_upload_details", "0032_search_fields", "0033_project_categories", "0034_briefings"])
 def test_volume_migrates_without_rewriting_assets_or_triggering_embedding(tmp_path, schema):
-    """从 v1.1.26 至 v1.1.30 升级时，保留原卷、档案、向量、索引与简报回执。"""
+    """从 v1.1.26 至 v1.1.31 升级时，保留原卷、档案、向量、索引与简报回执。"""
     from alembic import command
     from alembic.config import Config
     from sqlalchemy import func, select

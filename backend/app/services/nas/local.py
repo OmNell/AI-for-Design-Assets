@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 from typing import BinaryIO, Mapping
 
@@ -40,9 +41,18 @@ class LocalFs(BaseFs):
         return [item.name for item in self._path(path).iterdir()]
 
     def _stat(self, path: str) -> NasStat:
-        target = self._path(path)
-        result = target.stat()
-        return NasStat(result.st_size, target.is_dir(), result.st_mtime)
+        return self._status(self._path(path).stat())
+
+    def _written_stat(self, stream: BinaryIO) -> NasStat | None:
+        try:
+            return self._status(os.fstat(stream.fileno()))
+        except (AttributeError, OSError):
+            return None
+
+    @staticmethod
+    def _status(result: os.stat_result) -> NasStat:
+        version = (result.st_dev, result.st_ino, result.st_mtime_ns, result.st_ctime_ns) if result.st_ino else None
+        return NasStat(result.st_size, stat.S_ISDIR(result.st_mode), result.st_mtime, version)
 
     def _open_raw(self, path: str, mode: str) -> BinaryIO:
         return self._path(path).open(mode)

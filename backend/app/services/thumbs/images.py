@@ -1,8 +1,9 @@
 """通过文件流生成三档 JPEG 缓存，不把原图复制到本地。"""
 from __future__ import annotations
 
-import os
+import hashlib
 import io
+import os
 import struct
 import tempfile
 from pathlib import Path
@@ -24,6 +25,52 @@ class ImageDecodeError(Exception):
     """可安全向用户展示的图像解码失败原因。"""
 
 
+class DigestReader(io.RawIOBase):
+    """在解码器的有界缓冲层下累计 SHA-256，不保留原图副本。"""
+
+    def __init__(self, source: BinaryIO) -> None:
+        self.source = source
+        self._digest = hashlib.sha256()
+        self._position = 0
+        self._rewind = False
+
+    def readable(self) -> bool:
+        return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return self._position
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        position = self.source.seek(offset, whence)
+        # 常见的探测格式、重新读取 JPEG 头都在 BufferedReader 内完成。
+        # 解码器若跨缓冲区跳读，按原逻辑在同一只读句柄上重新完整校验。
+        if position != self._position:
+            self._rewind = True
+        self._position = position
+        return position
+
+    def readinto(self, buffer) -> int:
+        data = self.source.read(len(buffer))
+        if not self._rewind:
+            self._digest.update(data)
+        size = len(data)
+        self._position += size
+        buffer[:size] = data
+        return size
+
+    def finish(self) -> str:
+        if self._rewind:
+            self.source.seek(0)
+            self._digest = hashlib.sha256()
+        # PIL 可能在首帧或 JPEG 结束标记处停止，剩余字节同样计入指纹。
+        while block := self.source.read(1024 * 1024):
+            self._digest.update(block)
+        return self._digest.hexdigest()
+
+
 def _decode(source: BinaryIO, pixel_limit: int | None = Image.MAX_IMAGE_PIXELS,
             formats: tuple[str, ...] = ("JPEG", "PNG")) -> Image.Image:
     try:
@@ -33,16 +80,16 @@ def _decode(source: BinaryIO, pixel_limit: int | None = Image.MAX_IMAGE_PIXELS,
             if pixel_limit is not None and original.width * original.height > pixel_limit:
                 raise ImageDecodeError("图片像素过大，无法生成缩略图")
             original.load()
-            with ImageOps.exif_transpose(original) as oriented:
-                if "A" in oriented.getbands() or "transparency" in oriented.info:
-                    with oriented.convert("RGBA") as rgba, rgba.getchannel("A") as alpha:
-                        decoded = Image.new("RGB", rgba.size, "white")
-                        decoded.paste(rgba, mask=alpha)
-                else:
-                    decoded = oriented.convert("RGB")
-                # 只保留像素，元数据不进入任何输出档位。
-                decoded.info.clear()
-                return decoded
+            ImageOps.exif_transpose(original, in_place=True)
+            if "A" in original.getbands() or "transparency" in original.info:
+                rgba = original if original.mode == "RGBA" else original.convert("RGBA")
+                decoded = Image.new("RGB", rgba.size, "white")
+                decoded.paste(rgba, mask=rgba)
+            else:
+                # Image.open 的上下文释放输入句柄，已 load 的像素可以继续使用。
+                decoded = original if original.mode == "RGB" else original.convert("RGB")
+            decoded.info.clear()
+            return decoded
     except Image.DecompressionBombError:
         raise ImageDecodeError("图片像素过大，无法生成缩略图") from None
     except (UnidentifiedImageError, OSError, ValueError, SyntaxError, EOFError, struct.error, OverflowError, MemoryError):
@@ -82,13 +129,16 @@ def render_variants(source: BinaryIO, destination: Path, sizes: tuple[int, ...] 
         destination.mkdir(parents=True, exist_ok=True)
         try:
             for size in sizes:
-                with decoded.copy() as variant:
-                    variant.thumbnail((size, size), Image.Resampling.LANCZOS)
+                # 各档都从同一份已校正原图缩放，避免全尺寸 copy 和级联缩放。
+                factor = min(1.0, size / max(decoded.size))
+                target_size = tuple(max(1, round(edge * factor)) for edge in decoded.size)
+                with decoded.resize(target_size, Image.Resampling.LANCZOS, reducing_gap=2.0) as variant:
                     variant.info.clear()
                     with tempfile.NamedTemporaryFile(prefix=f".{size}-", suffix=".tmp", dir=destination, delete=False) as output:
                         path = Path(output.name)
                         temporary.append((path, destination / f"{size}.jpg"))
-                        variant.save(output, format="JPEG", quality=85, optimize=True)
+                        # 保持质量参数，省去对每个档位重新优化熵编码表的第二遍计算。
+                        variant.save(output, format="JPEG", quality=85)
                         output.flush()
                         os.fsync(output.fileno())
             for path, target in temporary:

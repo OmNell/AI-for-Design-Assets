@@ -26,6 +26,10 @@ class NasUnavailable(NasError):
     pass
 
 
+class NasOffsetMismatch(NasUnavailable):
+    """本次写入尚未开始，调用方须重新核对已确认偏移。"""
+
+
 class NasDirectoryNotEmpty(NasUnavailable):
     pass
 

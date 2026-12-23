@@ -78,8 +78,9 @@ def check(folder: str, files: list[ManifestEntry], exists: bool = False, prefix_
             if nodes[0] in ("套装", "单品") and ((entry.is_dir and len(nodes) > 1) or
                 (not entry.is_dir and (len(nodes) != 2 or not IMAGE_NAME.fullmatch(nodes[-1])))):
                 add("P06", "block", path, "套装/单品中只能平铺 jpg、jpeg、png 图片")
+    parents = {path[:i] for path in kinds for i, ch in enumerate(path) if ch == "/"}
     for path, is_dir in kinds.items():
-        if not is_dir and any(other.startswith(path + "/") for other in kinds):
+        if not is_dir and path in parents:
             add("manifest", "block", path, "文件与目录路径发生冲突")
     active = [entry for entry in files if not ignored(entry)]
     has_image = any(

@@ -4,10 +4,10 @@ from __future__ import annotations
 import io
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import BinaryIO, Callable, Mapping, Protocol, TypeVar
 
-from .errors import NasNotFound, NasPermissionDenied, NasUnavailable, translate
+from .errors import NasNotFound, NasOffsetMismatch, NasPermissionDenied, NasUnavailable, translate
 from .paths import Access, NasPaths, Region
 
 T = TypeVar("T")
@@ -18,11 +18,16 @@ class NasStat:
     size: int
     is_dir: bool
     mtime: float
+    # 文件身份和高精度时间仅用于判断是否可继续累计 SHA-256。无可靠标识时回读。
+    version: tuple[int, ...] | None = None
 
 
 class NasFs(Protocol):
     def list(self, path: str) -> list[str]: ...
     def stat(self, path: str) -> NasStat: ...
+    def stat_optional(self, path: str) -> NasStat | None: ...
+    def append_chunk(self, path: str, offset: int, data: bytes | bytearray, *,
+                     restore_parent: Callable[[], bool] | None = None) -> tuple[NasStat | None, NasStat]: ...
     def exists(self, path: str) -> bool: ...
     def open_read(self, path: str, offset: int = 0) -> BinaryIO: ...
     def open_write(self, path: str, append: bool = False) -> BinaryIO: ...
@@ -137,12 +142,58 @@ class BaseFs:
     def stat(self, path: str) -> NasStat:
         return self._run(lambda: self._call(lambda: self._stat(self._check(path)), retry=True))
 
-    def exists(self, path: str) -> bool:
+    def stat_optional(self, path: str) -> NasStat | None:
         try:
-            self.stat(path)
-            return True
+            return self.stat(path)
         except NasNotFound:
-            return False
+            return None
+
+    def exists(self, path: str) -> bool:
+        return self.stat_optional(path) is not None
+
+    @staticmethod
+    def _validate_offset(before: NasStat | None, offset: int) -> None:
+        if (before and before.is_dir) or (before.size if before else 0) != offset:
+            raise NasOffsetMismatch("NAS 文件偏移已变化，请重新核对上传进度")
+
+    def _open_for_append(self, path: str, offset: int) -> tuple[NasStat | None, BinaryIO]:
+        before = self.stat_optional(path)
+        self._validate_offset(before, offset)
+        return before, self.open_write(path, append=True)
+
+    def _written_stat(self, stream: BinaryIO) -> NasStat | None:
+        """从当前写句柄获取版本。无法核对时不复用增量指纹。"""
+        return None
+
+    def append_chunk(self, path: str, offset: int, data: bytes | bytearray, *,
+                     restore_parent: Callable[[], bool] | None = None) -> tuple[NasStat | None, NasStat]:
+        """单次追加。文件句柄限于当前分片，发生异常不自动重放写请求。"""
+        try:
+            before, target = self._open_for_append(path, offset)
+        except NasNotFound:
+            if offset != 0 or restore_parent is None or not restore_parent():
+                raise
+            before, target = self._open_for_append(path, offset)
+        with target:
+            # 再核对一次打开文件时的实际尾部，防止检查后文件被截断或替换。
+            if target.tell() != offset:
+                raise NasOffsetMismatch("打开文件时 NAS 偏移已变化")
+            if data and target.write(data) != len(data):
+                raise NasUnavailable("NAS 分片写入不完整，请按偏移重试")
+            written = None
+            if data and isinstance(target, NasStream):
+                target.flush()
+                written = self._run(lambda: self._written_stat(target.stream))
+        # 关闭句柄后重新校验完整路径，确认实际落盘长度和版本。
+        after = self.stat(path)
+        if after.is_dir or after.size != offset + len(data):
+            raise NasUnavailable("追加后 NAS 文件长度异常，请重新核对上传进度")
+        if before and before.version and after.version and before.version[:2] != after.version[:2]:
+            raise NasUnavailable("追加期间 NAS 文件已被替换")
+        # 不能把关闭后路径指向的新文件版本与本次写入的摘要绑定。
+        if not written or not written.version or written.version != after.version or written.size != after.size:
+            after = replace(after, version=None)
+        return before, after
 
     def _open(self, path: str, mode: str, offset: int = 0) -> BinaryIO:
         def action() -> BinaryIO:

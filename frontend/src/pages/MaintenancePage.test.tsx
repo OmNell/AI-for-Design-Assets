@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ArchiveRepairsPage, MaintenancePage } from './MaintenancePage'
 import { FeatureAvailability } from '../components/FeatureVisibility'
+import type { SystemParameters, UploadResources } from '../api/maintenance'
 
 const response = (value: unknown) => new Response(JSON.stringify(value))
 let container: HTMLDivElement
@@ -48,6 +49,175 @@ function mount(path: string, repairs = false, paused?: Record<string, string>) {
 function button(text: string) {
   return [...document.querySelectorAll('button')].find(node => node.textContent === text)
 }
+
+const settingsPath = '/admin/maintenance?tab=settings'
+const parameters: SystemParameters = {
+  session_hours: 12, chunk_mb: 8, parallel_files: 3, overdue_days: 5, cooling_days: 30,
+  inspection_time: '02:00', backup_time: '03:00', timezone: 'Asia/Shanghai',
+  upload_policy: { mode: 'custom', limit_mib: 0, adaptive: false, recover: 45, busy: 70, high: 85, critical: 95 },
+}
+const resources: UploadResources = {
+  scope: 'container', cpu: 91.2, memory: 58.3, process_cpu: 108, process_rss: 1024 ** 3,
+  mode: 'balanced', limit_mib: 12.5, adaptive: true, level: 2, bytes_per_second: 2.5 * 2 ** 20,
+  received: 2 ** 20, total_bytes: 2 ** 21, files: 8, completed: 4, parallel: 1, chunk_bytes: 16 * 2 ** 20,
+  task: '上传', waiting_uploads: 2, waiting_jobs: 3, running: ['thumb', 'field_index'],
+}
+
+function uploadField(label: string) {
+  return [...container.querySelectorAll('fieldset label')].find(node => node.textContent?.startsWith(label))!
+    .querySelector('input')!
+}
+
+function editUploadField(label: string, value: number) {
+  const input = uploadField(label)
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, String(value))
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+}
+
+it('旧服务未返回资源策略时，仍可编辑并保存原有参数，且不请求负载接口', async () => {
+  const legacy = { ...parameters }
+  delete legacy.upload_policy
+  const writes: SystemParameters[] = []
+  const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+    if (url !== '/api/settings/system') return new Response(null, { status: 404 })
+    if (init.method === 'PUT') writes.push(JSON.parse(String(init.body)))
+    return response(writes[0] ?? legacy)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  mount(settingsPath, false, {})
+  await until(() => !!button('保存系统参数'))
+  expect(container.textContent).toContain('登录会话小时数')
+  expect(container.textContent).not.toContain('资源模式')
+  editUploadField('分片大小', 16)
+  editUploadField('上传并行', 2)
+  act(() => button('保存系统参数')!.click())
+  await until(() => container.textContent!.includes('已保存'))
+  expect(writes).toEqual([{ ...legacy, chunk_mb: 16, parallel_files: 2 }])
+  expect(fetcher.mock.calls.map(([url]) => url)).not.toContain('/api/admin/upload-resources')
+})
+
+it('预设同步分片、并行与限速，自定义参数随系统设置一起保存，等待响应时避免重复提交', async () => {
+  const writes: SystemParameters[] = []
+  let finish!: () => void
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url === '/api/admin/upload-resources') return response(resources)
+    if (url === '/api/settings/system' && init.method === 'PUT') {
+      const body = JSON.parse(String(init.body))
+      writes.push(body)
+      await new Promise<void>(resolve => { finish = resolve })
+      return response(body)
+    }
+    return response(parameters)
+  }))
+  mount(settingsPath, false, {})
+  await until(() => !!button('保存系统参数'))
+  const mode = container.querySelector('fieldset select') as HTMLSelectElement
+  const values = () => [mode.value, ...['分片大小', '上传并行', '总限速'].map(label => uploadField(label).valueAsNumber)]
+  expect(values()).toEqual(['custom', 8, 3, 0])
+  for (const [key, parallel, limit] of [['eco', 1, 10], ['balanced', 2, 0], ['performance', 3, 0]] as const) {
+    act(() => { mode.value = key; mode.dispatchEvent(new Event('change', { bubbles: true })) })
+    expect(values()).toEqual([key, 16, parallel, limit])
+  }
+  editUploadField('分片大小', 32)
+  editUploadField('上传并行', 4)
+  editUploadField('总限速', 20)
+  expect(values()).toEqual(['custom', 32, 4, 20])
+  act(() => uploadField('根据 CPU').click())
+  editUploadField('高负载', 80)
+  act(() => button('保存系统参数')!.click())
+  await until(() => mode.matches(':disabled') && writes.length === 1)
+  act(() => mode.form!.requestSubmit())
+  finish()
+  await until(() => container.textContent!.includes('已保存'))
+  expect(writes).toEqual([{ ...parameters, chunk_mb: 32, parallel_files: 4,
+    upload_policy: { ...parameters.upload_policy, adaptive: true, limit_mib: 20, high: 80 } }])
+  expect(cache.getQueryData(['maintenance', 'system'])).toEqual(writes[0])
+  editUploadField('总限速', 50)
+  expect(container.textContent).not.toContain('已保存')
+})
+
+it('拦截无效 CPU 阈值，关闭自适应后不提交隐藏的无效值，监控失败仍可保存', async () => {
+  const writes: SystemParameters[] = []
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+    if (url === '/api/admin/upload-resources') return new Response(null, { status: 503 })
+    if (init.method === 'PUT') writes.push(JSON.parse(String(init.body)))
+    return response(parameters)
+  }))
+  mount(settingsPath, false, {})
+  await until(() => container.textContent!.includes('资源监控暂不可用'))
+  act(() => uploadField('根据 CPU').click())
+  editUploadField('恢复', 70)
+  expect(button('保存系统参数')!.disabled).toBe(true)
+  expect(container.textContent).toContain('依次递增')
+  editUploadField('恢复', 40)
+  expect(button('保存系统参数')!.disabled).toBe(false)
+  editUploadField('保护', 101)
+  expect(button('保存系统参数')!.disabled).toBe(true)
+  act(() => uploadField('根据 CPU').click())
+  expect(container.textContent).not.toContain('保护阈值')
+  act(() => button('保存系统参数')!.click())
+  await until(() => container.textContent!.includes('已保存'))
+  expect(writes).toEqual([parameters])
+})
+
+it('停用系统参数编辑仍能查看负载与项目进度，直接提交表单也不发起写请求', async () => {
+  const fetch = vi.fn(async (url: string, _init: RequestInit) => response(url === '/api/settings/system' ? parameters : resources))
+  vi.stubGlobal('fetch', fetch)
+  mount(settingsPath, false, { 'ops.system_settings_edit': 'ops.system_settings_edit' })
+  await until(() => !!container.querySelector('progress'))
+  const section = container.querySelector('[aria-label="服务器资源"]')!
+  for (const text of ['容器 CPU', '91.2%', '108.0%', '1.0 GB', '2.50 MiB/s', '12.5 MiB/s', '高负载', '已完成 4 / 8',
+    '最多并发 1', '批次缩略图、独立字段向量', '等待上传 2 个，后台排队 3 个', '无法显示 Windows 宿主机负载']) {
+    expect(section.textContent).toContain(text)
+  }
+  expect(section.querySelector('progress')!.position).toBe(0.5)
+  expect(button('保存系统参数')).toBeUndefined()
+  expect(container.querySelectorAll('form input:enabled, form select:enabled')).toHaveLength(0)
+  await act(async () => { uploadField('总限速').form!.requestSubmit() })
+  expect(fetch.mock.calls.some(([, init]) => init.method === 'PUT')).toBe(false)
+})
+
+it('每三秒独立刷新监控，采样失效时显示固定配置，不覆盖编辑内容，离开后停止轮询', async () => {
+  vi.useFakeTimers()
+  let sampled = 0
+  try {
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      if (url === '/api/settings/system') return response(parameters)
+      return response(++sampled === 1 ? resources : { ...resources, scope: 'system', cpu: null,
+        process_rss: null, files: 0, limit_mib: 0, running: [], task: null })
+    }))
+    cache.setQueryData(['maintenance', 'system'], parameters)
+    mount(settingsPath, false, {})
+    editUploadField('总限速', 30)
+    const advance = async (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+    await advance(2999)
+    expect(sampled).toBe(1)
+    await advance(10)
+    expect(sampled).toBe(2)
+    const section = container.querySelector('[aria-label="服务器资源"]')!
+    expect(section.textContent).toContain('CPU 数据不可用，按固定配置运行')
+    expect(section.textContent).toContain('当前没有项目在上传')
+    expect(section.textContent).toContain('不限速')
+    expect(section.querySelector('progress')).toBeNull()
+    expect(uploadField('总限速').valueAsNumber).toBe(30)
+    act(() => root.render(null))
+    await advance(6000)
+    expect(sampled).toBe(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('系统参数访问被拒绝时不发起资源监控请求', async () => {
+  const fetch = vi.fn(async () => new Response(JSON.stringify({ message: '仅限管理员' }), { status: 403 }))
+  vi.stubGlobal('fetch', fetch)
+  mount(settingsPath, false, {})
+  await until(() => container.textContent!.includes('仅限管理员'))
+  expect(fetch).toHaveBeenCalledTimes(1)
+  expect(container.querySelector('form')).toBeNull()
+})
 
 it('暂停二创后保留异常记录，隐藏进入二创重试的指引', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => response({ total: 1, items: [

@@ -1,18 +1,20 @@
-设计资产工作台 · Windows Docker 离线升级 v1.1.31
+设计资产工作台 · Windows Docker 离线升级 v1.1.32
 
-本次升级将工作台更新至 v1.1.31。同版本覆盖会被阻止。升级前请备份并保留原安装目录。
+本次升级将工作台更新至 v1.1.32。同版本覆盖会被阻止。升级前请备份并保留原安装目录。
 发布提交 {{REVISION}}
+
+升级前暂停新上传，等待写入完成。升级后请刷新浏览器，核对上传、续传和主图预览。在「管理 → 运营管理 → 系统参数 → 上传资源控制」查看队列和资源使用情况。新装默认每片 16 MiB、并行 2 个文件，默认不限速，自动调节默认关闭。升级保留已保存的参数，旧批次沿用创建时的分片大小和并行上限。
 
 首次部署请阅读同一目录中的 INSTALL.md，使用 Install.ps1。以下步骤适用于已有实例升级。
 
 适用部署
-适用于通过工作台 Windows Docker 安装包部署的 v1.1.17 至 v1.1.30，包含 v1.1.17 送审热修版。v1.1.22 至 v1.1.30 均支持从首次安装或升级安装的实例更新。运行环境为 Docker Desktop 的 Linux 容器（linux/amd64）。升级程序沿用当前工作台的端口、访问控制、公司配置、账号、角色、加密密钥和百炼设置。不会读取安装目录中用于首次初始化的 config.yaml。
+适用于通过工作台 Windows Docker 安装包部署的 v1.1.17 至 v1.1.31，包含 v1.1.17 送审热修版。v1.1.22 至 v1.1.31 均支持从首次安装或升级安装的实例更新。运行环境为 Docker Desktop 的 Linux 容器（linux/amd64）。升级程序沿用当前工作台的端口、访问控制、公司配置、账号、角色、加密密钥和百炼设置。不会读取安装目录中用于首次初始化的 config.yaml。
 
 升级前检查
 • 在本机 Windows PowerShell 5.1 或更高版本运行。使用 Docker Desktop 本机 Linux 引擎和本机命名管道，确认 docker compose version 可用。
 • 脚本要求有且仅有一个由安装包管理的 nas-design-workbench 项目 web 容器，/state 对应原安装程序管理的命名卷，镜像、卷名、分发标签和数据库版本须一致。
 • 在原路径保留安装目录、每一次生效的升级目录及 compose-*.yml 覆盖文件。不要在升级包目录直接运行 docker compose up。脚本从活动实例读取实际使用的 Compose 文件链。
-• v1.1.17 原版使用 0027_company_map_retirement，送审热修版和 v1.1.18 使用 0028_action_receipts，v1.1.19 使用 0029_product_remix，v1.1.20 至 v1.1.23 使用 0030_usage_dashboard，v1.1.24 至 v1.1.26 使用 0031_usage_upload_details，v1.1.27 和 v1.1.28 使用 0032_search_fields，v1.1.29 使用 0033_project_categories，v1.1.30 使用 0034_briefings。自建卷或手工迁移的实例需先核对恢复方案。
+• v1.1.17 原版使用 0027_company_map_retirement，送审热修版和 v1.1.18 使用 0028_action_receipts，v1.1.19 使用 0029_product_remix，v1.1.20 至 v1.1.23 使用 0030_usage_dashboard，v1.1.24 至 v1.1.26 使用 0031_usage_upload_details，v1.1.27 和 v1.1.28 使用 0032_search_fields，v1.1.29 使用 0033_project_categories，v1.1.30 和 v1.1.31 使用 0034_briefings。自建卷或手工迁移的实例需先核对恢复方案。
 • 应用升级保留独立帮助卷 nas-design-workbench-help，只读挂载至 /workbench-help。首次升级至支持帮助的版本会自动创建空卷。若已存在同名卷且来源不符，升级会停止。NAS 上的正式文件、临时文件及备份有自己的版本和时点，请一并核对。
 
 升级步骤
@@ -21,8 +23,8 @@
 3. 在新解压目录打开 PowerShell。先检查原镜像、运行状态和卷名，记录后再明确执行 Apply。直接运行脚本不传参数也会执行 Apply。
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Status
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Apply
-4. 脚本校验镜像和迁移程序，停止原容器并确认没有其他运行容器占用原卷，以只读方式复制原卷到 nas-design-workbench-state-v131- 加随机编号的新卷。复制后核验文件摘要、SQLite 完整性、外键及源版本。新容器启动后，脚本检查服务健康状态并确认数据库版本为 0034_briefings，检查简报表、投递回执表、字段索引表、搜索修订号及外键。v1.1.30 首次安装卷 nas-design-workbench-state-v130-clean 和升级卷 nas-design-workbench-state-v130- 加随机编号均沿用现有表结构，保留简报历史和回执。更早版本会自动完成所需迁移。旧卷和镜像均保留。
-5. 看到 Updated 与新卷名后，在浏览器访问原工作台地址下的 /api/health，确认 version 为 1.1.31，mode 为 prod，database_available 为 true。打开登录页「帮助」，用原账号登录后也应能在顶栏找到「帮助」。
+4. 脚本校验镜像和迁移程序，停止原容器并确认没有其他运行容器占用原卷，以只读方式复制原卷到 nas-design-workbench-state-v132- 加随机编号的新卷。复制后核验文件摘要、SQLite 完整性、外键及源版本。新容器启动后，脚本检查服务健康状态并确认数据库版本为 0034_briefings，检查简报表、投递回执表、字段索引表、搜索修订号及外键。v1.1.30 和 v1.1.31 的首次安装卷和升级卷（分别以 nas-design-workbench-state-v130- 和 nas-design-workbench-state-v131- 开头）均沿用现有表结构，保留简报历史和回执。更早版本会自动完成所需迁移。旧卷和镜像均保留。
+5. 看到 Updated 与新卷名后，在浏览器访问原工作台地址下的 /api/health，确认 version 为 1.1.32，mode 为 prod，database_available 为 true。打开登录页「帮助」，用原账号登录后也应能在顶栏找到「帮助」。
 6. 仅在首次提供培训资料时，核验并完整解压独立基础帮助包 nas-workbench-help-v1.1.27.zip，在帮助包目录运行以下命令。
    powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Install-Help.ps1 -Target Docker
    验证可查阅手册、播放视频、切换课程和拖动进度。登录前也能访问，请只使用适合内网全员阅读的资料。帮助卷单独保留，业务库备份不包含培训资料。后续应用升级沿用该卷，不需要重复安装。若暂不提供培训资料，不影响登录和业务功能。
@@ -33,7 +35,7 @@
 8. 在允许写入的环境中，以管理员进入「使用看板 → AI 运营简报」。任选已有统计数据的日期，生成日报并对照原看板，查看「钉钉预览」。简报、投递回执与密钥设置保存在应用数据卷。升级保留历史资产与向量，无需为简报重建索引。
 
 简报与钉钉（可选）
-• v1.1.30 原有计划和推送开关继续生效。首次开通简报时，AI 总结、日周月计划、规则告警和钉钉推送均默认关闭。定时任务按北京时间执行。AI 总结沿用已有百炼文本模型，模型不可用时保留本地统计。
+• v1.1.30 和 v1.1.31 原有计划和推送开关继续生效。首次开通简报时，AI 总结、日周月计划、规则告警和钉钉推送均默认关闭。定时任务按北京时间执行。AI 总结沿用已有百炼文本模型，模型不可用时保留本地统计。
 • 新增「钉钉简报附带成员操作」默认关闭。先勾选「人员活跃」「检索」「上传与文件」，在站内核对登录时间、检索词、项目及文件名示例。需要推送成员信息时，先确认所有简报接收群和成员范围，再勾选该项，保存后重新生成报告并检查「钉钉预览」。旧简报快照保持原样。
 • 没有机器人也可在站内查阅。申请钉钉企业内部应用机器人后，确认容器能通过 HTTPS 访问 api.dingtalk.com。在可信内网通过 HTTPS 管理入口打开「简报设置」，填写 Client ID、Client Secret、Robot Code 和接收群聊 openConversationId 或成员 userId。保存后可验证应用凭据。确认「发送测试」会向授权目标真实发送消息。
 • 启用钉钉推送后，手动报告需单独确认发送。自动推送定时简报和规则告警互相独立。开启「自动记录告警」且接收人勾选「告警」时会自动发送告警。首次启用前核实接收范围。恢复只读环境暂停生成与投递。
@@ -44,7 +46,7 @@
 • 如需 Office 预览，在新升级包解压目录按 INSTALL.md 第 7 节单独构建并启动 preview 目录中的服务。首次构建需要联网，目标服务器离线时可在另一台联网机器构建后导入。运行时无需外网。用中文 Word 和多页 PPT 验证。回退至旧版后如需停止转换，在本目录另行执行 docker compose -f .\preview\compose.yaml stop office。
 
 日常管理
-请保留当前更新目录及生成的 compose-*.yml。Status 只显示当前镜像、运行状态和活动卷。Stop 和 Start 要求当前镜像已是 1.1.31。按需选择一条命令，不要顺序执行全部动作。
+请保留当前更新目录及生成的 compose-*.yml。Status 只显示当前镜像、运行状态和活动卷。Stop 和 Start 要求当前镜像已是 1.1.32。按需选择一条命令，不要顺序执行全部动作。
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Status
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Stop
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Upgrade.ps1 -Action Start

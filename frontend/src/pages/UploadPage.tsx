@@ -1,6 +1,7 @@
+import { formatBytes } from '../lib/terms'
 import { categoryLabel, categories, type ProjectCategory } from '../lib/projectCategory'
 import { Badge, Button, Dialog, Icon, Panel } from '../components/ui'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { CompanySelect } from '../components/CompanySelect'
 import { getCatalogTree } from '../api/audit'
@@ -15,12 +16,45 @@ import { useAuthStore } from '../stores/auth'
 import { isIgnored, manifest, preflight, projectFolderPattern, type Issue } from '../lib/preflight'
 import { resumePrefixes, Uploader, waitForTurn } from '../lib/uploader'
 import { UploadQueueStatus } from '../components/UploadQueueStatus'
+import { canPollThumbnails, useBatchThumbnails } from '../lib/useBatchThumbnails'
+import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 
 // 只在当前标签页保留最近一次完整传输的实测速率。
 let lastUploadSpeed = 0
 
-const formatSize = (value: number) => value >= 1024 ** 3 ? `${(value / 1024 ** 3).toFixed(2)} GB` : `${(value / 1024 ** 2).toFixed(2)} MB`
-import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
+const pageSize = 60
+function FilePages({ count, children }: { count: number; children: (start: number, end: number) => ReactNode }) {
+  const [page, setPage] = useState(0)
+  const pages = Math.ceil(count / pageSize)
+  const current = Math.min(page, Math.max(0, pages - 1))
+  return <>
+    {pages > 1 && <div className="flex flex-wrap items-center gap-2 py-2 text-xs text-slate-600">
+      <Button primary={false} disabled={!current} onClick={() => setPage(current - 1)}>上一页</Button>
+      <span>第 {current + 1} / {pages} 页，共 {count} 项</span>
+      <Button primary={false} disabled={current + 1 >= pages} onClick={() => setPage(current + 1)}>下一页</Button>
+    </div>}
+    {children(current * pageSize, (current + 1) * pageSize)}
+  </>
+}
+
+// 同时索引直接问题与后代问题，避免逐文件扫描全部预检结果。
+function issueLevels(issues: Issue[]) {
+  const exact = new Map<string, number>()
+  const nested = new Map<string, number>()
+  const parents = (path: string, visit: (key: string) => void) => {
+    for (let i = path.indexOf('/'); i >= 0; i = path.indexOf('/', i + 1)) visit(path.slice(0, i))
+  }
+  for (const issue of issues) {
+    const level = { block: 3, warn: 2, ignore: 1 }[issue.level]
+    exact.set(issue.path, Math.max(level, exact.get(issue.path) ?? 0))
+    parents(issue.path, parent => nested.set(parent, Math.max(level, nested.get(parent) ?? 0)))
+  }
+  return (path: string, directory: boolean) => {
+    let level = Math.max(exact.get(path) ?? 0, directory ? nested.get(path) ?? 0 : 0)
+    parents(path, parent => { level = Math.max(level, exact.get(parent) ?? 0) })
+    return ['text-slate-600', 'text-slate-400', 'text-amber-700', 'text-red-800'][level]
+  }
+}
 
 async function historicalIntentSlot(userId: number, body: CreateBatchBody) {
   const [{ sha256 }, { bytesToHex }] = await Promise.all([import('@noble/hashes/sha2'), import('@noble/hashes/utils')])
@@ -52,7 +86,7 @@ export function UploadPage() {
   const [checkingDirectory, setCheckingDirectory] = useState(false)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState('')
-  const [speed, setSpeed] = useState(0)
+  const [{ speed, progress }, setTransfer] = useState({ speed: 0, progress: 0 })
   const fileInput = useRef<HTMLInputElement | null>(null)
   const cancelPicker = useCallback(() => {
     setDirectoryStage(null)
@@ -69,7 +103,6 @@ export function UploadPage() {
   const manualStop = useRef(false)
   const liveBatch = useRef<Batch | null>(null)
   const startTime = useRef(0)
-  const initialBytes = useRef(0)
   const projectId = directProject ?? turnedIntoSupplement ?? (batch?.kind === 'supplement' ? batch.project_id : null)
   const newProject = !projectId && !resumeId && !batch
   const showCompany = newProject && checked?.company_id !== undefined && checked.code_status !== 'exists'
@@ -86,8 +119,12 @@ export function UploadPage() {
   const replaceQuery = replaceTarget ? `?replace=${replaceTarget}` : ''
   const apply = (value: Batch) => { liveBatch.current = value; setBatch(value) }
   useEffect(() => {
+    let closed = false
+    liveBatch.current = null
     setSelection(null); setChecked(null); setIssues([]); setAcks([]); setDifferences(null); setBatch(null)
-    if (resumeId) getBatch(resumeId).then(value => { apply(value); setWon(value.won) }).catch((reason: Error) => setError(reason.message))
+    if (resumeId) getBatch(resumeId).then(value => { if (!closed) { apply(value); setWon(value.won) } })
+      .catch((reason: Error) => { if (!closed) setError(reason.message) })
+    return () => { closed = true }
   }, [resumeId])
   useEffect(() => {
     if (!directProject || resumeId) return
@@ -99,6 +136,7 @@ export function UploadPage() {
   useEffect(() => {
     const leaving = () => {
       preparation.current?.abort()
+      if (manualStop.current) return
       const active = uploader.current && !uploader.current.stopped
       const waiting = preparation.current && liveBatch.current?.resume_pending
       if ((active || waiting) && liveBatch.current?.status === '上传中') {
@@ -122,8 +160,13 @@ export function UploadPage() {
       const body = { folder_name: value.folder_name, files }
       const server = supplement ? await checkSupplement(supplement, body) : await checkUpload(body, resumeId ?? batch?.id)
       setChecked(server)
-      const combined = [...local, ...server.issues]
-      setIssues(combined.filter((issue, index) => combined.findIndex(item => item.rule_code === issue.rule_code && item.path === issue.path) === index))
+      const seen = new Set<string>()
+      setIssues([...local, ...server.issues].filter(issue => {
+        const key = JSON.stringify([issue.rule_code, issue.path])
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      }))
     } catch (reason: unknown) { setError(reason instanceof Error ? reason.message : '预检失败') }
     finally { setBusy(false); setCheckingDirectory(false) }
   }
@@ -158,9 +201,8 @@ export function UploadPage() {
   }
   const start = async (value: Batch) => {
     manualStop.current = false
-    apply(value); setSelection(null); setConfirm(false); setError(''); setRunning(true); setSpeed(0)
+    apply(value); setSelection(null); setIssues([]); setChecked(null); setConfirm(false); setError(''); setRunning(true)
     startTime.current = performance.now()
-    initialBytes.current = value.files.reduce((sum, file) => sum + file.bytes_received, 0)
     if (value.status === '已暂存') { setRunning(false); return }
     let waitingForTurn = value.queued
     const job = new Uploader(value, selection!.entries, update => {
@@ -170,26 +212,37 @@ export function UploadPage() {
         waitingForTurn = false
         startTime.current = performance.now()
       }
-      const transferred = update.files.reduce((sum, file) => sum + file.bytes_received, 0) - initialBytes.current
-      setSpeed(transferred / Math.max((performance.now() - startTime.current) / 1000, 0.1))
+    }, received => {
+      if (manualStop.current || uploader.current !== job) return
+      const transferred = Math.max(0, received - initialBytes)
+      setTransfer({ progress: received, speed: transferred / Math.max((performance.now() - startTime.current) / 1000, 0.1) })
     })
+    const initialBytes = job.bytesReceived
+    setTransfer({ speed: 0, progress: initialBytes })
     uploader.current = job
     try {
       const final = await job.run()
       if (!manualStop.current && uploader.current === job) {
         apply(final)
-        const transferred = final.files.reduce((sum, file) => sum + file.bytes_received, 0) - initialBytes.current
+        const transferred = job.bytesReceived - initialBytes
         if (final.status === '已暂存' && transferred > 0) {
           lastUploadSpeed = transferred / Math.max((performance.now() - startTime.current) / 1000, 0.1)
+          setTransfer({ progress: job.bytesReceived, speed: lastUploadSpeed })
         }
       }
     }
     catch (reason: unknown) {
       if (manualStop.current || uploader.current !== job) return
       if (!(reason instanceof DOMException && reason.name === 'AbortError')) setError(reason instanceof Error ? reason.message : '上传中断，请继续上传')
-      try { apply(await pauseBatch(value.id, value.upload_token)) } catch { /* 保留已收到的进度；重新登录后继续。 */ }
+      apply(job.snapshot())
+      setRunning(false)
+      setTransfer({ speed: 0, progress: 0 })
+      try {
+        const paused = await pauseBatch(value.id, value.upload_token)
+        if (!manualStop.current && uploader.current === job) apply(paused)
+      } catch { /* 保留已收到的进度；重新登录后继续。 */ }
     }
-    finally { if (uploader.current === job) setRunning(false) }
+    finally { if (uploader.current === job) { setRunning(false); uploader.current = null } }
   }
   const clearHistoricalIntent = () => {
     const pending = historicalIntent.current
@@ -200,11 +253,12 @@ export function UploadPage() {
     } catch { /* 浏览器存储不可用 */ }
   }
   const createOrResume = async (acceptChanges = false) => {
-    if (!selection || won === null || preparation.current) return
+    if (!selection || won === null || preparation.current || uploader.current) return
     if (!resumeId && !batch && (!available(projectId ? 'postop.supplement' : 'upload.new_project')
       || checked?.code_status === 'need_h_code' && !available('upload.historical_project'))) return
     const attempt = new AbortController()
     preparation.current = attempt
+    manualStop.current = false
     setBusy(true); setError('')
     try {
       const body = { folder_name: selection.folder_name, files: manifest(selection.entries), acks }
@@ -288,30 +342,48 @@ export function UploadPage() {
     manualStop.current = true
     preparation.current?.abort()
     uploader.current?.stop()
-    if (liveBatch.current) {
-      try { apply(await pauseBatch(liveBatch.current.id, liveBatch.current.upload_token)) }
-      catch (reason: unknown) { setError(reason instanceof Error ? reason.message : '暂停失败') }
-    }
+    if (uploader.current) apply(uploader.current.snapshot())
     setRunning(false)
+    setTransfer({ speed: 0, progress: 0 })
+    const current = liveBatch.current
+    if (!current) return
+    try {
+      const paused = await pauseBatch(current.id, current.upload_token)
+      if (liveBatch.current === current) apply(paused)
+    } catch (reason: unknown) {
+      if (liveBatch.current === current) setError(reason instanceof Error ? reason.message : '暂停失败')
+    }
   }
   const onTerminated = (value: Batch) => {
     manualStop.current = true
+    preparation.current?.abort()
     uploader.current?.stop()
     apply(value)
+    setTransfer({ speed: 0, progress: 0 })
     setRunning(false)
   }
-  const total = batch?.files.reduce((sum, file) => sum + file.size, 0) ?? 0
-  const received = batch?.files.reduce((sum, file) => sum + file.bytes_received, 0) ?? 0
-  const warnings = [...new Set(issues.filter(issue => issue.level === 'warn').map(issue => issue.rule_code))]
-  const blocked = issues.some(issue => issue.level === 'block')
+  const { total, confirmed } = useMemo(() => {
+    let total = 0, confirmed = 0
+    for (const file of batch?.files ?? []) { total += file.size; confirmed += file.bytes_received }
+    return { total, confirmed }
+  }, [batch?.files])
+  const received = running ? progress : confirmed
+  const thumbnails = useBatchThumbnails(batch?.id ?? 0, batch?.status, batch?.files)
+  const { warnings, blocked, colorFor } = useMemo(() => ({
+    warnings: [...new Set(issues.filter(issue => issue.level === 'warn').map(issue => issue.rule_code))],
+    blocked: issues.some(issue => issue.level === 'block'),
+    colorFor: issueLevels(issues),
+  }), [issues])
   const validYear = /^[0-9]{1,4}$/.test(year) && Number(year) >= 1
   const needsYear = !projectId && checked?.code_status === 'need_h_code' && !batch
   const supplementPaused = !available('postop.supplement')
   const historicalPaused = !resumeId && needsYear && !available('upload.historical_project')
   const ready = !historicalPaused && !busy && checked && !(checked.code_status === 'exists' && !projectId && !resumeId) && !blocked && (!needsYear || validYear) && warnings.every(code => acks.includes(code))
   const choose = !batch || !!selection || batch.status === '上传中断' || batch.status === '上传中' && !running
-  const selectionFiles = selection?.entries.filter(e => !e.is_dir && !isIgnored(e)) ?? []
-  const selectionBytes = selectionFiles.reduce((sum, file) => sum + (file.file?.size ?? 0), 0)
+  const { selectionFiles, selectionBytes } = useMemo(() => {
+    const selectionFiles = selection?.entries.filter(e => !e.is_dir && !isIgnored(e)) ?? []
+    return { selectionFiles, selectionBytes: selectionFiles.reduce((sum, file) => sum + (file.file?.size ?? 0), 0) }
+  }, [selection])
   const estimatedSeconds = !resumeId && !batch && lastUploadSpeed > 0 ? Math.ceil(selectionBytes / lastUploadSpeed) : 0
   const step = batch ? batch.status === '已暂存' ? 3 : 2 : selection ? 1 : 0
   if (!resumeId && !batch && !available(projectId ? 'postop.supplement' : 'upload.new_project')) {
@@ -384,12 +456,17 @@ export function UploadPage() {
       <p className="mt-2 text-xs text-blue-800">新项目入库时会将两处下划线改为短横线（-），本地文件夹名称不变。</p>}
   </div>}
   <div className="mt-4 grid grid-cols-1 gap-4 2xl:grid-cols-2">
-    <div className="max-h-96 overflow-auto rounded-xl bg-slate-50 p-4 font-mono text-xs"><p className={`mb-3 font-semibold ${blocked ? 'text-red-800' : warnings.length ? 'text-amber-700' : 'text-slate-600'}`}>{selection.folder_name}</p>{selection.entries.map(entry => {
-      const matching = issues.filter(issue => issue.path === entry.rel_path || entry.rel_path.startsWith(issue.path + '/') || entry.is_dir && issue.path.startsWith(entry.rel_path + '/'))
-      const color = matching.some(i => i.level === 'block') ? 'text-red-800' : matching.some(i => i.level === 'warn') ? 'text-amber-700' : matching.some(i => i.level === 'ignore') ? 'text-slate-400' : 'text-slate-600'
-      return <p key={entry.rel_path} className={`break-all py-1 ${color}`} style={{ paddingLeft: (entry.rel_path.split('/').length - 1) * 12 }}>{entry.is_dir ? '▸ ' : '· '}{entry.rel_path}</p>
-    })}</div>
-    <div className="max-h-96 overflow-auto space-y-3">{issues.length ? issues.map((issue, index) => <p key={index} className={`text-sm ${issue.level === 'block' ? 'text-red-800' : issue.level === 'warn' ? 'text-amber-800' : 'text-slate-400'}`}>{issue.level === 'block' ? '拦截' : issue.level === 'warn' ? '提醒' : '忽略'} · {issue.message}<span className="mt-1 block text-xs">{issue.path}</span></p>) : checked && <p className="text-emerald-800">预检通过</p>}</div>
+    <div className="min-w-0 rounded-xl bg-slate-50 p-4 font-mono text-xs">
+      <p className={`mb-3 font-semibold ${blocked ? 'text-red-800' : warnings.length ? 'text-amber-700' : 'text-slate-600'}`}>{selection.folder_name}</p>
+      <FilePages key={selection.folder_name} count={selection.entries.length}>{(start, end) =>
+        <div key={start} className="max-h-96 overflow-auto">{selection.entries.slice(start, end).map(entry =>
+          <p key={entry.rel_path} className={`break-all py-1 ${colorFor(entry.rel_path, entry.is_dir)}`} style={{ paddingLeft: (entry.rel_path.split('/').length - 1) * 12 }}>{entry.is_dir ? '▸ ' : '· '}{entry.rel_path}</p>)}</div>}
+      </FilePages>
+    </div>
+    <div className="min-w-0">{issues.length ? <FilePages key={selection.folder_name} count={issues.length}>{(start, end) =>
+      <div key={start} className="max-h-96 overflow-auto space-y-3">{issues.slice(start, end).map((issue, index) =>
+        <p key={index} className={`text-sm ${issue.level === 'block' ? 'text-red-800' : issue.level === 'warn' ? 'text-amber-800' : 'text-slate-400'}`}>{issue.level === 'block' ? '拦截' : issue.level === 'warn' ? '提醒' : '忽略'} · {issue.message}<span className="mt-1 block text-xs">{issue.path}</span></p>)}</div>}
+    </FilePages> : checked && <p className="text-emerald-800">预检通过</p>}</div>
   </div>
   {showCompany && <section className="mt-5 space-y-3 rounded-xl border border-slate-200 p-4">
     <h3 className="font-semibold">项目归属</h3>
@@ -422,10 +499,15 @@ export function UploadPage() {
         <p className="mt-3 text-slate-500">选择项目文件夹后显示文件和进度。</p>}
     </Panel>}
     {batch && !selection && <Panel className="!p-4"><h2 className="font-semibold">上传进度</h2><progress className="mt-6 h-3 w-full accent-blue-600" max={Math.max(total, 1)} value={total ? received : batch.status === '已暂存' ? 1 : 0} />
-    <p className="mt-3 text-sm text-slate-600">{formatSize(received)} / {formatSize(total)}{!batch.queued && <> · {formatSize(speed)}/秒 · 预计剩余 {speed > 0 ? Math.ceil((total - received) / speed) + ' 秒' : '—'}</>}</p>
-    <div className="my-6 max-h-96 overflow-auto text-sm">{batch.files.map(file => <div key={file.id} className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-400/10 py-3"><div className="flex min-w-0 items-center gap-4">
-      {!['已撤回', '已终止'].includes(batch.status) && file.upload_status === 'done' && /^(套装|单品)\/[^/]+\.(jpe?g|png)$/i.test(file.rel_path) && <ThumbnailPreview key={`${batch.id}:${file.id}:${file.fingerprint}`} batchId={batch.id} file={file} />}
-      <span className="break-all">{file.rel_path}</span></div><span className="shrink-0 text-slate-500">{file.upload_status === 'done' ? '已完成' : file.upload_status === 'partial' ? '上传中' : '等待'} · {formatSize(file.bytes_received)} / {formatSize(file.size)}</span></div>)}</div>
+    <p className="mt-3 text-sm text-slate-600">{formatBytes(received)} / {formatBytes(total)}{!batch.queued && <> · {formatBytes(Math.round(speed))}/秒 · 预计剩余 {speed > 0 ? Math.ceil((total - received) / speed) + ' 秒' : '—'}</>}</p>
+    <FilePages key={batch.id} count={batch.files.length}>{(start, end) => {
+      const rows = running && uploader.current ? uploader.current.page(start, end) : batch.files.slice(start, end)
+      const partialLabel = batch.status === '上传中断' ? '已中断' : '上传中'
+      return <div key={start} className="my-6 max-h-96 overflow-auto text-sm">{rows.map(file => <div key={file.id} className="flex flex-wrap items-center justify-between gap-1 border-b border-slate-400/10 py-3"><div className="flex min-w-0 items-center gap-4">
+        {!['已撤回', '已终止'].includes(batch.status) && file.upload_status === 'done' && file.conflict !== 'duplicate' && /^(套装|单品)\/[^/]+\.(jpe?g|png)$/i.test(file.rel_path)
+          && <ThumbnailPreview batchId={batch.id} file={{ ...file, ...thumbnails.get(file.id) }} retry={canPollThumbnails(batch.status)} />}
+        <span className="break-all">{file.rel_path}</span></div><span className="shrink-0 text-slate-500">{file.upload_status === 'done' ? '已完成' : file.upload_status === 'partial' ? partialLabel : '等待'} · {formatBytes(file.bytes_received)} / {formatBytes(file.size)}</span></div>)}</div>
+    }}</FilePages>
     <div className="flex flex-wrap gap-2">{running && !batch.queued && <Button onClick={() => void pause()}>暂停</Button>}
       {batch.status === '上传中断' && <Button onClick={() => { setBatch(null); navigate(`/upload?resume=${batch.id}${replaceTarget ? `&replace=${replaceTarget}` : ''}`) }}>重新拖入继续</Button>}
       {batch.status === '已暂存' && (projectId ? <Link to={`/batches/${batch.id}/operation${replaceQuery}`} className="ui-button ui-primary">核对补充文件</Link> : <Link to={'/batches/' + batch.id + '/pre-descriptions'} className="ui-button ui-primary">填写主图预描述</Link>)}
@@ -444,7 +526,7 @@ export function UploadPage() {
       {showCompany && <p>归属企业：{company?.name ?? (companyId ? placement?.split('/').at(-1) || '已匹配' : '待终审核定')}</p>}
       <p>项目：{checked?.project_name}</p>
       <p className="break-all">{categoryLabel(won)} · {placement || '位置待定'}</p>
-      <p>{selectionFiles.length} 个文件 · {formatSize(selectionBytes)}</p>
+      <p>{selectionFiles.length} 个文件 · {formatBytes(selectionBytes)}</p>
       <p>{estimatedSeconds > 0
         ? `按上次传输速度预计约 ${estimatedSeconds} 秒`
         : '开始传输后将按实际速度估算剩余时间。'}</p>

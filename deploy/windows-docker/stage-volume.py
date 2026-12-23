@@ -16,7 +16,7 @@ SCHEMAS = {
     "0031_usage_upload_details",
     "0032_search_fields",  # v1.1.27 与 v1.1.28 使用相同的表结构。
     "0033_project_categories",  # v1.1.29
-    "0034_briefings",  # v1.1.30 到 v1.1.31 沿用原有数据库结构，仍须核验后复制。
+    "0034_briefings",  # v1.1.30 到 v1.1.32 沿用原有数据库结构，仍须核验后复制。
 }
 
 

@@ -104,6 +104,68 @@ beforeEach(() => {
 })
 afterEach(() => { act(() => root.unmount()); query.clear(); host.remove(); vi.unstubAllGlobals(); useAuthStore.getState().clear() })
 
+it.each(['待核对', '已驳回'])('%s时核对页共用一组进度查询，生成超过 32 秒后列表和大图仍自动出现', async status => {
+  const items = [1, 2].map(id => product(id, '追加主图' + id, 'item', { thumb_status: 'pending' }))
+  const state = review(items, { can_submit: false }, { status })
+  let ready = false
+  let polls = 0
+  const images: string[] = []
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:image'; static revokeObjectURL = vi.fn() })
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/submission')) return response(null)
+    if (url.endsWith('/thumbnail-status')) {
+      polls++
+      return response({ files: items.map(item => ({ id: item.batch_file_id, thumb_status: ready ? 'done' : 'running' })) })
+    }
+    if (url.includes('/thumbs/')) { images.push(url); return new Response('image') }
+    return response(state)
+  }))
+  vi.useFakeTimers()
+  try {
+    mount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(35_000) })
+    expect(polls).toBe(4)
+    expect(images).toHaveLength(0)
+    ready = true
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_000) })
+    expect(host.querySelectorAll('img[alt$="缩略图"]')).toHaveLength(2)
+    expect(host.querySelector('img[alt="追加主图1 大图"]')).not.toBeNull()
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(images).toHaveLength(3)
+    expect(polls).toBe(5)
+  } finally { vi.useRealTimers() }
+})
+
+it('核对页缩略图查询连续失败后可手动恢复，无需刷新核对内容', async () => {
+  const item = product(1, '主图', 'item', { thumb_status: 'pending' })
+  const state = review([item])
+  let polls = 0
+  let loads = 0
+  vi.stubGlobal('URL', class extends URL { static createObjectURL = () => 'blob:image'; static revokeObjectURL = vi.fn() })
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url.endsWith('/submission')) return response(null)
+    if (url.endsWith('/thumbnail-status')) {
+      if (++polls <= 3) throw new Error('断网')
+      return response({ files: [{ id: item.batch_file_id, thumb_status: 'done' }] })
+    }
+    if (url.includes('/thumbs/')) return new Response('image')
+    if (url.endsWith('/products')) loads++
+    return response(state)
+  }))
+  vi.useFakeTimers()
+  try {
+    mount()
+    await act(async () => { await vi.advanceTimersByTimeAsync(100) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000) })
+    expect(polls).toBe(3)
+    act(() => button('重新加载预览').click())
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(host.querySelector('img[alt="主图 大图"]')).not.toBeNull()
+    expect(loads).toBe(1)
+  } finally { vi.useRealTimers() }
+})
+
 it.each(['待核对', '已驳回'])('替换暂停后可在%s页面改为另存并提交', async status => {
   const state = review([], {}, { kind: 'supplement', status })
   const operation: OperationData = {

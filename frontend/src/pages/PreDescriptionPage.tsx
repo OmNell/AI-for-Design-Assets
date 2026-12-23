@@ -8,6 +8,7 @@ import { ApiError } from '../api/client'
 import { retryProductAi } from '../api/review'
 import { ImageViewer } from '../components/review/ImageViewer'
 import { Thumb } from '../components/review/Thumb'
+import { useBatchThumbnails } from '../lib/useBatchThumbnails'
 import { Badge, Button, Dialog, Panel, Textarea } from '../components/ui'
 
 const labels: Record<DescriptionState, string> = { missing: '待描述', ready: '已填写', reconfirm: '待重新确认' }
@@ -44,11 +45,17 @@ function PreDescriptionWorkspace({ id }: { id: number }) {
   const valid = Number.isInteger(id) && id > 0
   const query = useQuery({ queryKey: key, queryFn: () => getPreDescriptions(id), enabled: valid, retry: false,
     refetchInterval: result => result.state.data?.products.some(product => product.ai_in_progress) ? 1000 : false })
+  const thumbnails = useBatchThumbnails(id, query.data?.status, query.data?.products)
   if (!valid) return <Panel><p role="alert">批次编号不正确</p></Panel>
   if (query.isPending) return <Panel><p role="status">正在读取主图…</p></Panel>
   if (query.isError) return <Panel><p role="alert">{query.error.message}</p></Panel>
 
   const { products, status, editable, folder_name: folder, kind } = query.data
+  const previewMessage = (product: PreDescriptionProduct) => {
+    const thumb = thumbnails.get(product.batch_file_id) ?? product
+    if (thumb.thumb_status === 'done') return null
+    return thumb.thumb_status === 'failed' ? thumb.thumb_error || '缩略图生成失败' : '缩略图等待生成'
+  }
   const staged = status === '已暂存'
   const failed = status === 'AI 处理失败'
   const canEdit = editable && available('ai.pre_description')
@@ -141,7 +148,8 @@ function PreDescriptionWorkspace({ id }: { id: number }) {
             <ul className="space-y-1">{group.map(product => <li key={product.id}><button type="button"
               className={'flex w-full items-center gap-2 rounded-lg px-1 py-2 text-left ' + (selected.id === product.id ? 'bg-blue-50 text-blue-800' : 'hover:bg-slate-50')}
               aria-pressed={selected.id === product.id} disabled={busy} onClick={() => select(product)}>
-              <Thumb batchId={id} fileId={product.batch_file_id} version={product.fingerprint ?? ''} alt="" />
+              {previewMessage(product) ? <span className="w-12 shrink-0 text-xs text-slate-500">{previewMessage(product)}</span>
+                : <Thumb batchId={id} fileId={product.batch_file_id} version={product.fingerprint ?? ''} alt="" />}
               <span className="min-w-0"><span className="block truncate text-sm" title={product.display_name}>{product.display_name}</span>
                 <span className="text-xs text-slate-600">{drafts[product.id] ? '未保存' : labels[product.state]}</span></span></button></li>)}</ul></section>
         })}
@@ -152,8 +160,10 @@ function PreDescriptionWorkspace({ id }: { id: number }) {
           <Button primary={false} disabled={busy || index <= 0} onClick={() => select(products[index - 1])}>上一张</Button>
           <Button primary={false} disabled={busy || index >= products.length - 1} onClick={() => select(products[index + 1])}>下一张</Button>
         </div>
-      </div><div className="h-[clamp(17rem,55dvh,38rem)]"><ImageViewer batchId={id} fileId={selected.batch_file_id}
-        version={selected.fingerprint ?? ''} name={selected.display_name} /></div></Panel>
+      </div><div className="h-[clamp(17rem,55dvh,38rem)]">
+        {previewMessage(selected) ? <p role="status" className="grid h-full place-items-center text-slate-500">{previewMessage(selected)}</p>
+          : <ImageViewer batchId={id} fileId={selected.batch_file_id} version={selected.fingerprint ?? ''} name={selected.display_name} />}
+      </div></Panel>
       <Panel><div className="space-y-3">
         <Badge tone={selected.state === 'ready' ? 'success' : 'warning'}>{labels[selected.state]}</Badge>
         <label htmlFor="product-description" className="block text-lg font-semibold">这张图是什么产品？</label>

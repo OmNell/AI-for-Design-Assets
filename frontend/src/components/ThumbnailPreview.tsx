@@ -1,46 +1,26 @@
-import { useEffect, useState } from 'react'
-import { getThumbnail } from '../api/thumbnails'
+import { useState } from 'react'
 import type { UploadFile } from '../api/upload'
+import { useInView, useThumbnail } from './review/Thumb'
 
-type PreviewState = { status: 'ready'; url: string } | { status: 'pending' | 'failed'; message: string }
+interface Props { batchId: number; file: UploadFile; retry?: boolean }
 
-export function ThumbnailPreview({ batchId, file }: { batchId: number; file: UploadFile }) {
-  const [state, setState] = useState<PreviewState>({ status: 'pending', message: '缩略图生成中' })
-  useEffect(() => {
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let objectUrl: string | null = null
-    setState({ status: 'pending', message: '缩略图生成中' })
-    const load = async () => {
-      try {
-        const result = await getThumbnail(batchId, file.id, 300, controller.signal)
-        if (controller.signal.aborted) return
-        if (result.status === 'ready') {
-          objectUrl = URL.createObjectURL(result.blob)
-          setState({ status: 'ready', url: objectUrl })
-        } else {
-          setState(result)
-          if (result.status === 'pending') timer = setTimeout(() => { void load() }, 1000)
-        }
-      } catch (error: unknown) {
-        if (!controller.signal.aborted) {
-          setState({ status: 'pending', message: '缩略图暂不可用，正在重试' })
-          timer = setTimeout(() => { void load() }, 1000)
-        }
-      }
-    }
-    if (file.thumb_status === 'failed') setState({ status: 'failed', message: file.thumb_error || '缩略图生成失败' })
-    else void load()
-    return () => {
-      controller.abort()
-      if (timer !== undefined) clearTimeout(timer)
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [batchId, file.id, file.fingerprint, file.thumb_status, file.thumb_error])
+export function ThumbnailPreview({ batchId, file, retry }: Props) {
+  if (file.thumb_status !== 'done') {
+    const failed = file.thumb_status === 'failed'
+    return <span role="status" className={`text-xs ${failed ? 'text-amber-800' : 'text-slate-500'}`}>
+      {failed ? file.thumb_error || '缩略图生成失败' : '缩略图等待生成'}
+    </span>
+  }
+  return <ReadyPreview key={`${batchId}:${file.id}:${file.fingerprint}`} batchId={batchId} file={file} retry={retry} />
+}
 
-  return <div className="flex max-w-64 shrink-0 items-center gap-3">
-    {state.status === 'ready' ? <img src={state.url} alt={`${file.rel_path} 的缩略图`} width={64} height={64} className="h-16 w-16 rounded-xl bg-slate-50 object-contain" onError={() => setState({ status: 'failed', message: '缩略图无法显示，请刷新重试' })} /> :
-      <span className={`flex min-h-16 w-16 shrink-0 items-center justify-center rounded-xl bg-slate-50 p-2 text-center text-xs ${state.status === 'failed' ? 'text-amber-800' : 'text-slate-500'}`} aria-hidden="true">{state.status === 'failed' ? '缩略图失败' : '生成中'}</span>}
-    {state.status !== 'ready' && <p role="status" className={`max-w-40 text-xs ${state.status === 'failed' ? 'text-amber-800' : 'text-slate-500'}`}>{state.message}</p>}
+function ReadyPreview({ batchId, file, retry }: Props) {
+  const [ref, seen] = useInView<HTMLDivElement>()
+  const [broken, setBroken] = useState(false)
+  const state = useThumbnail(batchId, file.id, 300, file.fingerprint ?? '', { enabled: seen && !broken, retry })
+  return <div ref={ref} className="flex min-h-16 min-w-16 max-w-64 shrink-0 items-center gap-3">
+    {broken ? <span role="status" className="text-xs text-amber-800">缩略图无法显示，请刷新重试</span>
+      : state.status === 'ready' ? <img src={state.url} alt={`${file.rel_path} 的缩略图`} width={64} height={64} className="h-16 w-16 rounded-xl bg-slate-50 object-contain" onError={() => setBroken(true)} />
+      : <span role="status" className={`text-xs ${state.status === 'failed' ? 'text-amber-800' : 'text-slate-500'}`}>{state.message}</span>}
   </div>
 }

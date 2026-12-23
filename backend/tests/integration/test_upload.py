@@ -333,7 +333,10 @@ def test_empty_files_directories_and_bounded_body(upload_client: TestClient) -> 
     assert finish(client, image).json()["status"] == "已暂存"
     assert file_path(client, batch, "空文件").stat().st_size == 0
     assert client.post(f'/api/batches/{batch["id"]}/cancel', json={"reason": "重复素材"}).json()["status"] == "已终止"
+    # 等上批缩略图退出队列，再测试已获准上传的分片长度限制。
+    assert client.app.state.jobs.wait_idle()
     next_batch = create(client)
+    assert not next_batch["queued"]
     assert chunk(client, next_batch, 0, b"12345").status_code == 413
     assert chunk(client, next_batch, -1, b"1234").status_code == 422
     assert client.post(f'/api/batches/{next_batch["id"]}/confirm').status_code == 409
@@ -486,6 +489,8 @@ def test_confirm_upgrades_legacy_digest_and_preserves_old_record(upload_client: 
     batch = create(client, body(size=4))
     assert chunk(client, batch, 0, b"abcd").status_code == 200
     assert finish(client, batch).status_code == 200
+    # 先让原图的后台任务结束，再模拟历史库并触发持锁的指纹补算。
+    assert client.app.state.jobs.wait_idle()
     file_id = batch["files"][0]["id"]
     with client.app.state.database.session() as session:
         row = session.get(BatchFile, file_id)

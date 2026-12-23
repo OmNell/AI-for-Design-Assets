@@ -6,16 +6,17 @@ const INITIAL: View = { scale: 1, x: 0, y: 0 }
 const clamp = (value: number) => Math.min(8, Math.max(1, value))
 
 export interface ViewerPin { x: number; y: number; text: string }
-interface Props { batchId: number; fileId: number; version: string; name: string; pins?: ViewerPin[]; onDisplay?: (ready: boolean) => void; onPin?: (x: number, y: number) => void }
+interface ViewerProps { name: string; pins?: ViewerPin[]; onDisplay?: (ready: boolean) => void; onPin?: (x: number, y: number) => void; onRetry?: () => void }
+interface Props extends ViewerProps { batchId: number; fileId: number; version: string }
 
 /** 大图查看：滚轮以指针为中心缩放，按住拖动，双击还原；可显示钉在图上的意见，审核时可点击添加。 */
-export function ImageViewer({ batchId, fileId, version, name, pins, onPin, onDisplay }: Props) {
+export function ImageViewer({ batchId, fileId, version, ...props }: Props) {
   const image = useThumbnail(batchId, fileId, 1600, version)
-  return <ZoomImage key={`${fileId}:${version}`} image={image} name={name} pins={pins} onPin={onPin} onDisplay={onDisplay} />
+  return <ZoomImage key={`${fileId}:${version}`} image={image} {...props} />
 }
 
-interface ZoomProps { image: ThumbState; name: string; pins?: ViewerPin[]; onDisplay?: (ready: boolean) => void; onPin?: (x: number, y: number) => void }
-export function ZoomImage({ image, name, pins = [], onPin, onDisplay }: ZoomProps) {
+interface ZoomProps extends ViewerProps { image: ThumbState }
+export function ZoomImage({ image, name, pins = [], onPin, onDisplay, onRetry }: ZoomProps) {
   const picture = useRef<HTMLImageElement>(null)
   const [pinning, setPinning] = useState(false)
   const [box, setBox] = useState({ left: 0, top: 0, width: 0, height: 0 })
@@ -78,7 +79,10 @@ export function ZoomImage({ image, name, pins = [], onPin, onDisplay }: ZoomProp
       onPointerUp={() => { drag.current = null }} onPointerCancel={() => { drag.current = null }} onDoubleClick={() => { if (!pinning) setView(INITIAL) }}>
       {image.status === 'ready' ? <img ref={picture} onLoad={() => { measure(); onDisplay?.(true) }} onError={() => onDisplay?.(false)} src={image.url} alt={`${name} 大图`} draggable={false} className="max-h-full max-w-full object-contain will-change-transform"
         style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }} /> :
-        <p role="status" className={`text-sm ${image.status === 'failed' ? 'text-red-800' : 'text-slate-500'}`}>{image.message}</p>}
+        <div className="space-y-3 p-4 text-center">
+          <p role="status" className={`text-sm ${image.status === 'failed' ? 'text-red-800' : 'text-slate-500'}`}>{image.message}</p>
+          {image.status === 'failed' && onRetry && <button type="button" className="ui-button ui-secondary" onClick={onRetry}>重新加载预览</button>}
+        </div>}
       {image.status === 'ready' && !!pins.length && <div className="pointer-events-none absolute inset-0" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.scale})` }}>
         {pins.map((pin, index) => <span key={index} data-testid="pin" title={pin.text} className="pointer-events-auto absolute flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-red-600 text-xs font-semibold text-white shadow"
           style={{ left: box.left + pin.x * box.width, top: box.top + pin.y * box.height, transform: `translate(-50%, -50%) scale(${1 / view.scale})` }}>{index + 1}</span>)}</div>}

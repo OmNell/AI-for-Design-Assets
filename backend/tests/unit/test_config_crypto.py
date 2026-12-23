@@ -21,7 +21,8 @@ def test_config_example_and_env_override(tmp_path: Path, monkeypatch: pytest.Mon
     assert settings.bootstrap_admin == "测试管理员"
     assert settings.paths.data_dir == tmp_path / "data"
     assert settings.nas.root_path == "/设计资产"
-    assert settings.ai.timeout_s == 60 and settings.upload.chunk_mb == 8
+    assert settings.ai.timeout_s == 60
+    assert (settings.upload.chunk_mb, settings.upload.parallel_files) == (16, 2)
 
 
 def test_config_env_file_and_secret_repr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

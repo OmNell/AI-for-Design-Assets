@@ -167,6 +167,8 @@ def create_app(settings: Settings | None = None, static_dir: Path = STATIC_DIR,
             upload = UploadService(application.state.auth, thumbs, ai)
             application.state.upload = upload
             system.upload = upload
+            upload.budget.configure(system.parameters.upload_policy)
+            jobs.budget = upload.budget
             application.state.catalog = CatalogService(application.state.auth)
             application.state.review = ReviewService(application.state.auth, thumbs, ai, application.state.catalog, jobs)
             application.state.auth.on_close = upload.session_closed

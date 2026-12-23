@@ -1,9 +1,10 @@
 import { UnderConstruction, useFeatureVisibility } from '../components/FeatureVisibility'
 import { Badge, Button, Card, Dialog, Panel } from '../components/ui'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getBatch, retryAi, type Batch, type BatchProduct } from '../api/upload'
+import { getBatch, retryAi, type Batch, type BatchProduct, type UploadFile } from '../api/upload'
+import { canPollThumbnails, useBatchThumbnails } from '../lib/useBatchThumbnails'
 import { getOperation, operationHref, operationLabels } from '../api/operations'
 import { OperationDiff } from '../components/ops/OperationDiff'
 import { OperationExecution } from '../components/ops/OperationExecution'
@@ -16,10 +17,11 @@ import { UploadQueueStatus } from '../components/UploadQueueStatus'
 
 const initialLabels: Record<string, string> = { category: '品类', material: '材质', color: '主色', style: '风格', festival: '节日场景', audience: '受众群体', usage_scene: '使用场景', size: '尺寸', craft: '工艺', material_name: '物料名称', structure: '结构' }
 
-function Product({ product, batch }: { product: BatchProduct; batch: Batch }) {
-  const file = batch.files.find(value => value.id === product.batch_file_id)
-  const names = new Map(batch.products?.map(value => [value.id, value.display_name]))
-  return <Card><div className="flex items-start justify-between gap-5"><div><h3 className="font-semibold">{product.display_name}</h3><p className="mt-2 text-xs text-slate-500">{product.kind === 'item' ? '单品' : '套装'} · {product.ai_status === 'done' ? '打标完成' : product.ai_status === 'failed' ? '打标失败' : product.ai_status === 'awaiting_description' ? '待填写描述或启动识别' : '等待处理'}</p></div>{file && <ThumbnailPreview batchId={batch.id} file={file} />}</div>
+function Product({ product, batch, file, names }: {
+  product: BatchProduct; batch: Batch; file?: UploadFile; names: Map<number, string>
+}) {
+  return <Card><div className="flex items-start justify-between gap-5"><div><h3 className="font-semibold">{product.display_name}</h3><p className="mt-2 text-xs text-slate-500">{product.kind === 'item' ? '单品' : '套装'} · {product.ai_status === 'done' ? '打标完成' : product.ai_status === 'failed' ? '打标失败' : product.ai_status === 'awaiting_description' ? '待填写描述或启动识别' : '等待处理'}</p></div>
+    {file && <ThumbnailPreview batchId={batch.id} file={file} retry={canPollThumbnails(batch.status)} />}</div>
     {product.ai_status === 'done' && product.visual_ai_succeeded === false && <p className="mt-4 text-sm text-amber-800">当前主图缺少已验证的视觉识别结果，请重新打标。</p>}
     {product.ai_error && <p className="mt-4 text-sm text-red-800">{product.ai_error}</p>}
     {product.flags.includes('multi_object') && <p className="mt-4 rounded-xl bg-amber-100/65 p-3 text-sm text-amber-900">一图识别到多个商品</p>}
@@ -40,6 +42,9 @@ export function BatchDetailPage() {
   const batch = useQuery({ queryKey: ['batch', id], queryFn: () => getBatch(id), refetchOnWindowFocus: true, enabled: Number.isInteger(id) && id > 0, retry: false,
     refetchInterval: result => result.state.data?.queued ? 3000 : ['AI 处理中', '入库中'].includes(result.state.data?.status ?? '') ? 1000 : false,
   })
+  const thumbnails = useBatchThumbnails(id, batch.data?.status, batch.data?.files)
+  const files = useMemo(() => new Map(batch.data?.files.map(file => [file.id, file])), [batch.data?.files])
+  const names = useMemo(() => new Map(batch.data?.products?.map(product => [product.id, product.display_name])), [batch.data?.products])
   const showSubmission = ['待核对', '已驳回', '待初审', '待终审', '入库中', '入库异常', '已入库'].includes(batch.data?.status ?? '')
   const submission = useSubmission(id, showSubmission, receipt => {
     if (receipt.status === 'succeeded' && ['待核对', '已驳回'].includes(batch.data?.status ?? '')) void batch.refetch()
@@ -122,7 +127,10 @@ export function BatchDetailPage() {
     {operation.data && (operation.data.after || operation.data.purge) && <OperationDiff operation={operation.data} />}
     {!light && <div className="grid grid-cols-3 gap-5"><Card><p className="text-sm text-slate-500">单品完成</p><p className="mt-3 text-2xl">{progress.items_done} / {progress.items_total}</p></Card><Card><p className="text-sm text-slate-500">套装完成</p><p className="mt-3 text-2xl">{progress.sets_done} / {progress.sets_total}</p></Card><Card><p className="text-sm text-slate-500">失败</p><p className="mt-3 text-2xl">{progress.failed}</p></Card></div>}
     {value.termination_reason && <p className="text-sm text-slate-600">终止原因：{value.termination_reason}</p>}
-    {!['已撤回', '已终止'].includes(value.status) && !!products.length && <div className="grid grid-cols-2 gap-5">{products.map(product => <Product key={product.id} product={product} batch={value} />)}</div>}
+    {!['已撤回', '已终止'].includes(value.status) && !!products.length && <div className="grid grid-cols-2 gap-5">{products.map(product => {
+      const file = files.get(product.batch_file_id)
+      return <Product key={product.id} product={product} batch={value} names={names} file={file && { ...file, ...thumbnails.get(file.id) }} />
+    })}</div>}
     {!light && value.status === '待核对' && <p className="text-sm text-slate-500">AI 处理已结束。本页只展示结果，请进入核对页逐项确认。</p>}
   </div>
 }

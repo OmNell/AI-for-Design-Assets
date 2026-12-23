@@ -24,6 +24,7 @@ from app.services.features.jobs import admin_retryable, job_features, runnable
 from app.services.features.registry import FEATURES
 from app.services.nas import NasFs, NasNotFound, NasPermissionDenied, NasSessionExpired, NasUnavailable, SessionPool
 from app.services.oplog import OplogService
+from app.services.upload.resources import UploadBudget
 
 logger = logging.getLogger("nas_workbench")
 
@@ -69,6 +70,9 @@ HEAVY_JOBS = {
 }
 
 
+DEFERABLE = {"catalog_thumb", "inspection", "embed_index", "field_index"}
+
+
 class JobQueue:
     def __init__(self, database: Database, pool: SessionPool, workers: int = 4,
                  poll_seconds: float = 0.1, retry_delay_seconds: float = 0.1,
@@ -93,6 +97,9 @@ class JobQueue:
         self._threads: list[threading.Thread] = []
         self._started = False
         self._paused = False
+        self._next_upload_poll = 0.0
+        self.budget: UploadBudget | None = None
+        self._deferred_until = 0.0
 
     def pause_for_nas_change(self) -> bool:
         with self._auth_lock, self._lock:
@@ -214,6 +221,16 @@ class JobQueue:
                 runnable_at = or_(Job.scheduled_at.is_(None), Job.scheduled_at <= utcnow())
                 eligible = runnable(self.features.unavailable(session) if self.features else {})
                 ready = select(Job.id, Job.kind).where(Job.status == "queued", Job.kind.in_(kinds), runnable_at, eligible)
+                # 只延后非紧急工作，不占用计算席位；最长 30 秒放行一个，不能无限推迟。
+                level = self.budget.level if self.budget else 0
+                if level < 2:
+                    self._deferred_until = 0
+                else:
+                    now_mono = time.monotonic()
+                    if not self._deferred_until:
+                        self._deferred_until = now_mono + (15 if level == 2 else 30)
+                    if now_mono < self._deferred_until:
+                        ready = ready.where(Job.kind.not_in(DEFERABLE))
                 if running:
                     exclusive_kinds = [kind for kind, registration in self._registry.items() if registration.exclusive]
                     if exclusive_kinds:
@@ -252,6 +269,8 @@ class JobQueue:
                     claimed = job, registration
                     break
             if claimed is not None:
+                if claimed[0].kind in DEFERABLE:
+                    self._deferred_until = 0
                 self._active[claimed[0].kind] += 1
             return claimed
 
@@ -357,6 +376,16 @@ class JobQueue:
     def _worker(self) -> None:
         while not self._stop.is_set():
             self._wake.clear()
+            # 上传占队首时重任务不能被领取。合并多个线程的空查，仍给轻任务执行机会。
+            if self._compute and self._compute.uploading():
+                with self._lock:
+                    now = time.monotonic()
+                    delay = self._next_upload_poll - now
+                    if delay <= 0:
+                        self._next_upload_poll = now + (1 if self.budget and self.budget.policy.mode == "eco" else 0.5)
+                if delay > 0:
+                    self._wake.wait(delay)
+                    continue
             try:
                 if self.run_once():
                     continue

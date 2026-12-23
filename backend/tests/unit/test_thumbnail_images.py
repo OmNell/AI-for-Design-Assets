@@ -1,13 +1,17 @@
 from __future__ import annotations
 
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
 
-from app.services.nas import Access, LocalFs, Region
+from app.services.jobs import JobFailure
+from app.services.nas import Access, LocalFs, NasFs, NasPermissionDenied, NasStat, Region
+from app.services.thumbs import ThumbService
 from app.services.thumbs.images import ImageDecodeError, VARIANT_SIZES, render_variants
 
 
@@ -17,6 +21,36 @@ def image_bytes(mode: str = "RGB", size: tuple[int, int] = (2000, 1000), color: 
         image.save(stream, format=image_format)
     stream.seek(0)
     return stream
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_unversioned_thumbnail_reopens_source_and_checks_entire_file(tmp_path: Path, changed: bool) -> None:
+    original = image_bytes(size=(40, 20)).getvalue() + b"A"
+    current = original[:-1] + b"B" if changed else original
+    fs = Mock(spec=NasFs)
+    fs.stat.return_value = NasStat(len(original), False, 1)
+    fs.open_read.side_effect = [BytesIO(original), BytesIO(current)]
+    expected = hashlib.sha256(original).hexdigest()
+    if changed:
+        with pytest.raises(JobFailure, match="完整指纹不一致"):
+            ThumbService._render(fs, "主图.jpg", expected, tmp_path)
+    else:
+        ThumbService._render(fs, "主图.jpg", expected, tmp_path)
+    assert fs.open_read.call_count == 2
+
+
+@pytest.mark.parametrize("permission_denied", [False, True])
+def test_thumbnail_rejects_same_size_replacement_or_lost_permission(tmp_path: Path, permission_denied: bool) -> None:
+    original = image_bytes(size=(40, 20)).getvalue()
+    fs = Mock(spec=NasFs)
+    before = NasStat(len(original), False, 1, (1, 2, 3, 4))
+    replaced = NasStat(len(original), False, 1, (1, 8, 3, 4))
+    fs.stat.side_effect = [before, NasPermissionDenied("/private/nas") if permission_denied else replaced]
+    fs.open_read.return_value = BytesIO(original)
+    with pytest.raises(JobFailure, match="NAS 无权限" if permission_denied else "主图已变化") as error:
+        ThumbService._render(fs, "主图.jpg", hashlib.sha256(original).hexdigest(), tmp_path)
+    assert not error.value.retryable and "/private/nas" not in str(error.value)
+    assert fs.open_read.return_value.closed
 
 
 def test_exif_orientation_three_sizes_and_no_metadata(tmp_path: Path) -> None:
